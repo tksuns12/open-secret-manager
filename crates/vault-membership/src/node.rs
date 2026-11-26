@@ -43,6 +43,10 @@ pub fn timing(heartbeat: u64, election_min: u64, election_max: u64) -> Option<Ar
         snapshot_policy: SnapshotPolicy::Never,
         replication_lag_threshold: u64::MAX,
         max_in_snapshot_log_to_keep: u64::MAX,
+        // Entries a batch is read from the log with, before it is cut to
+        // what fits in one RPC (`network::MAX_RPC_BYTES`): at the bound on
+        // one request, 300, the default, would be hundreds of megabytes.
+        max_payload_entries: 64,
         ..Config::default()
     }
     .validate()
@@ -150,10 +154,6 @@ impl ControlNode {
         &self.raft
     }
 
-    pub(crate) fn state_handle(&self) -> Arc<Mutex<ControlState>> {
-        self.state.clone()
-    }
-
     /// The applied control state on this node.
     pub fn state(&self) -> ControlState {
         self.state
@@ -183,7 +183,7 @@ impl ControlNode {
     pub async fn handle(&self, authenticated: DeviceId, rpc: ControlRpc) -> ControlReply {
         network::serve(
             &self.raft,
-            &self.state,
+            &self.directory,
             authenticated,
             rpc,
             self.write_timeout,
@@ -225,6 +225,11 @@ impl ControlNode {
     }
 
     async fn submit_once(&self, request: SignedRequest) -> Result<Outcome> {
+        if !network::fits(&request) {
+            return Err(Error::Raft(
+                "the request is larger than any this control plane takes".into(),
+            ));
+        }
         match self
             .raft
             .client_write(ControlEntry::Request(request.clone()))

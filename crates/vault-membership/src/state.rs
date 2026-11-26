@@ -141,6 +141,49 @@ pub struct ControlState {
     /// only, like `genesis_request`.
     #[serde(skip)]
     pub(crate) enrollment_authority: BTreeMap<DeviceId, [u8; 32]>,
+    /// For each ID in `applied_requests`, [`change_of`] the request accepted
+    /// under it. In memory only, like `genesis_request`.
+    #[serde(skip)]
+    pub(crate) accepted_changes: BTreeMap<[u8; 16], [u8; 32]>,
+}
+
+/// What change `request` asks for, so that two requests under one ID are
+/// taken for one when they ask for the same one: two voters removing one
+/// device into one epoch, or granting it one set of epochs, seal a key of
+/// their own each time, so their bytes differ though their change does not.
+pub(crate) fn change_of(request: &ControlRequest) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"osm-request-change-v1\0");
+    match request {
+        ControlRequest::Genesis { .. } => digest.update([1]),
+        ControlRequest::ProposeChange(MembershipChange::Enroll {
+            device,
+            node,
+            votes,
+        }) => {
+            digest.update([2]);
+            digest.update(device.to_be_bytes());
+            digest.update(node.public_key);
+            digest.update(node.transport_pin);
+            digest.update(node.recipient_key);
+            digest.update([u8::from(*votes)]);
+        }
+        ControlRequest::ProposeChange(MembershipChange::Remove { device, rotation }) => {
+            digest.update([3]);
+            digest.update(device.to_be_bytes());
+            digest.update(rotation.epoch.to_be_bytes());
+        }
+        ControlRequest::CancelEnrollment { request_id } => {
+            digest.update([4]);
+            digest.update(request_id);
+        }
+        ControlRequest::GrantKeys { device, envelopes } => {
+            digest.update([5]);
+            digest.update(device.to_be_bytes());
+            digest.update((envelopes.len() as u64).to_be_bytes());
+        }
+    }
+    digest.finalize().into()
 }
 
 impl ControlState {
@@ -311,6 +354,19 @@ impl ControlState {
                 .is_some_and(|node| self.authors.get(&device) == Some(&node.public_key))
     }
 
+    /// Whether this state says anything of `device`: a member by its
+    /// signed record, a device in the Raft membership, the device a pending
+    /// change is for, or a removed device.
+    pub fn names(&self, device: DeviceId) -> bool {
+        self.enrolled_node_map().contains_key(&device)
+            || self.node(device).is_some()
+            || self.removed.contains_key(&device)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.subject() == device)
+    }
+
     /// Whether `device` is an enrolled member that votes.
     pub fn votes(&self, device: DeviceId) -> bool {
         self.is_enrolled(device) && self.voters().contains(&device)
@@ -324,6 +380,14 @@ impl ControlState {
             .map(|(device, _)| *device)
             .filter(|device| self.is_enrolled(*device))
             .collect()
+    }
+
+    /// Whether the request accepted under `request`'s ID asked for the same
+    /// change it does; `None` if no request accepted under that ID is
+    /// remembered here.
+    pub fn accepted_as(&self, request: &SignedRequest) -> Option<bool> {
+        self.outcome_of(&request.request_id)?;
+        Some(self.accepted_changes.get(&request.request_id) == Some(&change_of(&request.request)))
     }
 
     pub fn outcome_of(&self, request_id: &[u8; 16]) -> Option<&Outcome> {
@@ -401,41 +465,55 @@ impl ControlState {
             return Outcome::Rejected(Rejection::InvalidChange("enrollment was cancelled".into()));
         }
         if let Some(earlier) = self.outcome_of(&signed.request_id) {
-            return Outcome::AlreadyApplied(Box::new(earlier.clone()));
+            // A request under the ID of one accepted before is that one again
+            // only if it asks for the same change. Another, as under an ID a
+            // member took for it first, takes no effect and is not said to
+            // have had one. Either way nothing changes, as before.
+            if self.accepted_as(signed) == Some(true) {
+                return Outcome::AlreadyApplied(Box::new(earlier.clone()));
+            }
+            return Outcome::Rejected(Rejection::InvalidChange(
+                "another request was accepted under this request's ID".into(),
+            ));
         }
         let outcome = self.decide(signed);
         if outcome == Outcome::Accepted {
             if self.applied_requests.len() == REMEMBERED_REQUESTS {
-                self.applied_requests.pop_front();
+                if let Some((forgotten, _)) = self.applied_requests.pop_front() {
+                    self.accepted_changes.remove(&forgotten);
+                }
             }
             self.applied_requests
                 .push_back((signed.request_id, outcome.clone()));
+            self.accepted_changes
+                .insert(signed.request_id, change_of(&signed.request));
         }
         outcome
     }
 
-    fn decide(&mut self, signed: &SignedRequest) -> Outcome {
-        // Before the control plane is founded only a voter may ask, to found
-        // it; afterwards only an enrolled member, voting or not: genesis and
-        // every enrollment since were signed, so authority traces back to
-        // the founder rather than to whatever the Raft membership contains.
-        // Either way with its own signed key rather than an unsigned
-        // membership record.
-        let may_ask = if self.epoch == 0 {
-            self.voters().contains(&signed.requester)
+    /// The key `requester`'s requests must be signed with, if it may ask at
+    /// all. Before the control plane is founded only a voter may ask, to
+    /// found it; afterwards only an enrolled member, voting or not: genesis
+    /// and every enrollment since were signed, so authority traces back to
+    /// the founder rather than to whatever the Raft membership contains.
+    /// Either way with its own signed key rather than an unsigned
+    /// membership record.
+    pub(crate) fn requester_key(&self, requester: DeviceId) -> Option<[u8; 32]> {
+        if self.epoch == 0 {
+            if !self.voters().contains(&requester) {
+                return None;
+            }
+            self.node(requester).map(|node| node.public_key)
         } else {
-            self.is_enrolled(signed.requester)
-        };
-        if !may_ask {
-            return Outcome::Rejected(Rejection::Unauthorized);
+            if !self.is_enrolled(requester) {
+                return None;
+            }
+            self.enrolled_node(requester).map(|node| node.public_key)
         }
-        let requester_key = if self.epoch == 0 {
-            self.node(signed.requester).map(|node| node.public_key)
-        } else {
-            self.enrolled_node(signed.requester)
-                .map(|node| node.public_key)
-        };
-        let Some(requester_key) = requester_key else {
+    }
+
+    fn decide(&mut self, signed: &SignedRequest) -> Outcome {
+        let Some(requester_key) = self.requester_key(signed.requester) else {
             return Outcome::Rejected(Rejection::Unauthorized);
         };
         if !signed.verify(&self.vault_id, &requester_key) {

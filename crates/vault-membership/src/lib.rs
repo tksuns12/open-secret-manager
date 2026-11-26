@@ -26,7 +26,7 @@ mod types;
 pub use error::{Error, Result};
 pub use network::{
     verify_rpc_sender, ControlReply, ControlRpc, Dialer, Directory, Link, LinkError, Router,
-    RouterDialer, RouterLink, SenderMismatch, SubmitRefusal,
+    RouterDialer, RouterLink, SenderMismatch, SubmitRefusal, MAX_REQUEST_BYTES, MAX_RPC_BYTES,
 };
 pub use node::{default_config, timing, ControlNode, NodeOptions};
 pub use state::{ControlState, PendingChange};

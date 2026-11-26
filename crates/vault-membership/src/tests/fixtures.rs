@@ -265,6 +265,68 @@ fn the_store_rebuilds_the_signed_records_from_the_frozen_log() {
     assert!(state.removal_request(1).is_none());
 }
 
+/// A database 0.1.3 wrote meets the rules of 2026-11-27 as the devices that
+/// wrote it did: each voter not removed may drive replication, each member
+/// may ask with its key, and each remembered request ID still answers for
+/// the request accepted under it.
+#[test]
+fn the_frozen_database_meets_the_rules_on_replication_requests_and_their_ids() {
+    let (_dir, path) = copy();
+    let (_log, machine) = store::open(&path, VAULT, CrashPlan::default()).unwrap();
+    let state = machine.state_handle().lock().unwrap().clone();
+    assert!(state.epoch >= 1);
+    let (_tx, rx) = tokio::sync::watch::channel(openraft::RaftMetrics::new_initial(1));
+    let directory = crate::Directory::new(
+        1,
+        std::sync::Arc::new(std::sync::Mutex::new(state.clone())),
+        rx,
+    );
+    let voters: Vec<DeviceId> = state
+        .voters()
+        .into_iter()
+        .filter(|device| !state.removed.contains_key(device))
+        .collect();
+    assert!(!voters.is_empty());
+    for voter in voters {
+        assert!(
+            crate::network::may_replicate(&directory, voter),
+            "voter {voter}"
+        );
+    }
+    let members = state.members();
+    assert!(!members.is_empty());
+    for member in members {
+        assert!(state.requester_key(member).is_some(), "member {member}");
+    }
+
+    let raw = Connection::open(&path).unwrap();
+    let entries: Vec<Entry<ControlConfig>> = raw
+        .prepare("SELECT entry FROM raft_log ORDER BY idx")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|text| serde_json::from_str(&text.unwrap()).unwrap())
+        .collect();
+    let mut answered = 0;
+    for (request_id, outcome) in &state.applied_requests {
+        assert_eq!(outcome, &Outcome::Accepted);
+        let request = entries
+            .iter()
+            .find_map(|entry| match &entry.payload {
+                openraft::EntryPayload::Normal(ControlEntry::Request(request))
+                    if &request.request_id == request_id =>
+                {
+                    Some(request.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(state.accepted_as(&request), Some(true));
+        answered += 1;
+    }
+    assert!(answered > 0);
+}
+
 /// The frozen database predates the signed node records the state keeps
 /// now; the store rebuilds them from the signed log. Where the log can no
 /// longer show them, whether a purge marks it as cut or its rows are gone,

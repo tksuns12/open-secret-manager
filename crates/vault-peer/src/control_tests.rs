@@ -1161,3 +1161,64 @@ async fn a_removal_written_into_the_file_as_pending_is_refused_once_it_takes_eff
     ));
     assert_eq!(epochs(&a.vault), vec![1, 2]);
 }
+
+/// A request is said to have taken effect only if what was accepted under
+/// its ID is the change it asks for. Here the device about to be removed
+/// takes the ID its removal will have for a change of its own first, an
+/// enrollment it then cancels: the removal is refused, and not reported
+/// as done, whether the leader says so or, as a leader of a build from
+/// before 2026-11-27 would, answers that it was already accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_whose_id_was_taken_first_is_not_reported_as_done() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let mut c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b, &mut c] {
+        member.reconcile();
+    }
+    let removal =
+        control::removal_request(&a.vault, &a.state(), c.vault.device_id().unwrap()).unwrap();
+
+    let (recipient_key, public_key) = strangers_keys();
+    let taken = SignedRequest::sign_with(
+        &c.vault.vault_id(),
+        removal.request_id,
+        c.id(),
+        ControlRequest::ProposeChange(MembershipChange::Enroll {
+            device: 0x0D,
+            node: DeviceNode {
+                public_key,
+                transport_pin: [0x0D; 32],
+                recipient_key,
+            },
+            votes: false,
+        }),
+        |message| c.vault.sign_control(message),
+    )
+    .unwrap();
+    control::submit(&c.node, taken).await.unwrap();
+    until("the enrollment is pending", || a.state().pending.is_some()).await;
+    let cancel = control::cancel_request(&c.vault, removal.request_id).unwrap();
+    control::submit(&c.node, cancel).await.unwrap();
+    until("the cancellation completes", || a.state().pending.is_none()).await;
+
+    assert!(matches!(
+        control::submit(&a.node, removal.clone()).await,
+        Err(Error::Rejected(
+            osm_vault_membership::Rejection::InvalidChange(_)
+        ))
+    ));
+    assert!(matches!(
+        control::accepted(
+            &osm_vault_membership::Outcome::AlreadyApplied(Box::new(
+                osm_vault_membership::Outcome::Accepted
+            )),
+            &a.state(),
+            &removal,
+        ),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(a.state().epoch, 1);
+    assert!(a.state().is_enrolled(c.id()));
+}

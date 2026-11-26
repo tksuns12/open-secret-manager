@@ -11,6 +11,9 @@ use crate::{Error, Result};
 pub const MAX_FRAME_BYTES: usize = 24 * 1024 * 1024;
 const LENGTH_PREFIX: usize = 4;
 
+// A control-plane RPC is sent as one frame of JSON.
+const _: () = assert!(MAX_FRAME_BYTES >= osm_vault_membership::MAX_RPC_BYTES);
+
 pub fn encode_frame(message: &impl Serialize) -> Result<Vec<u8>> {
     let body = postcard::to_allocvec(message).map_err(|_| Error::MalformedFrame)?;
     if body.len() > MAX_FRAME_BYTES {

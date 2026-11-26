@@ -74,13 +74,17 @@ impl Cluster {
     }
 
     async fn start(&mut self, device: DeviceId, crash: CrashPlan) {
+        self.start_with(device, fast_config(), crash).await;
+    }
+
+    async fn start_with(&mut self, device: DeviceId, config: Arc<Config>, crash: CrashPlan) {
         let node = ControlNode::start(
             self.dir.path().join(format!("{device}.sqlite3")),
             device,
             VAULT,
             self.router.dialer(device),
             NodeOptions {
-                config: fast_config(),
+                config,
                 write_timeout: Duration::from_secs(3),
                 crash,
             },
@@ -1845,6 +1849,9 @@ fn cancelled_enrollment_request_cannot_be_replayed_after_request_window_eviction
         );
     }
     assert!(state.outcome_of(&cancelled_id).is_none());
+    // What was accepted under each ID is forgotten with the ID.
+    assert_eq!(state.accepted_changes.len(), state.applied_requests.len());
+    assert!(!state.accepted_changes.contains_key(&cancelled_id));
 
     // Replaying the exact signed Enroll request MUST still be permanently rejected.
     assert!(matches!(
@@ -1923,3 +1930,663 @@ fn directory_introduced_is_pruned_and_capped_per_source() {
 mod fixtures;
 mod properties;
 mod without_vote;
+
+/// Once founded, a device that may not lead cannot drive replication: here
+/// a device no membership names, on a connection authenticated as it,
+/// claiming leadership in a far term. (Before genesis anyone the directory
+/// accepts may, which would prove nothing here.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_is_not_an_enrolled_voter_cannot_drive_replication() {
+    let mut cluster = Cluster::new(3);
+    cluster.start_all(CrashPlan::default()).await;
+    cluster.bootstrap(&[1, 2, 3]).await;
+    let leader = cluster.leader().await;
+    let follower = [1, 2, 3]
+        .into_iter()
+        .find(|device| *device != leader)
+        .unwrap();
+    assert!(cluster.running[&follower].state().epoch >= 1);
+    let term = || {
+        cluster.running[&follower]
+            .raft()
+            .metrics()
+            .borrow()
+            .current_term
+    };
+    let before = term();
+    let append = AppendEntriesRequest {
+        vote: Vote::new_committed(before + 50, 9),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let reply = cluster.running[&follower]
+        .handle(9, ControlRpc::AppendEntries(append))
+        .await;
+    assert!(matches!(reply, ControlReply::Refused));
+    let vote = VoteRequest {
+        vote: Vote::new(before + 60, 9),
+        last_log_id: None,
+    };
+    let reply = cluster.running[&follower]
+        .handle(9, ControlRpc::Vote(vote))
+        .await;
+    assert!(matches!(reply, ControlReply::Refused));
+    assert!(
+        term() < before + 50,
+        "the follower's term went from {before} to {}",
+        term()
+    );
+}
+
+/// A voter that was away while another joined, and the voter that led
+/// then was removed, does not know the one that leads now. Back, it still
+/// catches up once a voter it knows vouches for the leader, as that voter's
+/// roster does when the two next connect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_back_from_away_catches_up_from_a_leader_it_did_not_know() {
+    let mut cluster = Cluster::new(4);
+    // Device 2 votes but never stands, so that 4 leads once 1 is removed.
+    let voting_only = Arc::new(Config {
+        enable_elect: false,
+        ..(*fast_config()).clone()
+    });
+    cluster.start(1, CrashPlan::default()).await;
+    cluster
+        .start_with(2, voting_only, CrashPlan::default())
+        .await;
+    cluster.start(3, CrashPlan::default()).await;
+    cluster.bootstrap(&[1, 2, 3]).await;
+    cluster.crash(3).await;
+    cluster.start(4, CrashPlan::default()).await;
+    let enrollment = cluster.enroll(1, 1, 4);
+    assert_eq!(
+        cluster.running[&1].submit(enrollment).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[1, 2, 4], &[1, 2, 3, 4]).await;
+    let removal = cluster.remove(2, 2, 1);
+    assert_eq!(
+        cluster.running[&2].submit(removal).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[2, 4], &[2, 3, 4]).await;
+    cluster.crash(1).await;
+    assert_eq!(cluster.leader_among(&[2, 4]).await, 4);
+
+    cluster.start(3, CrashPlan::default()).await;
+    assert_eq!(
+        cluster.running[&3].state().voters(),
+        BTreeSet::from([1, 2, 3])
+    );
+    cluster.running[&3]
+        .directory()
+        .introduce_from(Some(2), [(4, cluster.node_info(4).transport_pin)]);
+    for _ in 0..400 {
+        let state = cluster.running[&3].state();
+        if state.voters() == BTreeSet::from([2, 3, 4]) && state.removed.contains_key(&1) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("device 3 did not catch up");
+}
+
+/// What another device's word lets drive replication once the vault is
+/// founded: a device the state does not name at all, vouched for by the
+/// signed grant this one joined by or by one of its voters. Never what a
+/// member that cannot lead vouches for, nor a device the log has since
+/// named as one that cannot lead. A voter's word stops counting once it is
+/// removed, for the connection too. (A stale vote reaches Raft without
+/// changing its term.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_voter_or_the_grant_vouching_for_a_device_lets_it_drive_replication() {
+    let mut cluster = Cluster::new(6);
+    for device in [1, 2, 3, 4] {
+        cluster.start(device, CrashPlan::default()).await;
+    }
+    cluster.bootstrap(&[1, 2, 3]).await;
+    let stale_vote = |device: DeviceId| {
+        ControlRpc::Vote(VoteRequest {
+            vote: Vote::new(0, device),
+            last_log_id: None,
+        })
+    };
+    let reaches_raft = |reply: ControlReply| matches!(reply, ControlReply::Vote(_));
+    // Named in the grant before the log says what they are.
+    let pin = |device: DeviceId| cluster.node_info(device).transport_pin;
+    cluster.running[&2]
+        .directory()
+        .introduce([(4, pin(4)), (5, pin(5))]);
+    assert!(reaches_raft(
+        cluster.running[&2].handle(5, stale_vote(5)).await
+    ));
+
+    // 4 enrolls without a vote; 5's enrollment without one stays pending,
+    // since 5 never starts.
+    let node = &cluster.running[&1];
+    let phone = cluster.enroll_without_vote(1, 1, 4);
+    assert_eq!(node.submit(phone).await.unwrap(), Outcome::Accepted);
+    for _ in 0..200 {
+        if cluster.running[&2].state().is_enrolled(4) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pending = cluster.enroll_without_vote(1, 2, 5);
+    assert_eq!(node.submit(pending).await.unwrap(), Outcome::Accepted);
+    for _ in 0..200 {
+        if cluster.running[&2].state().pending.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let node = &cluster.running[&2];
+    assert!(!reaches_raft(node.handle(4, stale_vote(4)).await));
+    assert!(!reaches_raft(node.handle(5, stale_vote(5)).await));
+    let cancel = cluster.request(
+        1,
+        3,
+        ControlRequest::CancelEnrollment {
+            request_id: [2; 16],
+        },
+    );
+    assert_eq!(
+        cluster.running[&1].submit(cancel).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[1, 2, 3], &[1, 2, 3]).await;
+
+    // A device only the member without a vote vouches for.
+    let directory = node.directory();
+    directory.introduce_from(Some(4), [(8, [0x98; 32])]);
+    assert!(directory.pins().contains_key(&8));
+    assert!(!reaches_raft(node.handle(8, stale_vote(8)).await));
+    // A voter's word counts over the member's without a vote that spoke
+    // first.
+    directory.introduce_from(Some(4), [(10, [0x9A; 32])]);
+    assert!(!reaches_raft(node.handle(10, stale_vote(10)).await));
+    directory.introduce_from(Some(3), [(10, [0x9A; 32])]);
+    assert!(reaches_raft(node.handle(10, stale_vote(10)).await));
+    // A device a voter vouches for, and one the signed grant names.
+    directory.introduce_from(Some(3), [(9, [0x99; 32])]);
+    assert!(reaches_raft(node.handle(9, stale_vote(9)).await));
+    directory.introduce([(7, [0x97; 32])]);
+    assert!(reaches_raft(node.handle(7, stale_vote(7)).await));
+
+    // The voter that vouched for 9 is removed.
+    let removal = cluster.remove(1, 4, 3);
+    assert_eq!(
+        cluster.running[&1].submit(removal).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[1, 2], &[1, 2]).await;
+    let node = &cluster.running[&2];
+    assert!(!reaches_raft(node.handle(9, stale_vote(9)).await));
+    assert!(!node.directory().pins().contains_key(&9));
+    assert!(reaches_raft(node.handle(7, stale_vote(7)).await));
+    // What the removed voter asks is refused for good, not to be retried.
+    let asked = cluster.request(
+        3,
+        0x33,
+        ControlRequest::CancelEnrollment {
+            request_id: [0; 16],
+        },
+    );
+    assert!(matches!(
+        node.handle(3, ControlRpc::Submit(asked)).await,
+        ControlReply::Submit(Ok(Outcome::Rejected(Rejection::Unauthorized)))
+    ));
+
+    // Nor the device of a pending voting enrollment, which any member can
+    // ask for: it only receives until the enrollment completes. (6 never
+    // starts, so the enrollment stays pending until it is cancelled.)
+    let voter = cluster.enroll(1, 5, 6);
+    assert_eq!(
+        cluster.running[&1].submit(voter).await.unwrap(),
+        Outcome::Accepted
+    );
+    for _ in 0..200 {
+        if cluster.running[&2].state().pending.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let node = &cluster.running[&2];
+    assert!(!reaches_raft(node.handle(6, stale_vote(6)).await));
+    let cancel = cluster.request(
+        1,
+        6,
+        ControlRequest::CancelEnrollment {
+            request_id: [5; 16],
+        },
+    );
+    assert_eq!(
+        cluster.running[&1].submit(cancel).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[1, 2], &[1, 2]).await;
+    assert!(!reaches_raft(
+        cluster.running[&2].handle(6, stale_vote(6)).await
+    ));
+}
+
+/// What no device the committed state names signed never reaches the log,
+/// nor anything too large to be sent again: the log is never compacted, so
+/// every device keeps, replays, and re-sends all of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_no_member_signed_or_what_is_too_large_is_never_logged() {
+    let mut cluster = Cluster::new(3);
+    cluster.start_all(CrashPlan::default()).await;
+    cluster.bootstrap(&[1, 2, 3]).await;
+    let leader = cluster.leader().await;
+    let other = [1, 2, 3]
+        .into_iter()
+        .find(|device| *device != leader)
+        .unwrap();
+    let node = &cluster.running[&leader];
+    let last = || node.raft().metrics().borrow().last_log_index;
+    let before = last();
+    let cancel = ControlRequest::CancelEnrollment {
+        request_id: [0; 16],
+    };
+
+    // A device no membership names, signed with a key of its own.
+    let stranger = SigningKey::from_bytes(&[9; 32]);
+    let unknown = SignedRequest::sign(
+        &VAULT,
+        [9; 16],
+        9,
+        cancel.clone(),
+        &KeySigner {
+            device: 9,
+            key: stranger.clone(),
+        },
+    );
+    assert!(matches!(
+        node.handle(9, ControlRpc::Submit(unknown)).await,
+        ControlReply::Submit(Err(crate::SubmitRefusal::QuorumUnavailable))
+    ));
+    // A member's ID with a key that is not its own.
+    let forged = SignedRequest::sign(
+        &VAULT,
+        [8; 16],
+        other,
+        cancel,
+        &KeySigner {
+            device: other,
+            key: stranger,
+        },
+    );
+    assert!(matches!(
+        node.handle(other, ControlRpc::Submit(forged)).await,
+        ControlReply::Submit(Ok(Outcome::Rejected(Rejection::BadSignature)))
+    ));
+    // A member's request over the bound, passed on and made here.
+    let large = cluster.request(
+        other,
+        7,
+        ControlRequest::GrantKeys {
+            device: leader,
+            envelopes: vec![vec![255; crate::MAX_REQUEST_BYTES / 4 + 1]],
+        },
+    );
+    assert!(matches!(
+        node.handle(other, ControlRpc::Submit(large.clone())).await,
+        ControlReply::Submit(Err(crate::SubmitRefusal::Failed(_)))
+    ));
+    let large = cluster.request(
+        leader,
+        6,
+        ControlRequest::GrantKeys {
+            device: other,
+            envelopes: vec![vec![255; crate::MAX_REQUEST_BYTES / 4 + 1]],
+        },
+    );
+    assert!(matches!(node.submit(large).await, Err(Error::Raft(_))));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(last(), before);
+
+    // The largest request a device makes is within the bound: a genesis at
+    // the bounds on epochs and authors.
+    let genesis = cluster.request(
+        1,
+        0,
+        ControlRequest::Genesis {
+            epoch: 1024,
+            checks: vec![[255; 32]; 1024],
+            authors: (0..10_000).map(|i| (u128::MAX - i, [255; 32])).collect(),
+        },
+    );
+    assert!(crate::network::fits(&genesis));
+}
+
+/// A device far behind is sent what it lacks in batches each within one
+/// RPC, however large the entries, so it catches up: here twelve entries of
+/// half the bound on one request, two to an RPC at most. Each RPC must be
+/// stored within a heartbeat, so the cluster has the default one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_behind_by_more_than_one_rpc_holds_catches_up() {
+    let mut cluster = Cluster::new(3);
+    for device in [1, 2, 3] {
+        cluster
+            .start_with(device, crate::default_config(), CrashPlan::default())
+            .await;
+    }
+    cluster.bootstrap(&[1, 2, 3]).await;
+    let leader = cluster.leader().await;
+    let behind = [1, 2, 3]
+        .into_iter()
+        .find(|device| *device != leader)
+        .unwrap();
+    cluster.router.isolate(behind);
+    let raw = crate::MAX_REQUEST_BYTES / 8;
+    for id in 0..12u8 {
+        // A grant the state machine refuses, logged all the same.
+        let request = cluster.request(
+            leader,
+            100 + id,
+            ControlRequest::GrantKeys {
+                device: behind,
+                envelopes: vec![vec![255; raw]],
+            },
+        );
+        assert!(crate::network::fits(&request));
+        cluster.running[&leader].submit(request).await.unwrap();
+    }
+    let last = |device: DeviceId| {
+        cluster.running[&device]
+            .raft()
+            .metrics()
+            .borrow()
+            .last_log_index
+    };
+    let target = last(leader);
+    cluster.router.heal(behind);
+    for _ in 0..600 {
+        if last(behind) >= target {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "device {behind} did not catch up: {:?} of {target:?}",
+        last(behind)
+    );
+}
+
+/// A request under the ID of one accepted before is that one again only if
+/// it asks for the same change. Under an ID a member took first, for a
+/// change of its own, another request takes no effect and is told so: here
+/// a different request from a device the vault never enrolled. Two voters
+/// asking for one change, each with a key of its own, are one request.
+#[test]
+fn a_remembered_request_id_answers_only_for_the_same_change() {
+    use openraft::{CommittedLeaderId, EntryPayload, LogId, Membership};
+
+    let cluster = Cluster::new(3);
+    let mut state = crate::ControlState::new(VAULT);
+    let mut index = 0u64;
+    let mut apply = |state: &mut crate::ControlState,
+                     payload: EntryPayload<crate::ControlConfig>| {
+        index += 1;
+        state.apply(LogId::new(CommittedLeaderId::new(1, 1), index), &payload)
+    };
+    let request =
+        |request: SignedRequest| EntryPayload::Normal(crate::ControlEntry::Request(request));
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2])],
+            BTreeMap::from([(1, cluster.node_info(1)), (2, cluster.node_info(2))]),
+        )),
+    );
+    let genesis = cluster.request(
+        1,
+        0,
+        ControlRequest::Genesis {
+            epoch: 1,
+            checks: vec![check(1)],
+            authors: Vec::new(),
+        },
+    );
+    assert_eq!(apply(&mut state, request(genesis)), Outcome::Accepted);
+
+    // A member has a change of its own accepted under an ID it chose: an
+    // enrollment it then cancels.
+    let planted = 0x5A;
+    assert_eq!(
+        apply(
+            &mut state,
+            request(cluster.enroll_without_vote(1, planted, 3))
+        ),
+        Outcome::Accepted
+    );
+    let cancel = cluster.request(
+        1,
+        0x5B,
+        ControlRequest::CancelEnrollment {
+            request_id: [planted; 16],
+        },
+    );
+    assert_eq!(apply(&mut state, request(cancel)), Outcome::Accepted);
+    assert_eq!(
+        apply(
+            &mut state,
+            EntryPayload::Normal(crate::ControlEntry::Complete {
+                request_id: [planted; 16],
+            })
+        ),
+        Outcome::Accepted
+    );
+    assert!(state.pending.is_none());
+    let before = state.clone();
+
+    // Another request under that ID, from a device never enrolled.
+    let stranger = SignedRequest::sign(
+        &VAULT,
+        [planted; 16],
+        7,
+        ControlRequest::CancelEnrollment {
+            request_id: [0x77; 16],
+        },
+        &KeySigner {
+            device: 7,
+            key: SigningKey::from_bytes(&[7; 32]),
+        },
+    );
+    let outcome = apply(&mut state, request(stranger));
+    assert!(invalid(&outcome), "{outcome:?}");
+    assert!(!outcome.is_accepted());
+    // And a member's removal of the other voter under it.
+    let removal = cluster.request(
+        1,
+        planted,
+        ControlRequest::ProposeChange(MembershipChange::Remove {
+            device: 2,
+            rotation: cluster.rotation(2, &[1]),
+        }),
+    );
+    assert!(invalid(&apply(&mut state, request(removal))));
+    assert_eq!(state.pending, before.pending);
+    assert_eq!(state.epoch, before.epoch);
+
+    // Two voters removing one device into one epoch, each with a key of
+    // its own: the second is the first again.
+    let rotation = |key: u8| Rotation {
+        epoch: 2,
+        check: [key; 32],
+        envelopes: vec![(1, cluster.envelope(1, 2))],
+    };
+    let removal = |requester: DeviceId, key: u8| {
+        cluster.request(
+            requester,
+            0x60,
+            ControlRequest::ProposeChange(MembershipChange::Remove {
+                device: 2,
+                rotation: rotation(key),
+            }),
+        )
+    };
+    assert_eq!(
+        apply(&mut state, request(removal(1, 0xA1))),
+        Outcome::Accepted
+    );
+    assert_eq!(
+        apply(&mut state, request(removal(2, 0xA2))),
+        Outcome::AlreadyApplied(Box::new(Outcome::Accepted))
+    );
+    // A removal of another device into that epoch, under that ID, is not.
+    let other = cluster.request(
+        2,
+        0x60,
+        ControlRequest::ProposeChange(MembershipChange::Remove {
+            device: 1,
+            rotation: rotation(0xA3),
+        }),
+    );
+    assert!(invalid(&apply(&mut state, request(other))));
+}
+
+/// What was accepted under each remembered ID is known again after every
+/// device restarts, from the log: the same request again is still the one
+/// accepted, and another under its ID still is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_id_taken_for_one_change_still_refuses_another_after_a_restart() {
+    let mut cluster = Cluster::new(4);
+    for device in [1, 2, 3] {
+        cluster.start(device, CrashPlan::default()).await;
+    }
+    cluster.bootstrap(&[1, 2, 3]).await;
+    // Device 4 never starts, so its enrollment can be cancelled.
+    let planted = 0x5A;
+    let node = &cluster.running[&1];
+    assert!(node
+        .submit(cluster.enroll(1, planted, 4))
+        .await
+        .unwrap()
+        .is_accepted());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let cancel = cluster.request(
+        2,
+        0x5B,
+        ControlRequest::CancelEnrollment {
+            request_id: [planted; 16],
+        },
+    );
+    assert_eq!(
+        node.submit(cancel.clone()).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster.settle(&[1, 2, 3], &[1, 2, 3]).await;
+
+    for device in [1, 2, 3] {
+        cluster.crash(device).await;
+    }
+    for device in [1, 2, 3] {
+        cluster.start(device, CrashPlan::default()).await;
+    }
+    cluster.leader().await;
+    // The same request again is still the one accepted.
+    assert_eq!(
+        cluster.running[&2].submit(cancel).await.unwrap(),
+        Outcome::AlreadyApplied(Box::new(Outcome::Accepted))
+    );
+    let state = cluster.running[&2].state();
+    let removal = cluster.request(
+        2,
+        planted,
+        ControlRequest::ProposeChange(MembershipChange::Remove {
+            device: 3,
+            rotation: cluster.rotation(state.epoch + 1, &[1, 2]),
+        }),
+    );
+    assert_eq!(state.accepted_as(&removal), Some(false));
+    let outcome = cluster.running[&2].submit(removal).await.unwrap();
+    assert!(invalid(&outcome), "{outcome:?}");
+    for device in [1, 2, 3] {
+        assert!(cluster.running[&device].state().pending.is_none());
+    }
+}
+
+/// The device of a pending voting enrollment drives no replication while
+/// its enrollment is only asked for, which any member can do, but does
+/// once the leader has made it a voter, in the log or applied: a leader
+/// lost after it stored an entry the others lack would leave only it able
+/// to win an election.
+#[test]
+fn a_pending_voter_may_lead_once_the_leader_made_it_one() {
+    use openraft::{CommittedLeaderId, EntryPayload, LogId, Membership};
+
+    let cluster = Cluster::new(4);
+    let mut state = crate::ControlState::new(VAULT);
+    let mut index = 0u64;
+    let mut apply = |state: &mut crate::ControlState,
+                     payload: EntryPayload<crate::ControlConfig>| {
+        index += 1;
+        state.apply(LogId::new(CommittedLeaderId::new(1, 1), index), &payload)
+    };
+    let nodes = |devices: &[DeviceId]| -> BTreeMap<DeviceId, DeviceNode> {
+        devices
+            .iter()
+            .map(|device| (*device, cluster.node_info(*device)))
+            .collect()
+    };
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2, 3])],
+            nodes(&[1, 2, 3]),
+        )),
+    );
+    let genesis = cluster.request(
+        1,
+        0,
+        ControlRequest::Genesis {
+            epoch: 1,
+            checks: vec![check(1)],
+            authors: Vec::new(),
+        },
+    );
+    let request =
+        |request: SignedRequest| EntryPayload::Normal(crate::ControlEntry::Request(request));
+    assert_eq!(apply(&mut state, request(genesis)), Outcome::Accepted);
+    assert_eq!(
+        apply(&mut state, request(cluster.enroll(1, 1, 4))),
+        Outcome::Accepted
+    );
+    // `in_log` is the membership in the log, which can be ahead of what is
+    // applied.
+    let gate_with = |state: &crate::ControlState,
+                     in_log: Option<Membership<DeviceId, DeviceNode>>| {
+        let mut metrics = openraft::RaftMetrics::new_initial(2);
+        if let Some(membership) = in_log {
+            metrics.membership_config = Arc::new(openraft::StoredMembership::new(None, membership));
+        }
+        let (_tx, rx) = tokio::sync::watch::channel(metrics);
+        let directory =
+            crate::Directory::new(2, Arc::new(std::sync::Mutex::new(state.clone())), rx);
+        crate::network::may_replicate(&directory, 4)
+    };
+    let gate = |state: &crate::ControlState| gate_with(state, None);
+    let joint = Membership::new(
+        vec![BTreeSet::from([1, 2, 3]), BTreeSet::from([1, 2, 3, 4])],
+        nodes(&[1, 2, 3, 4]),
+    );
+    // Asked for, and a learner catching up.
+    assert!(!gate(&state));
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2, 3])],
+            nodes(&[1, 2, 3, 4]),
+        )),
+    );
+    assert!(!gate(&state));
+    // A voter in the log, not yet applied: the leader was lost before this
+    // node learned the entry was committed.
+    assert!(gate_with(&state, Some(joint.clone())));
+    // A voter in the joint configuration, applied.
+    apply(&mut state, EntryPayload::Membership(joint));
+    assert!(gate(&state));
+}

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use osm_vault_core::{epoch_key_check, Vault};
 use osm_vault_membership::{
     device_id_from_bytes, device_id_to_bytes, ControlNode, ControlRequest, ControlState, DeviceId,
-    DeviceNode, MembershipChange, Outcome, Rotation, SignedRequest,
+    DeviceNode, MembershipChange, Outcome, Rejection, Rotation, SignedRequest,
 };
 use osm_vault_sync::{
     open_epoch_key, seal_epoch_key, EpochKeyEnvelope, HpkeKeyPair, HpkePublicKey, VaultId,
@@ -541,14 +541,37 @@ pub fn grant_requests(vault: &Vault, state: &ControlState) -> Result<Vec<SignedR
 
 /// Submits a request and requires that it is (or already was) accepted.
 pub async fn submit(node: &ControlNode, request: SignedRequest) -> Result<()> {
-    match node.submit(request).await? {
-        outcome if outcome.is_accepted() => Ok(()),
-        Outcome::Rejected(rejection) => Err(Error::Rejected(rejection)),
-        Outcome::AlreadyApplied(earlier) => match *earlier {
-            Outcome::Rejected(rejection) => Err(Error::Rejected(rejection)),
+    let outcome = node.submit(request.clone()).await?;
+    accepted(&outcome, &node.state(), &request)
+}
+
+/// Whether `outcome` says `request` took effect. An answer that it already
+/// had is about the request accepted under its ID, which is this one only
+/// if it asked for the same change, as this device's own log tells
+/// ([`ControlState::accepted_as`]): a leader of a build from before
+/// 2026-11-27 answers so for any request under that ID.
+pub(crate) fn accepted(
+    outcome: &Outcome,
+    state: &ControlState,
+    request: &SignedRequest,
+) -> Result<()> {
+    match outcome {
+        Outcome::Accepted => Ok(()),
+        Outcome::AlreadyApplied(earlier) if earlier.is_accepted() => {
+            if state.accepted_as(request) == Some(false) {
+                Err(Error::Rejected(Rejection::InvalidChange(
+                    "another request was accepted under this request's ID".into(),
+                )))
+            } else {
+                Ok(())
+            }
+        }
+        Outcome::Rejected(rejection) => Err(Error::Rejected(rejection.clone())),
+        Outcome::AlreadyApplied(earlier) => match &**earlier {
+            Outcome::Rejected(rejection) => Err(Error::Rejected(rejection.clone())),
             _ => Err(Error::ProtocolViolation),
         },
-        Outcome::Accepted | Outcome::Recorded => Err(Error::ProtocolViolation),
+        Outcome::Recorded => Err(Error::ProtocolViolation),
     }
 }
 
