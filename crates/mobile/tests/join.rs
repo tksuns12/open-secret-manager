@@ -253,6 +253,7 @@ impl Desktop {
                     .approve_enrollment(
                         &vault,
                         &mut invitations,
+                        &desktop.node.state(),
                         desktop.endpoint.roster(),
                         Voting::WithoutVote,
                         desktop.endpoint.listen_port(),
@@ -261,7 +262,7 @@ impl Desktop {
                     .unwrap()
             };
             control::submit(&desktop.node, proposal).await.unwrap();
-            approved.send().await.unwrap();
+            approved.send(&desktop.node).await.unwrap();
         });
         (code, codes, answer)
     }

@@ -227,6 +227,83 @@ fn the_store_opens_the_frozen_database_with_the_state_it_held() {
     assert!(store::open(&path, [7; 32], CrashPlan::default()).is_err());
 }
 
+/// What the state keeps in memory only, the signed requests a device checks
+/// before it gives keys or authority, is rebuilt from the frozen log: the
+/// founding device's genesis, the enrollments that completed (the removed
+/// device's included, the cancelled one's not), the removal that made
+/// epoch 2, and the authority each enrollment was proposed under.
+#[test]
+fn the_store_rebuilds_the_signed_records_from_the_frozen_log() {
+    let (_dir, path) = copy();
+    let (_log, machine) = store::open(&path, VAULT, CrashPlan::default()).unwrap();
+    let state = machine.state_handle().lock().unwrap().clone();
+    let genesis = state.genesis_request().unwrap();
+    assert_eq!(genesis.requester, 1);
+    assert!(matches!(
+        genesis.request,
+        ControlRequest::Genesis { epoch: 1, .. }
+    ));
+    let key = SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes();
+    for device in [2, 3] {
+        let enrollment = state.enrollment_request(device).unwrap();
+        assert!(enrollment.verify(&VAULT, &key));
+        assert!(matches!(
+            &enrollment.request,
+            ControlRequest::ProposeChange(MembershipChange::Enroll { device: enrolled, .. })
+                if *enrolled == device
+        ));
+        assert!(state.enrollment_authority(device).is_some());
+    }
+    assert!(state.enrollment_request(4).is_none());
+    let removal = state.removal_request(2).unwrap();
+    assert!(removal.verify(&VAULT, &key));
+    assert!(matches!(
+        &removal.request,
+        ControlRequest::ProposeChange(MembershipChange::Remove { device: 3, rotation })
+            if rotation.check == state.epoch_checks[&2]
+    ));
+    assert!(state.removal_request(1).is_none());
+}
+
+/// The frozen database predates the signed node records the state keeps
+/// now; the store rebuilds them from the signed log. Where the log can no
+/// longer show them, whether a purge marks it as cut or its rows are gone,
+/// the store refuses the file rather than take each member's keys from the
+/// Raft membership record, which nobody signed.
+#[test]
+fn a_frozen_database_whose_log_no_longer_shows_its_enrollments_is_refused() {
+    let committed = {
+        let (_dir, path) = copy();
+        let connection = Connection::open(&path).unwrap();
+        let text: String = connection
+            .query_row("SELECT committed FROM raft_meta", [], |row| row.get(0))
+            .unwrap();
+        text
+    };
+    let cut: [(&str, &str); 3] = [
+        ("a purge marker", "UPDATE raft_meta SET purged = ?1"),
+        (
+            "the log's rows deleted",
+            "DELETE FROM raft_log WHERE ?1 IS NOT NULL",
+        ),
+        // The removal that made epoch 2: the log then leads to epoch 1.
+        (
+            "the removal's row deleted",
+            "DELETE FROM raft_log WHERE ?1 IS NOT NULL AND entry LIKE '%\"Remove\"%'",
+        ),
+    ];
+    for (what, sql) in cut {
+        let (_dir, path) = copy();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute(sql, [&committed]).unwrap();
+        drop(connection);
+        assert!(
+            store::open(&path, VAULT, CrashPlan::default()).is_err(),
+            "{what}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_starts_from_the_frozen_database() {
     let (_dir, path) = copy();

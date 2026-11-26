@@ -549,6 +549,7 @@ fn pairing_rejects_replay_expiry_tampering_and_unconfirmed_codes() {
         approve_enrollment(
             &a.vault,
             &mut a.invitations,
+            &ControlState::new(a.vault.vault_id()),
             review,
             members,
             Voting::Votes,
@@ -579,6 +580,7 @@ fn pairing_rejects_replay_expiry_tampering_and_unconfirmed_codes() {
     let (_, grant) = approve_enrollment(
         &a.vault,
         &mut a.invitations,
+        &ControlState::new(a.vault.vault_id()),
         review,
         members,
         Voting::Votes,
@@ -664,6 +666,7 @@ fn the_joiner_requires_owner_confirmation() {
     let (_, grant) = approve_enrollment(
         &a.vault,
         &mut a.invitations,
+        &ControlState::new(a.vault.vault_id()),
         review,
         members,
         Voting::Votes,

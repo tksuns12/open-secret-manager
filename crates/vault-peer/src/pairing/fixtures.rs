@@ -9,6 +9,58 @@ use serde_json::json;
 use super::*;
 use crate::fixture::{counting, frozen, hex, sent, unhex};
 
+/// The enrollment grant as wire version 1 laid it out, before the grant
+/// committed the joiner to the inviter's state (`authority`). This build
+/// refuses such a grant; the frozen v1 bytes are kept, and checked, as what
+/// earlier builds sent.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct GrantV1 {
+    pub(crate) version: u8,
+    pub(crate) vault_id: [u8; 32],
+    pub(crate) request_id: [u8; 16],
+    pub(crate) recovery_check: Option<[u8; 32]>,
+    pub(crate) members: Vec<MemberContact>,
+    pub(crate) inviter_port: Option<u16>,
+    pub(crate) signature: Vec<u8>,
+}
+
+impl GrantV1 {
+    fn signed_message(&self, transcript: &[u8; 32]) -> Vec<u8> {
+        let mut message = b"enrollment-grant\0".to_vec();
+        message.extend_from_slice(transcript);
+        message.push(self.version);
+        message.extend_from_slice(&self.vault_id);
+        message.extend_from_slice(&self.request_id);
+        match &self.recovery_check {
+            Some(check) => {
+                message.push(1);
+                message.extend_from_slice(check);
+            }
+            None => message.push(0),
+        }
+        message.extend_from_slice(&(self.members.len() as u64).to_be_bytes());
+        for member in &self.members {
+            message.extend_from_slice(&member.device_id);
+            message.extend_from_slice(&member.transport_pin);
+            match &member.address {
+                Some(address) => {
+                    message.push(1);
+                    push_field(&mut message, address.as_bytes());
+                }
+                None => message.push(0),
+            }
+        }
+        match self.inviter_port {
+            Some(port) => {
+                message.push(1);
+                message.extend_from_slice(&port.to_be_bytes());
+            }
+            None => message.push(0),
+        }
+        message
+    }
+}
+
 /// A pairing signature by `key`, as a device makes one.
 fn signed(key: &SigningKey, message: &[u8]) -> Vec<u8> {
     let mut covered = PAIRING_SIGNATURE_DOMAIN.to_vec();
@@ -80,7 +132,7 @@ fn pairing_messages_are_the_frozen_ones() {
     .unwrap();
 
     let grant = |recovery_check, members: Vec<MemberContact>, inviter_port| {
-        let mut grant = EnrollmentGrant {
+        let mut grant = GrantV1 {
             version: PAIRING_VERSION,
             vault_id,
             request_id: counting(0xe0),
@@ -158,7 +210,7 @@ fn pairing_messages_are_the_frozen_ones() {
     let read: JoinRequest = crate::wire::decode_body(&body("join_request")).unwrap();
     assert_eq!(read.joiner_device_id, joiner_id);
     assert_eq!(read.signature, request.signature);
-    let read: EnrollmentGrant = crate::wire::decode_body(&body("enrollment_grant")).unwrap();
+    let read: GrantV1 = crate::wire::decode_body(&body("enrollment_grant")).unwrap();
     assert_eq!(read.members.len(), 2);
     assert_eq!(read.inviter_port, Some(47821));
     verify_pairing_signature(
@@ -167,6 +219,12 @@ fn pairing_messages_are_the_frozen_ones() {
         &read.signature,
     )
     .unwrap();
+    // This build reads no grant of that layout: a v1 grant commits the
+    // joiner to nothing about the vault's members (see `authority_digest`).
+    assert!(matches!(
+        crate::wire::decode_body::<EnrollmentGrant>(&body("enrollment_grant")),
+        Err(Error::MalformedFrame)
+    ));
 
     // An invitation of a later version, with a byte too many, or of the
     // wrong kind is refused.
@@ -443,6 +501,7 @@ fn pairing_v2_messages_are_the_frozen_ones() {
         recovery_check: Some(counting(0x01)),
         members,
         inviter_port: Some(47821),
+        authority: counting(0xa0),
         signature: Vec::new(),
     };
     grant.signature = signed(&inviter_key, &grant.signed_message(&transcript));
@@ -508,6 +567,7 @@ fn pairing_v2_messages_are_the_frozen_ones() {
     ))
     .unwrap();
     assert_eq!(read_grant.version, PAIRING_WIRE_VERSION);
+    assert_eq!(read_grant.authority, counting::<32>(0xa0));
     verify_pairing_signature(
         &inviter_public,
         &read_grant.signed_message(&transcript),

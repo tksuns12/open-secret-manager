@@ -18,6 +18,17 @@ pub enum Error {
     EnrollmentPending,
     #[error("an epoch key does not match the key committed for that epoch")]
     EpochKeyMismatch,
+    /// The control-plane database names an author, or keys for a member,
+    /// that no signature this vault can verify accounts for: the file was
+    /// changed, or it lost the signed records it was built from.
+    #[error(
+        "this device's record of the vault's members does not match what they signed · if it stays so once the other devices are reachable, start this device over"
+    )]
+    UntracedMembership,
+    /// What the joiner was given to join differs from the membership the
+    /// inviting device signed for in its grant.
+    #[error("the vault's members are not the ones the inviting device showed · pair again")]
+    UnvouchedMembership,
     #[error("peer store: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("invalid invitation code")]

@@ -1304,6 +1304,7 @@ impl Member {
             .approve_enrollment(
                 &self.vault,
                 &mut self.invitations,
+                &self.host.node.state(),
                 self.host.endpoint.roster(),
                 voting,
                 self.host.endpoint.listen_port(),
@@ -1311,7 +1312,10 @@ impl Member {
             )
             .unwrap();
         control::submit(&self.host.node, proposal).await.unwrap();
-        let (sent, received) = tokio::join!(approved.send(), connection.receive_enrollment());
+        let (sent, received) = tokio::join!(
+            approved.send(&self.host.node),
+            connection.receive_enrollment()
+        );
         sent.unwrap();
         let (joiner, grant) = received.unwrap();
 
@@ -1453,6 +1457,7 @@ impl Member {
             .approve_enrollment(
                 &self.vault,
                 &mut self.invitations,
+                &self.host.node.state(),
                 self.host.endpoint.roster(),
                 Voting::Votes,
                 self.host.endpoint.listen_port(),
@@ -1460,7 +1465,10 @@ impl Member {
             )
             .unwrap();
         control::submit(&self.host.node, proposal).await.unwrap();
-        let (sent, received) = tokio::join!(approved.send(), connection.receive_enrollment());
+        let (sent, received) = tokio::join!(
+            approved.send(&self.host.node),
+            connection.receive_enrollment()
+        );
         sent.unwrap();
         let (joiner, grant) = received.unwrap();
         let members = joiner.members(&grant).unwrap();
@@ -2011,6 +2019,7 @@ async fn direct_loopback_pairing_reaches_inviter_on_default_address_book() {
         .approve_enrollment(
             &a.vault,
             &mut a.invitations,
+            &a.host.node.state(),
             a.host.endpoint.roster(),
             Voting::WithoutVote,
             Some(a_port),
@@ -2018,7 +2027,7 @@ async fn direct_loopback_pairing_reaches_inviter_on_default_address_book() {
         )
         .unwrap();
     control::submit(&a.host.node, proposal).await.unwrap();
-    approved.send().await.unwrap();
+    approved.send(&a.host.node).await.unwrap();
 
     let (joiner, grant) = connection.receive_enrollment().await.unwrap();
     b_endpoint.introduce_grant(&joiner, &grant).unwrap();

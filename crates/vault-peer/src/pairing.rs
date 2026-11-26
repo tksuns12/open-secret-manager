@@ -397,6 +397,12 @@ pub struct EnrollmentGrant {
     /// Port the inviter accepts member connections on, if it listens. The
     /// joiner pairs it with the inviter's address from the invitation.
     inviter_port: Option<u16>,
+    /// `ControlState::authority_digest` of the inviter's committed state
+    /// when it approved, the joiner left out: the joiner builds its vault
+    /// only from a log in which its enrollment was proposed under the same.
+    /// The joiner has no vault yet to check what it is sent against, and
+    /// anyone holding a member's TLS key can feed it a log.
+    authority: [u8; 32],
     /// Inviter's pairing signature over the transcript and every field.
     signature: Vec<u8>,
 }
@@ -434,6 +440,7 @@ impl EnrollmentGrant {
             }
             None => message.push(0),
         }
+        message.extend_from_slice(&self.authority);
         message
     }
 
@@ -446,6 +453,19 @@ impl EnrollmentGrant {
     /// appears.
     pub fn request_id(&self) -> [u8; 16] {
         self.request_id
+    }
+
+    /// Whether `state`, once it has applied this grant's proposal, shows it
+    /// proposed under the vault the grant names, as the joiner will check:
+    /// `None` until the proposal is applied. Enrolling `joiner` under a
+    /// grant this says `Some(false)` of leaves it a member without a vault.
+    pub fn vouches_for(
+        &self,
+        state: &ControlState,
+        joiner: osm_vault_membership::DeviceId,
+    ) -> Option<bool> {
+        state.outcome_of(&self.request_id)?;
+        Some(state.enrollment_authority(joiner) == Some(self.authority))
     }
 }
 
@@ -646,13 +666,18 @@ pub fn review_commit(
 /// is refused, tell the joiner pairing failed; the owner starts over with a
 /// new invitation.
 ///
-/// `members` are the vault's members from this device's committed state,
-/// this device included (`MemberEndpoint::roster`), `voting` must match the
-/// role committed in the handshake, and `listen_port` is where this device
-/// accepts member connections, if it listens.
+/// `state` is this device's committed control state, which the grant
+/// commits the joiner to (`ControlState::authority_digest`); it must be one
+/// this vault can trace, with the epoch checks of the keys it holds. `members` are the
+/// vault's members from that state, this device included
+/// (`MemberEndpoint::roster`), `voting` must match the role committed in the
+/// handshake, and `listen_port` is where this device accepts member
+/// connections, if it listens.
+#[allow(clippy::too_many_arguments)]
 pub fn approve_enrollment(
     vault: &Vault,
     invitations: &mut InvitationStore,
+    state: &ControlState,
     review: JoinReview,
     members: Vec<MemberContact>,
     voting: Voting,
@@ -662,6 +687,7 @@ pub fn approve_enrollment(
     if voting != review.voting {
         return Err(Error::ProtocolViolation);
     }
+    control::verify_state(vault, state)?;
     if !valid_contacts(&members) {
         return Err(Error::InvalidAddress);
     }
@@ -679,6 +705,7 @@ pub fn approve_enrollment(
         recovery_check: vault.recovery_check(),
         members,
         inviter_port: listen_port.filter(|port| *port != 0),
+        authority: state.authority_digest(device_id_from_bytes(review.commit.joiner_device_id)),
         signature: Vec::new(),
     };
     grant.signature = vault
@@ -992,9 +1019,10 @@ impl Joiner {
         Ok(members)
     }
 
-    /// Checks the grant, the owner's confirmation, and that committed state
+    /// Checks the grant, the owner's confirmation, that committed state
     /// records this device as an enrolled member with the keys, voting role,
-    /// and certificate agreed in the handshake.
+    /// and certificate agreed in the handshake, and that it holds the
+    /// vault's authority as the inviter's grant named it.
     fn check_enrolled(
         &self,
         grant: &EnrollmentGrant,
@@ -1012,7 +1040,15 @@ impl Joiner {
             return Err(Error::EnrollmentPending);
         }
         let me = self.control_device();
-        let recorded = state.node(me).ok_or(Error::EnrollmentPending)?;
+        // Any member's TLS key lets its holder feed this device a log; the
+        // inviter's signature, under the key the owner confirmed, is what
+        // says which log leads to the vault. It names the vault as it was
+        // when this device's enrollment was proposed, so that what changed
+        // since, as another device paired, does not count against it.
+        if state.enrollment_authority(me) != Some(grant.authority) {
+            return Err(Error::UnvouchedMembership);
+        }
+        let recorded = state.enrolled_node(me).ok_or(Error::EnrollmentPending)?;
         if recorded.public_key != self.public_key
             || recorded.recipient_key != self.recipient_key
             || recorded.transport_pin != self.transport_pin
@@ -1284,4 +1320,4 @@ fn push_field(target: &mut Vec<u8>, value: &[u8]) {
 }
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;

@@ -174,13 +174,16 @@ pub fn enrollment_request_for_pairing(
 /// Proposes removing `device`, with a new epoch key sealed to every other
 /// enrolled member in `state`. The key is not kept here: this device, like every
 /// remaining one, recovers it from its own envelope once the removal
-/// completes, so nothing can activate it early.
+/// completes, so nothing can activate it early. Fails with
+/// `UntracedMembership` if a remaining member's node record is not the one
+/// its signed enrollment names.
 pub fn removal_request(
     vault: &Vault,
     state: &ControlState,
     device: [u8; 16],
 ) -> Result<SignedRequest> {
     let vault_id = vault.vault_id();
+    let traced = Traced::of(vault, state)?;
     let removed = device_id_from_bytes(device);
     let epoch = state.epoch + 1;
     let key = random_key()?;
@@ -188,7 +191,10 @@ pub fn removal_request(
         .members()
         .into_iter()
         .filter(|member| *member != removed)
-        .map(|member| Ok((member, seal(state, member, epoch, &key)?)))
+        .map(|member| {
+            let node = traced.node(state, member)?;
+            Ok((member, seal(&vault_id, node, epoch, &key)?))
+        })
         .collect::<Result<Vec<_>>>()?;
     sign(
         vault,
@@ -219,11 +225,279 @@ pub fn cancel_request(vault: &Vault, request_id: [u8; 16]) -> Result<SignedReque
     )
 }
 
+/// What of a control state this vault can trace, by signatures, to devices
+/// it already holds keys for: each author's signing key, each member's node
+/// record, and each epoch's key check.
+///
+/// The control-plane database is not under the vault's password, so whoever
+/// can write that file can make the state say anything. They cannot make a
+/// signature. The founding device's genesis names the first authors and the
+/// checks of the epochs it found, each enrollment names the node record of
+/// the device it enrolled, and each removal the check of the epoch it
+/// introduced; a device takes any of these only when it verifies under a
+/// key its vault already has, or one traced that way before. Its own node
+/// record must also be its own keys, and a device its vault has revoked is
+/// given nothing, whatever the state says.
+///
+/// One record is not covered: the founding device's recipient key, which
+/// came from the Raft membership entry the cluster was formed with,
+/// unsigned. On the founding device itself it is checked against its own
+/// key; elsewhere the founder is never granted keys (it was given every
+/// epoch at genesis and in each removal), but a removal still seals the
+/// next key to what the state records for it.
+struct Traced {
+    keys: BTreeMap<DeviceId, [u8; 32]>,
+    nodes: BTreeMap<DeviceId, DeviceNode>,
+    founder: Option<DeviceId>,
+    genesis_checks: Vec<[u8; 32]>,
+    revoked: BTreeSet<DeviceId>,
+    /// Devices a signed removal names, under a traced key: removed for
+    /// good, whether or not this vault has taken the removal in yet.
+    signed_removed: BTreeSet<DeviceId>,
+}
+
+impl Traced {
+    fn of(vault: &Vault, state: &ControlState) -> Result<Self> {
+        let vault_id = vault.vault_id();
+        let (me, own_key) = own_identity(vault)?;
+        let own_recipient = HpkeKeyPair::from_secret(&*vault.recipient_secret()?)
+            .public()
+            .as_bytes();
+        let is_own = |device: DeviceId, node: &DeviceNode| {
+            device != me || (node.public_key == own_key && node.recipient_key == own_recipient)
+        };
+        // A revoked device stays among the authorized ones, so that what it
+        // signed before its removal still verifies.
+        let mut keys: BTreeMap<DeviceId, [u8; 32]> = vault
+            .authorized_devices()?
+            .into_iter()
+            .map(|(device, key)| (device_id_from_bytes(device), key))
+            .collect();
+        let revoked: BTreeSet<DeviceId> = vault
+            .revoked_devices()?
+            .into_iter()
+            .map(device_id_from_bytes)
+            .collect();
+        let mut nodes = BTreeMap::new();
+        let mut founder = None;
+        let mut genesis_checks = Vec::new();
+        if let Some(genesis) = state.genesis_request() {
+            let founding = genesis.requester;
+            let founder_key = keys.get(&founding).copied();
+            if let (
+                Some(key),
+                ControlRequest::Genesis {
+                    authors, checks, ..
+                },
+            ) = (founder_key, &genesis.request)
+            {
+                if genesis.verify(&vault_id, &key) {
+                    founder = Some(founding);
+                    genesis_checks.clone_from(checks);
+                    for (device, author_key) in authors {
+                        keys.entry(*device).or_insert(*author_key);
+                    }
+                    if let Some(node) = state.enrolled_node(founding) {
+                        if node.public_key == key
+                            && is_own(founding, node)
+                            && !revoked.contains(&founding)
+                        {
+                            nodes.insert(founding, node.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // Every enrolled device is an author, removed since or not. In the
+        // order they can be traced: a device enrolled by one that joined
+        // after this vault last took in an author.
+        let mut done = BTreeSet::new();
+        loop {
+            let mut traced = false;
+            for device in state.authors.keys().copied() {
+                if done.contains(&device) {
+                    continue;
+                }
+                let Some(signed) = state.enrollment_request(device) else {
+                    continue;
+                };
+                let ControlRequest::ProposeChange(MembershipChange::Enroll {
+                    device: enrolled,
+                    node,
+                    ..
+                }) = &signed.request
+                else {
+                    continue;
+                };
+                let vouched = *enrolled == device
+                    && is_own(device, node)
+                    && keys
+                        .get(&device)
+                        .is_none_or(|known| *known == node.public_key)
+                    && keys
+                        .get(&signed.requester)
+                        .is_some_and(|signer| signed.verify(&vault_id, signer));
+                if vouched {
+                    done.insert(device);
+                    keys.insert(device, node.public_key);
+                    if state.enrolled_node(device) == Some(node) && !revoked.contains(&device) {
+                        nodes.insert(device, node.clone());
+                    }
+                    traced = true;
+                }
+            }
+            if !traced {
+                break;
+            }
+        }
+        // A removal the log shows, signed by a traced device, ends an
+        // enrollment for good: the epoch it introduced has no other signed
+        // check, so the file cannot keep that epoch and drop the removal.
+        let signed_removed: BTreeSet<DeviceId> = state
+            .removal_requests()
+            .filter_map(|(epoch, signed)| match &signed.request {
+                ControlRequest::ProposeChange(MembershipChange::Remove { device, rotation })
+                    if rotation.epoch == epoch
+                        && keys
+                            .get(&signed.requester)
+                            .is_some_and(|signer| signed.verify(&vault_id, signer)) =>
+                {
+                    Some(*device)
+                }
+                _ => None,
+            })
+            .collect();
+        nodes.retain(|device, _| !signed_removed.contains(device));
+        Ok(Self {
+            keys,
+            nodes,
+            founder,
+            genesis_checks,
+            revoked,
+            signed_removed,
+        })
+    }
+
+    /// The node record of `device` as its signed enrollment named it, if
+    /// that is what the state records for it.
+    fn node(&self, state: &ControlState, device: DeviceId) -> Result<&DeviceNode> {
+        self.nodes
+            .get(&device)
+            .filter(|node| state.enrolled_node(device) == Some(*node))
+            .ok_or(Error::UntracedMembership)
+    }
+
+    /// Whether `check` is the one signed for `epoch`: by genesis, or by the
+    /// removal that introduced it.
+    fn signed_check(&self, state: &ControlState, epoch: u64, check: &[u8; 32]) -> bool {
+        if let Some(founded) = epoch
+            .checked_sub(1)
+            .and_then(|index| self.genesis_checks.get(index as usize))
+        {
+            return founded == check;
+        }
+        let Some(signed) = state.removal_request(epoch) else {
+            return false;
+        };
+        let ControlRequest::ProposeChange(MembershipChange::Remove { rotation, .. }) =
+            &signed.request
+        else {
+            return false;
+        };
+        rotation.epoch == epoch
+            && rotation.check == *check
+            && self
+                .keys
+                .get(&signed.requester)
+                .is_some_and(|signer| signed.verify(&state.vault_id, signer))
+    }
+
+    /// Fails unless every author, member, and epoch check the state names is
+    /// traced, there is no check for an epoch not begun, every device this
+    /// vault revoked or a signed removal names is removed in it and no other
+    /// device is, and the founder, which never lacks an epoch key, is said
+    /// to hold them all.
+    fn check(&self, state: &ControlState) -> Result<()> {
+        for (device, key) in &state.authors {
+            if self.keys.get(device) != Some(key) {
+                return Err(Error::UntracedMembership);
+            }
+        }
+        for member in state.members() {
+            self.node(state, member)?;
+        }
+        if self
+            .revoked
+            .iter()
+            .chain(&self.signed_removed)
+            .any(|device| !state.removed.contains_key(device))
+        {
+            return Err(Error::UntracedMembership);
+        }
+        // A revocation stands for good, so a device is revoked only on a
+        // removal signed by a traced device, never on the state's word.
+        if state
+            .removed
+            .keys()
+            .any(|device| !self.revoked.contains(device) && !self.signed_removed.contains(device))
+        {
+            return Err(Error::UntracedMembership);
+        }
+        // An epoch's check is recorded only as the epoch begins.
+        if state
+            .epoch_checks
+            .keys()
+            .any(|epoch| *epoch == 0 || *epoch > state.epoch)
+        {
+            return Err(Error::UntracedMembership);
+        }
+        for epoch in 1..=state.epoch {
+            if !state
+                .epoch_checks
+                .get(&epoch)
+                .is_some_and(|check| self.signed_check(state, epoch, check))
+            {
+                return Err(Error::UntracedMembership);
+            }
+        }
+        if let Some(founder) = self.founder.filter(|founder| state.is_enrolled(*founder)) {
+            if !state.missing_epochs(founder).is_empty() {
+                return Err(Error::UntracedMembership);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fails unless the state is one this unlocked vault can trace (see
+/// [`Traced`]) and its epoch checks match the epoch keys the vault holds:
+/// what an inviter checks before it signs a grant naming that state.
+pub(crate) fn verify_state(vault: &Vault, state: &ControlState) -> Result<()> {
+    if state.vault_id != vault.vault_id() {
+        return Err(Error::VaultMismatch);
+    }
+    if state.epoch == 0 {
+        return Ok(());
+    }
+    Traced::of(vault, state)?.check(state)?;
+    let vault_id = vault.vault_id();
+    for (epoch, key) in vault.epoch_keys()? {
+        if let Some(check) = state.epoch_checks.get(&epoch) {
+            if epoch_key_check(&vault_id, epoch, &key) != *check {
+                return Err(Error::EpochKeyMismatch);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Grants every enrolled member, voting or not, the epoch keys it lacks and
 /// this device holds. Any unlocked member may send these; the first to
-/// commit wins and a repeat is recognized.
+/// commit wins and a repeat is recognized. Fails with `UntracedMembership`
+/// if a member's node record is not the one its signed enrollment names.
 pub fn grant_requests(vault: &Vault, state: &ControlState) -> Result<Vec<SignedRequest>> {
     let vault_id = vault.vault_id();
+    let traced = Traced::of(vault, state)?;
     let keys: BTreeMap<u64, _> = vault.epoch_keys()?.into_iter().collect();
     let mut requests = Vec::new();
     for member in state.members() {
@@ -238,9 +512,16 @@ pub fn grant_requests(vault: &Vault, state: &ControlState) -> Result<Vec<SignedR
         if epochs.is_empty() {
             continue;
         }
+        // The founder was given every epoch at genesis and in each removal
+        // since: a state saying it lacks one was not made by the vault's
+        // devices, and its recipient key is the one record nothing signed.
+        if traced.founder == Some(member) {
+            return Err(Error::UntracedMembership);
+        }
+        let node = traced.node(state, member)?;
         let envelopes = epochs
             .iter()
-            .map(|epoch| seal(state, member, *epoch, &keys[epoch]))
+            .map(|epoch| seal(&vault_id, node, *epoch, &keys[epoch]))
             .collect::<Result<Vec<_>>>()?;
         let subject: Vec<u8> = device_id_to_bytes(member)
             .into_iter()
@@ -327,14 +608,23 @@ pub fn reconcile(vault: &mut Vault, state: &ControlState) -> Result<Reconciled> 
     let authorized: BTreeMap<[u8; 16], [u8; 32]> =
         vault.authorized_devices()?.into_iter().collect();
     for (device, key) in &state.authors {
+        if authorized
+            .get(&device_id_to_bytes(*device))
+            .is_some_and(|known| known != key)
+        {
+            return Err(Error::ProtocolViolation);
+        }
+    }
+    // Authors and members are taken from the state only as far as a
+    // signature this vault can verify accounts for them (see `Traced`), and
+    // a state that names more is refused before anything changes, so that
+    // the owner is told.
+    Traced::of(vault, state)?.check(state)?;
+    for (device, key) in &state.authors {
         let device = device_id_to_bytes(*device);
-        match authorized.get(&device) {
-            Some(known) if known == key => {}
-            Some(_) => return Err(Error::ProtocolViolation),
-            None => {
-                vault.authorize_device(device, *key)?;
-                report.authorized += 1;
-            }
+        if !authorized.contains_key(&device) {
+            vault.authorize_device(device, *key)?;
+            report.authorized += 1;
         }
     }
     let revoked: BTreeSet<[u8; 16]> = vault.revoked_devices()?.into_iter().collect();
@@ -384,13 +674,11 @@ pub fn reconcile(vault: &mut Vault, state: &ControlState) -> Result<Reconciled> 
     Ok(report)
 }
 
-/// Seals `key` for `epoch` to `device`'s signed enrollment keys.
-fn seal(state: &ControlState, device: DeviceId, epoch: u64, key: &[u8; 32]) -> Result<Vec<u8>> {
-    let node = state
-        .enrolled_node(device)
-        .ok_or(Error::ProtocolViolation)?;
+/// Seals `key` for `epoch` to a member's node record, as its signed
+/// enrollment named it (see [`Traced::node`]).
+fn seal(vault_id: &[u8; 32], node: &DeviceNode, epoch: u64, key: &[u8; 32]) -> Result<Vec<u8>> {
     Ok(seal_epoch_key(
-        VaultId(state.vault_id),
+        VaultId(*vault_id),
         epoch,
         osm_vault_sync::DeviceId(node.public_key),
         HpkePublicKey::from_bytes(node.recipient_key)?,

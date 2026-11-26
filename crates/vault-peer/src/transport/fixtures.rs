@@ -13,15 +13,24 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use super::*;
 use crate::{
     fixture::{counting, folder, frozen, hex, sent, unhex},
-    AddressBook, EnrollmentGrant, KeyKept, MemoryKeystore, NoKeystore, Peer, PeerStore,
+    pairing::fixtures::GrantV1,
+    AddressBook, KeyKept, MemoryKeystore, NoKeystore, Peer, PeerStore,
 };
+
+/// The answers as wire version 1 laid them out, around the v1 grant.
+#[derive(Serialize, Deserialize)]
+enum PairingReplyV1 {
+    Declined,
+    Enrollment(GrantV1),
+    Refused,
+}
 
 #[test]
 fn the_answers_to_a_join_request_are_the_frozen_ones() {
     // The grant frozen with the other pairing messages, inside its answer.
     let pairing: Value =
         serde_json::from_slice(&std::fs::read(folder().join("pairing.json")).unwrap()).unwrap();
-    let grant: EnrollmentGrant = crate::wire::decode_body(&unhex(
+    let grant: GrantV1 = crate::wire::decode_body(&unhex(
         pairing["enrollment_grant"]["sent"]["body"]
             .as_str()
             .unwrap(),
@@ -29,17 +38,30 @@ fn the_answers_to_a_join_request_are_the_frozen_ones() {
     .unwrap();
     let made = json!({
         "about": "What the inviter answers a join request with, as this code made it when the formats were frozen: postcard, in a frame of a 4-byte big-endian length and the body. The grant is the one in pairing.json.",
-        "declined": sent(&PairingReply::Declined),
-        "enrollment": sent(&PairingReply::Enrollment(grant)),
-        "refused": sent(&PairingReply::Refused),
+        "declined": sent(&PairingReplyV1::Declined),
+        "enrollment": sent(&PairingReplyV1::Enrollment(grant)),
+        "refused": sent(&PairingReplyV1::Refused),
     });
     let frozen = frozen("pairing-replies.json", &made);
     let body = |name: &str| unhex(frozen[name]["body"].as_str().unwrap());
     assert_eq!(body("declined"), [0]);
     assert_eq!(body("refused"), [2]);
-    let read: PairingReply = crate::wire::decode_body(&body("enrollment")).unwrap();
+    // This build sends and reads the same answers, except that its grant
+    // is laid out as wire version 2 has it (see `pairing-2.json`): the
+    // frozen v1 grant is refused.
+    for (name, reply) in [
+        ("declined", PairingReply::Declined),
+        ("refused", PairingReply::Refused),
+    ] {
+        assert_eq!(crate::wire::encode_frame(&reply).unwrap()[4..], body(name));
+    }
+    assert!(matches!(
+        crate::wire::decode_body::<PairingReply>(&body("enrollment")),
+        Err(Error::MalformedFrame)
+    ));
+    let read: PairingReplyV1 = crate::wire::decode_body(&body("enrollment")).unwrap();
     assert!(
-        matches!(read, PairingReply::Enrollment(grant) if grant.request_id() == counting::<16>(0xe0))
+        matches!(read, PairingReplyV1::Enrollment(grant) if grant.request_id == counting::<16>(0xe0))
     );
     assert!(crate::wire::decode_body::<PairingReply>(&[3]).is_err());
 }

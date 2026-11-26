@@ -47,7 +47,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use osm_vault_membership::SignedRequest;
+use osm_vault_membership::{device_id_from_bytes, ControlNode, ControlState, SignedRequest};
 
 use crate::{
     approve_enrollment,
@@ -444,18 +444,22 @@ impl PendingJoin {
     /// enrollment (see [`approve_enrollment`]). Submit the returned request
     /// to the control plane, then call [`ApprovedEnrollment::send`] if it
     /// was accepted or [`ApprovedEnrollment::refuse`] if not.
+    #[allow(clippy::too_many_arguments)]
     pub fn approve_enrollment(
         self,
         vault: &Vault,
         invitations: &mut InvitationStore,
+        state: &ControlState,
         members: Vec<MemberContact>,
         voting: Voting,
         listen_port: Option<u16>,
         now: u64,
     ) -> Result<(SignedRequest, ApprovedEnrollment)> {
+        let joiner = device_id_from_bytes(self.review.joiner_device_id());
         let (request, grant) = approve_enrollment(
             vault,
             invitations,
+            state,
             self.review,
             members,
             voting,
@@ -467,6 +471,7 @@ impl PendingJoin {
             ApprovedEnrollment {
                 stream: self.stream,
                 grant,
+                joiner,
             },
         ))
     }
@@ -483,7 +488,12 @@ impl PendingJoin {
 pub struct ApprovedEnrollment {
     stream: tokio_rustls::server::TlsStream<TcpStream>,
     grant: EnrollmentGrant,
+    joiner: osm_vault_membership::DeviceId,
 }
+
+/// How long [`ApprovedEnrollment::send`] waits for this device to apply the
+/// accepted proposal.
+const PROPOSAL_APPLIED_WITHIN: Duration = Duration::from_secs(15);
 
 impl ApprovedEnrollment {
     /// The enrollment proposal, for cancelling it if the joiner never
@@ -493,7 +503,36 @@ impl ApprovedEnrollment {
     }
 
     /// Sends the grant. Call once the proposal was accepted.
-    pub async fn send(mut self) -> Result<()> {
+    ///
+    /// The grant names the vault as this device's state held it when the
+    /// owner approved, and the joiner refuses a log in which its enrollment
+    /// was proposed under anything else, by then a member without a vault.
+    /// So the grant goes only once `node` has applied the proposal under
+    /// the same; if a change completed in between, as one can when this
+    /// device's state was behind, the joiner is told it was refused, this
+    /// fails with `UnvouchedMembership`, and the proposal is to be cancelled
+    /// (`control::cancel_request` with [`Self::request_id`]). If `node` has
+    /// not applied the proposal within 15 seconds, or stops, the joiner is
+    /// refused too, and this fails with `Timeout`.
+    pub async fn send(mut self, node: &ControlNode) -> Result<()> {
+        let mut applied = node.subscribe();
+        let deadline = tokio::time::Instant::now() + PROPOSAL_APPLIED_WITHIN;
+        let vouched = loop {
+            if let Some(vouched) = self.grant.vouches_for(&node.state(), self.joiner) {
+                break Some(vouched);
+            }
+            match tokio::time::timeout_at(deadline, applied.changed()).await {
+                Ok(Ok(())) => {}
+                _ => break None,
+            }
+        };
+        if vouched != Some(true) {
+            let _ = self.refuse().await;
+            return Err(match vouched {
+                Some(_) => Error::UnvouchedMembership,
+                None => Error::Timeout,
+            });
+        }
         write_frame(&mut self.stream, &PairingReply::Enrollment(self.grant)).await?;
         let _ = self.stream.shutdown().await;
         Ok(())

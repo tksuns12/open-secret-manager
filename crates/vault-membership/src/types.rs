@@ -218,7 +218,8 @@ impl SignedRequest {
         message
     }
 
-    pub(crate) fn verify(&self, vault_id: &[u8; 32], public_key: &[u8; 32]) -> bool {
+    /// Whether `public_key` signed this request for `vault_id`.
+    pub fn verify(&self, vault_id: &[u8; 32], public_key: &[u8; 32]) -> bool {
         let Ok(key) = VerifyingKey::from_bytes(public_key) else {
             return false;
         };

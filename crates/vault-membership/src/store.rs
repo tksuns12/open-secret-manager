@@ -267,19 +267,29 @@ fn log_index(index: u64) -> Result<i64> {
     i64::try_from(index).map_err(|_| write_error(std::io::Error::other("log index out of range")))
 }
 
-/// Reconstructs `legacy_enrolled` and `legacy_cancelled` in memory when opening
-/// a database written before those persisted fields existed. Replays the
-/// persisted signed log from index 1 when intact, falling back to the persisted
-/// committed membership for `legacy_enrolled` only if earlier entries were purged.
-fn populate_legacy_enrolled(connection: &Connection, state: &mut ControlState) -> Result<()> {
+/// Rebuilds from the signed log what the state keeps in memory only: the
+/// signed genesis, enrollment, and removal requests, the authority each
+/// enrollment was proposed under, and the pending change's signature. For a database written before the state recorded them, it
+/// also rebuilds `legacy_enrolled` and `legacy_cancelled`.
+///
+/// The log is replayed from its start up to the state's last applied entry.
+/// Nothing in this file is under the vault's password, so the replay proves
+/// nothing by itself; what it yields are signed requests, which a device
+/// checks against its vault before acting on them. A founded control plane
+/// whose log can no longer be replayed to the state it recorded (a purge
+/// marks it as cut, or its rows are gone) is refused: the signed records
+/// cannot be shown, and the Raft membership record, which nobody signed, is
+/// no substitute. Builds since `c0f4e56b` never purge the log.
+fn rebuild_signed_records(connection: &Connection, state: &mut ControlState) -> Result<()> {
     if state.epoch == 0 {
         return Ok(());
     }
-    let need_enrolled = state.enrolled_nodes.is_empty();
-    let need_cancelled = state.cancelled_enrollments.is_empty();
-    if !need_enrolled && !need_cancelled {
-        return Ok(());
-    }
+    let unverifiable = || {
+        read_error(std::io::Error::other(
+            "the control-plane log no longer shows the signed records this device's \
+             membership rests on; start this device over",
+        ))
+    };
     let purged: Option<String> = connection
         .query_row(
             "SELECT purged FROM raft_meta WHERE singleton = 1",
@@ -293,47 +303,45 @@ fn populate_legacy_enrolled(connection: &Connection, state: &mut ControlState) -
         Some(text) => from_json::<Option<LogId<DeviceId>>>(&text)?.is_some(),
         None => false,
     };
-    if !has_purged {
-        let mut replayed = ControlState::new(state.vault_id);
-        let limit = state.last_applied.map(|id| id.index);
-        let mut statement = connection
-            .prepare("SELECT entry FROM raft_log ORDER BY idx")
-            .map_err(read_error)?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(read_error)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(read_error)?;
-        for text in rows {
-            let entry: Entry<ControlConfig> = from_json(&text)?;
-            if limit.is_some_and(|max| entry.log_id.index > max) {
-                break;
-            }
-            replayed.apply(entry.log_id, &entry.payload);
-        }
-        if replayed.epoch == state.epoch {
-            if need_cancelled && !replayed.cancelled_enrollments.is_empty() {
-                state.legacy_cancelled = replayed.cancelled_enrollments;
-            }
-            if need_enrolled && !replayed.enrolled_nodes.is_empty() {
-                state.legacy_enrolled = replayed.enrolled_nodes;
-                return Ok(());
-            }
-            if !need_enrolled {
-                return Ok(());
-            }
-        }
+    if has_purged {
+        return Err(unverifiable());
     }
-    if need_enrolled {
-        let voters = state.voters();
-        for (device, node) in state.membership.membership().nodes() {
-            let in_membership = voters.contains(device) || state.without_vote.contains(device);
-            if in_membership
-                && !state.removed.contains_key(device)
-                && state.authors.get(device) == Some(&node.public_key)
-            {
-                state.legacy_enrolled.insert(*device, node.clone());
-            }
+    let mut replayed = ControlState::new(state.vault_id);
+    let limit = state.last_applied.map(|id| id.index);
+    let mut statement = connection
+        .prepare("SELECT entry FROM raft_log ORDER BY idx")
+        .map_err(read_error)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(read_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(read_error)?;
+    for text in rows {
+        let entry: Entry<ControlConfig> = from_json(&text)?;
+        if limit.is_some_and(|max| entry.log_id.index > max) {
+            break;
+        }
+        replayed.apply(entry.log_id, &entry.payload);
+    }
+    if replayed.epoch != state.epoch
+        || replayed.genesis_request.is_none()
+        || replayed.enrolled_nodes.is_empty()
+    {
+        return Err(unverifiable());
+    }
+    if state.enrolled_nodes.is_empty() {
+        state.legacy_enrolled = replayed.enrolled_nodes;
+    }
+    if state.cancelled_enrollments.is_empty() && !replayed.cancelled_enrollments.is_empty() {
+        state.legacy_cancelled = replayed.cancelled_enrollments;
+    }
+    state.genesis_request = replayed.genesis_request;
+    state.enrollment_requests = replayed.enrollment_requests;
+    state.removal_requests = replayed.removal_requests;
+    state.enrollment_authority = replayed.enrollment_authority;
+    if let (Some(pending), Some(again)) = (state.pending.as_mut(), replayed.pending) {
+        if pending.signature.is_empty() && pending.request_id == again.request_id {
+            pending.signature = again.signature;
         }
     }
     Ok(())
@@ -413,7 +421,7 @@ pub fn open(
     }
     tx.commit().map_err(write_error)?;
     restrict_db_permissions(path);
-    populate_legacy_enrolled(&connection, &mut state)?;
+    rebuild_signed_records(&connection, &mut state)?;
     let (applied, _) = watch::channel(state.last_applied);
     let db = Arc::new(Mutex::new(connection));
     Ok((
@@ -830,18 +838,14 @@ impl RaftStateMachine<ControlConfig> for StateMachineStore {
         }
         installed.last_applied = meta.last_log_id;
         installed.membership = meta.last_membership.clone();
+        // A snapshot does not carry the signed requests a device checks
+        // before acting on what the state names, and one from before the
+        // state kept signed node records would have them taken from the
+        // Raft membership record, which nobody signed.
         if installed.epoch > 0 && installed.enrolled_nodes.is_empty() {
-            let voters = installed.voters();
-            for (device, node) in installed.membership.membership().nodes() {
-                let in_membership =
-                    voters.contains(device) || installed.without_vote.contains(device);
-                if in_membership
-                    && !installed.removed.contains_key(device)
-                    && installed.authors.get(device) == Some(&node.public_key)
-                {
-                    installed.legacy_enrolled.insert(*device, node.clone());
-                }
-            }
+            return Err(read_error(std::io::Error::other(
+                "snapshot holds no signed node records",
+            )));
         }
         let state_text = to_json(&installed)?;
         let meta_text = to_json(meta)?;

@@ -110,6 +110,7 @@ async fn the_pairing_listener_ignores_junk_and_the_joiner_hears_a_refusal() {
             let (_, approved) = pending.approve_enrollment(
                 &a.vault,
                 &mut a.invitations,
+                &osm_vault_membership::ControlState::new(a.vault.vault_id()),
                 members,
                 Voting::Votes,
                 None,

@@ -639,6 +639,7 @@ impl Device {
             pending.approve_enrollment(
                 &vault,
                 &mut invitations,
+                &self.node.state(),
                 self.endpoint.roster(),
                 voting,
                 self.endpoint.listen_port(),
@@ -649,7 +650,13 @@ impl Device {
             approved.refuse().await?;
             return Err(error.into());
         }
-        approved.send().await?;
+        let request_id = approved.request_id();
+        if let Err(error) = approved.send(&self.node).await {
+            // The joiner was refused: give the proposal up.
+            let cancel = control::cancel_request(&*self.vault.lock().await, request_id)?;
+            let _ = control::submit(&self.node, cancel).await;
+            return Err(error.into());
+        }
         println!("ENROLLING {}", hex(joiner));
         let deadline = tokio::time::Instant::now() + ENROLLMENT_TIMEOUT;
         while !self.node.state().is_settled_member(joiner) {

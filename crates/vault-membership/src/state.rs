@@ -17,6 +17,7 @@ use ed25519_dalek::VerifyingKey;
 use openraft::{EntryPayload, LogId, StoredMembership};
 use osm_vault_sync::{EpochKeyEnvelope, HpkePublicKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     ControlConfig, ControlEntry, ControlRequest, DeviceId, DeviceNode, MembershipChange, Outcome,
@@ -46,6 +47,11 @@ pub struct PendingChange {
     /// Its membership record is gone by the time the removal completes.
     #[serde(default)]
     pub removed_pin: Option<[u8; 32]>,
+    /// The requester's signature over the proposal, so that the signed
+    /// enrollment can be kept once it completes. Empty for a change
+    /// proposed by a build that did not keep it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signature: Vec<u8>,
 }
 
 impl PendingChange {
@@ -116,6 +122,25 @@ pub struct ControlState {
     /// database whose persisted `ControlState` predated `cancelled_enrollments`.
     #[serde(skip)]
     pub(crate) legacy_cancelled: BTreeSet<[u8; 16]>,
+    /// The accepted genesis request, as signed. Kept in memory only:
+    /// `store::open` rebuilds it from the log, and applying genesis sets it.
+    #[serde(skip)]
+    pub(crate) genesis_request: Option<SignedRequest>,
+    /// For each device whose enrollment completed, removed since or not,
+    /// the enrollment request as its requester signed it. In memory only,
+    /// like `genesis_request`.
+    #[serde(skip)]
+    pub(crate) enrollment_requests: BTreeMap<DeviceId, SignedRequest>,
+    /// For each epoch a removal introduced, the removal request as its
+    /// requester signed it, with the epoch's key check. In memory only,
+    /// like `genesis_request`.
+    #[serde(skip)]
+    pub(crate) removal_requests: BTreeMap<u64, SignedRequest>,
+    /// For each device whose enrollment was accepted as pending,
+    /// [`Self::authority_digest`] of the state just before it. In memory
+    /// only, like `genesis_request`.
+    #[serde(skip)]
+    pub(crate) enrollment_authority: BTreeMap<DeviceId, [u8; 32]>,
 }
 
 impl ControlState {
@@ -144,6 +169,98 @@ impl ControlState {
     /// entry.
     pub fn enrolled_node(&self, device: DeviceId) -> Option<&DeviceNode> {
         self.enrolled_node_map().get(&device)
+    }
+
+    /// The genesis request as the founding device signed it: who founded
+    /// the control plane, with which epochs and authors. `None` before
+    /// genesis, or if the log no longer holds it.
+    ///
+    /// Nothing in the control-plane database is under the vault's password,
+    /// so whoever can write that file can change what the state says. A
+    /// signature cannot be changed that way: a device checks this one, and
+    /// each [`Self::enrollment_request`], against keys its vault already
+    /// holds before it gives keys or authority to what the state names.
+    pub fn genesis_request(&self) -> Option<&SignedRequest> {
+        self.genesis_request.as_ref()
+    }
+
+    /// The signed enrollment request that made `device` a member, naming the
+    /// node record (signing key, TLS pin, recipient key) it was enrolled
+    /// with; see [`Self::genesis_request`]. Kept after the device's removal.
+    /// `None` for a founding voter, or if the log no longer holds it.
+    pub fn enrollment_request(&self, device: DeviceId) -> Option<&SignedRequest> {
+        self.enrollment_requests.get(&device)
+    }
+
+    /// The signed removal request that introduced `epoch`, naming its key
+    /// check; see [`Self::genesis_request`]. `None` for an epoch genesis
+    /// recorded, or if the log no longer holds it.
+    pub fn removal_request(&self, epoch: u64) -> Option<&SignedRequest> {
+        self.removal_requests.get(&epoch)
+    }
+
+    /// Every signed removal request kept, by the epoch it introduced.
+    pub fn removal_requests(&self) -> impl Iterator<Item = (u64, &SignedRequest)> {
+        self.removal_requests
+            .iter()
+            .map(|(epoch, signed)| (*epoch, signed))
+    }
+
+    /// [`Self::authority_digest`] of the state as it was when `device`'s
+    /// enrollment was accepted as pending: what its inviter's grant names.
+    pub fn enrollment_authority(&self, device: DeviceId) -> Option<[u8; 32]> {
+        self.enrollment_authority.get(&device).copied()
+    }
+
+    /// What a joining device is to trust about the vault, `joiner` itself
+    /// left out: the epochs with their key checks, each author's signing
+    /// key, each enrolled device's signed node record (signing key, TLS
+    /// pin, recipient key), and the removed devices with who removed them.
+    /// Which epoch keys have been given to whom, who votes, and the Raft
+    /// membership are left out: they change while the joiner catches up,
+    /// or nobody signed them.
+    ///
+    /// SHA-256 of `osm-pairing-authority-v1`, NUL, the vault ID, the epoch,
+    /// and each of the four lists with its 8-byte count, all integers
+    /// big-endian and device IDs as 16 bytes.
+    pub fn authority_digest(&self, joiner: DeviceId) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"osm-pairing-authority-v1\0");
+        digest.update(self.vault_id);
+        digest.update(self.epoch.to_be_bytes());
+        digest.update((self.epoch_checks.len() as u64).to_be_bytes());
+        for (epoch, check) in &self.epoch_checks {
+            digest.update(epoch.to_be_bytes());
+            digest.update(check);
+        }
+        let authors: Vec<_> = self
+            .authors
+            .iter()
+            .filter(|(device, _)| **device != joiner)
+            .collect();
+        digest.update((authors.len() as u64).to_be_bytes());
+        for (device, key) in authors {
+            digest.update(device.to_be_bytes());
+            digest.update(key);
+        }
+        let enrolled: Vec<_> = self
+            .enrolled_node_map()
+            .iter()
+            .filter(|(device, _)| **device != joiner)
+            .collect();
+        digest.update((enrolled.len() as u64).to_be_bytes());
+        for (device, node) in enrolled {
+            digest.update(device.to_be_bytes());
+            digest.update(node.public_key);
+            digest.update(node.transport_pin);
+            digest.update(node.recipient_key);
+        }
+        digest.update((self.removed.len() as u64).to_be_bytes());
+        for (device, remover) in &self.removed {
+            digest.update(device.to_be_bytes());
+            digest.update(remover.to_be_bytes());
+        }
+        digest.finalize().into()
     }
 
     pub(crate) fn enrolled_node_map(&self) -> &BTreeMap<DeviceId, DeviceNode> {
@@ -329,7 +446,9 @@ impl ControlState {
                 epoch,
                 checks,
                 authors,
-            } => self.genesis(signed.requester, *epoch, checks, authors),
+            } => self
+                .genesis(signed.requester, *epoch, checks, authors)
+                .map(|()| self.genesis_request = Some(signed.clone())),
             _ if self.epoch == 0 => Err(Rejection::NotInitialized),
             ControlRequest::ProposeChange(change) => self.propose(signed, change),
             ControlRequest::CancelEnrollment { request_id } => self.cancel(request_id),
@@ -476,7 +595,11 @@ impl ControlState {
                 .enrolled_node(*device)
                 .or_else(|| self.node(*device))
                 .map(|node| node.transport_pin),
-            MembershipChange::Enroll { .. } => None,
+            MembershipChange::Enroll { device, .. } => {
+                let authority = self.authority_digest(*device);
+                self.enrollment_authority.insert(*device, authority);
+                None
+            }
         };
         self.pending = Some(PendingChange {
             request_id: signed.request_id,
@@ -485,6 +608,7 @@ impl ControlState {
             target_voters: target,
             cancelled: false,
             removed_pin,
+            signature: signed.signature.clone(),
         });
         Ok(())
     }
@@ -614,6 +738,21 @@ impl ControlState {
                 votes,
             } => {
                 if !pending.cancelled {
+                    if !pending.signature.is_empty() {
+                        self.enrollment_requests.insert(
+                            device,
+                            SignedRequest {
+                                request_id: pending.request_id,
+                                requester: pending.requester,
+                                request: ControlRequest::ProposeChange(MembershipChange::Enroll {
+                                    device,
+                                    node: node.clone(),
+                                    votes,
+                                }),
+                                signature: pending.signature,
+                            },
+                        );
+                    }
                     self.authors.insert(device, node.public_key);
                     self.enrolled_nodes.insert(device, node);
                     if !votes {
@@ -622,7 +761,24 @@ impl ControlState {
                 }
             }
             MembershipChange::Remove { device, rotation } => {
+                if !pending.signature.is_empty() {
+                    self.removal_requests.insert(
+                        rotation.epoch,
+                        SignedRequest {
+                            request_id: pending.request_id,
+                            requester: pending.requester,
+                            request: ControlRequest::ProposeChange(MembershipChange::Remove {
+                                device,
+                                rotation: rotation.clone(),
+                            }),
+                            signature: pending.signature.clone(),
+                        },
+                    );
+                }
                 self.without_vote.remove(&device);
+                // The signed enrollment stays: the device stays an author,
+                // and a member that had not taken it in yet still needs to
+                // see who vouched for its key.
                 self.enrolled_nodes.remove(&device);
                 self.epoch = rotation.epoch;
                 self.epoch_checks.insert(rotation.epoch, rotation.check);

@@ -2,12 +2,13 @@
 //! storage on an in-process network, pairing messages through the real
 //! frame encoding, and revisions exchanged by sync sessions.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use openraft::Config;
 use osm_vault_core::{Item, Vault};
 use osm_vault_membership::{
-    device_id_from_bytes, ControlNode, ControlState, DeviceId, NodeOptions, Router,
+    device_id_from_bytes, ControlNode, ControlRequest, ControlState, DeviceId, DeviceNode,
+    MembershipChange, NodeOptions, Router, SignedRequest,
 };
 use osm_vault_sync::{InvitationPolicy, InvitationStore};
 use tempfile::TempDir;
@@ -17,7 +18,7 @@ use crate::{
     control::{self, Reconciled},
     invite, review_commit,
     tests::{address, login, over_wire, sync, NOW},
-    EnrollmentGrant, Error, Invitation, Joiner, PeerStore, Voting,
+    EnrollmentGrant, Error, Invitation, JoinReview, Joiner, PeerStore, Voting,
 };
 
 const PASSWORD: &str = "member password";
@@ -123,15 +124,9 @@ impl Net {
         }
     }
 
-    /// Pairs a new device with `inviter` up to the committed enrollment
-    /// proposal. With `online`, the joiner's node is running, so the leader
-    /// can bring it up to date.
-    async fn propose(
-        &self,
-        inviter: &mut Member,
-        name: &str,
-        online: bool,
-    ) -> (Joiner, EnrollmentGrant, Option<ControlNode>) {
+    /// Pairs a new device with `inviter` up to the owner's confirmation:
+    /// both devices show the same short code.
+    fn review(&self, inviter: &mut Member, name: &str) -> (Joiner, JoinReview) {
         let invitation = invite(
             &inviter.vault,
             &mut inviter.invitations,
@@ -158,6 +153,20 @@ impl Net {
         .unwrap();
         let (joiner, reveal) = pending.accept_challenge(&over_wire(&challenge)).unwrap();
         let review = verified.complete(over_wire(&reveal)).unwrap();
+        assert_eq!(review.sas(), joiner.sas());
+        (joiner, review)
+    }
+
+    /// Pairs a new device with `inviter` up to the committed enrollment
+    /// proposal. With `online`, the joiner's node is running, so the leader
+    /// can bring it up to date.
+    async fn propose(
+        &self,
+        inviter: &mut Member,
+        name: &str,
+        online: bool,
+    ) -> (Joiner, EnrollmentGrant, Option<ControlNode>) {
+        let (joiner, review) = self.review(inviter, name);
         let node = if online {
             Some(
                 self.node(name, joiner.control_device(), joiner.vault_id())
@@ -166,10 +175,11 @@ impl Net {
         } else {
             None
         };
-        assert_eq!(review.sas(), joiner.sas());
+        let state = inviter.state();
         let (proposal, grant) = approve_enrollment(
             &inviter.vault,
             &mut inviter.invitations,
+            &state,
             review,
             Vec::new(),
             Voting::Votes,
@@ -474,4 +484,680 @@ async fn a_cancelled_enrollment_never_receives_keys() {
     control::submit(&a.node, removal).await.unwrap();
     until("the removal completes", || a.state().epoch == 2).await;
     assert_eq!(a.reconcile().activated, Some(2));
+}
+
+/// An HPKE public key and an Ed25519 key that no device of the vault has.
+fn strangers_keys() -> ([u8; 32], [u8; 32]) {
+    let recipient = osm_vault_sync::HpkeKeyPair::generate().unwrap();
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[0x66; 32]);
+    (
+        recipient.public().as_bytes(),
+        signing.verifying_key().to_bytes(),
+    )
+}
+
+/// The control-plane database is not under the vault's password, so a
+/// device does not take what it holds on its word. Whoever changed that
+/// file while the app was off, and can read it later, gets no epoch key
+/// sealed to a key of their choosing, and no device of theirs taken in as
+/// an author: keys go only to the recipient keys that a member's signed
+/// enrollment names, an author is taken in only on a signature this vault
+/// can trace to a device it already knows, and the device is told. Here
+/// the founding device is handed a changed state; the tests after it
+/// change the file itself, on other devices too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_control_database_gets_no_key_sealed_and_no_author_taken_in() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b] {
+        member.reconcile();
+    }
+    let (a_id, b_id) = (a.id(), b.id());
+    let c_device = c.vault.device_id().unwrap();
+    let honest = a.state();
+    assert!(control::grant_requests(&a.vault, &honest)
+        .unwrap()
+        .is_empty());
+    control::removal_request(&a.vault, &honest, c_device).unwrap();
+    let (strangers_recipient, strangers_signing) = strangers_keys();
+
+    // B's recipient key replaced, and B said to hold no key yet.
+    let mut changed = honest.clone();
+    changed.enrolled_nodes.get_mut(&b_id).unwrap().recipient_key = strangers_recipient;
+    changed.keys_held.remove(&b_id);
+    assert!(matches!(
+        control::grant_requests(&a.vault, &changed),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::removal_request(&a.vault, &changed, c_device),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &changed),
+        Err(Error::UntracedMembership)
+    ));
+
+    // This device's own recipient key replaced: a removal seals the next
+    // key to every remaining member, this one included.
+    let mut changed = honest.clone();
+    changed.enrolled_nodes.get_mut(&a_id).unwrap().recipient_key = strangers_recipient;
+    assert!(matches!(
+        control::removal_request(&a.vault, &changed, c_device),
+        Err(Error::UntracedMembership)
+    ));
+
+    // A device nobody enrolled, as an author.
+    let mut changed = honest.clone();
+    changed.authors.insert(0x77, strangers_signing);
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &changed),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(!a
+        .vault
+        .authorized_devices()
+        .unwrap()
+        .iter()
+        .any(|(_, key)| *key == strangers_signing));
+
+    // A member said to be removed, with no removal anyone signed: a
+    // revocation is for good, so it is not made on the file's word.
+    let mut changed = honest.clone();
+    changed.removed.insert(b_id, a_id);
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &changed),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(a.vault.revoked_devices().unwrap().is_empty());
+
+    // What the vault's devices committed is still taken as it was.
+    assert_eq!(a.reconcile(), Reconciled::default());
+    assert_eq!(b.reconcile(), Reconciled::default());
+}
+
+/// A joining device has no vault yet to check the log it is given against:
+/// what it trusts is its inviter, whose key the invitation carried and the
+/// owner confirmed with the short code. The inviter's grant names the vault
+/// as the inviter's committed state held it when it approved, and the
+/// joiner builds its vault only from a log in which its enrollment was
+/// proposed under the same. Here another cluster, under the inviter's
+/// device ID and with its keys (more than whoever holds a member's TLS key
+/// has), feeds the joiner a log that founds the vault with one more author;
+/// everything in it verifies, and the joiner still refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joiner_builds_its_vault_only_from_the_log_its_inviter_vouched_for() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let vault_id = a.vault.vault_id();
+    let (joiner, grant, _) = net.propose(&mut a, "j", false).await;
+    let device = joiner.control_device();
+    // The proposal as the inviter signed it.
+    let pending = a.state().pending.unwrap();
+    let proposal = SignedRequest {
+        request_id: pending.request_id,
+        requester: pending.requester,
+        request: ControlRequest::ProposeChange(pending.change),
+        signature: pending.signature,
+    };
+
+    let other = Net::new();
+    let (a_id, a_node) = control::local_node(&a.vault, &mut a.peers).unwrap();
+    let forger = other.node("f", a_id, vault_id).await;
+    forger
+        .initialize(BTreeMap::from([(a_id, a_node)]))
+        .await
+        .unwrap();
+    let mut genesis = control::genesis_request(&a.vault).unwrap();
+    let (_, strangers_signing) = strangers_keys();
+    let ControlRequest::Genesis { authors, .. } = &mut genesis.request else {
+        unreachable!("a genesis request")
+    };
+    authors.push((0x77, strangers_signing));
+    let genesis = SignedRequest::sign_with(
+        &vault_id,
+        genesis.request_id,
+        genesis.requester,
+        genesis.request,
+        |message| a.vault.sign_control(message),
+    )
+    .unwrap();
+    control::submit(&forger, genesis).await.unwrap();
+    control::submit(&forger, proposal).await.unwrap();
+    let node = other.node("j", device, joiner.vault_id()).await;
+    until("the joiner is a voter there", || {
+        forger.state().is_settled_member(device)
+    })
+    .await;
+    for request in control::grant_requests(&a.vault, &forger.state()).unwrap() {
+        control::submit(&forger, request).await.unwrap();
+    }
+    until("the joiner holds every key there", || {
+        joiner.enrolled(&node.state())
+    })
+    .await;
+    assert!(matches!(
+        joiner.finish_enrollment(
+            &grant,
+            true,
+            &node.state(),
+            other.dir.path().join("j.db"),
+            PASSWORD,
+        ),
+        Err(Error::UnvouchedMembership)
+    ));
+}
+
+/// The grant names the vault as it was when the joiner's enrollment was
+/// proposed, so what changes after that, as another device pairing before
+/// the joiner finishes, does not count against it: a joiner whose
+/// enrollment completed is not left a voter without a vault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joiner_finishes_after_another_device_joined_in_between() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let (joiner, grant, node) = net.propose(&mut a, "j", true).await;
+    let node = node.unwrap();
+    let device = joiner.control_device();
+    until("the joiner is a voter", || {
+        a.state().is_settled_member(device)
+    })
+    .await;
+    a.grant_keys().await;
+    until("the joiner holds every key", || {
+        joiner.enrolled(&node.state())
+    })
+    .await;
+    let _k = net.enroll(&mut a, "k").await;
+    until("the joiner sees the other device", || {
+        node.state().authors.len() == a.state().authors.len()
+    })
+    .await;
+    joiner
+        .finish_enrollment(
+            &grant,
+            true,
+            &node.state(),
+            net.dir.path().join("j.db"),
+            PASSWORD,
+        )
+        .unwrap();
+}
+
+/// An inviter vouches, in its grant, only for a state its vault can trace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inviter_vouches_only_for_a_state_it_can_trace() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let (_, review) = net.review(&mut a, "j");
+    let mut state = a.state();
+    state.authors.insert(0x77, strangers_keys().1);
+    assert!(matches!(
+        approve_enrollment(
+            &a.vault,
+            &mut a.invitations,
+            &state,
+            review,
+            Vec::new(),
+            Voting::Votes,
+            None,
+            NOW + 3,
+        ),
+        Err(Error::UntracedMembership)
+    ));
+}
+
+/// Rewrites the saved control state in a stopped node's database, as
+/// whoever can write that file while the app is off can, and starts the
+/// node again, so that the change goes through the store's opening.
+async fn restart_with(
+    net: &Net,
+    member: &mut Member,
+    name: &str,
+    change: impl FnOnce(&mut ControlState),
+) {
+    member.node.shutdown().await;
+    let connection =
+        rusqlite::Connection::open(net.dir.path().join(format!("{name}.raft"))).unwrap();
+    let text: String = connection
+        .query_row(
+            "SELECT state FROM control_state WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut state: ControlState = serde_json::from_str(&text).unwrap();
+    change(&mut state);
+    connection
+        .execute(
+            "UPDATE control_state SET state = ?1 WHERE singleton = 1",
+            [serde_json::to_string(&state).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+    let (id, vault_id) = (member.id(), member.vault.vault_id());
+    member.node = net.node(name, id, vault_id).await;
+}
+
+/// A removed device written back into the file as a member is given
+/// nothing: its vault revoked it, and that stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_device_written_back_into_the_file_gets_no_key() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b] {
+        member.reconcile();
+    }
+    let c_id = c.id();
+    let before = a.state();
+    let removal =
+        control::removal_request(&a.vault, &before, c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.node, removal).await.unwrap();
+    until("the removal completes", || {
+        let state = a.state();
+        state.epoch == 2 && state.pending.is_none() && state.removed.contains_key(&c_id)
+    })
+    .await;
+    a.reconcile();
+    // A state that only forgets the removal is refused as well.
+    let mut forgotten = a.state();
+    forgotten.removed.remove(&c_id);
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &forgotten),
+        Err(Error::UntracedMembership)
+    ));
+    let c_node = before.enrolled_node(c_id).unwrap().clone();
+    let membership = before.membership.clone();
+    restart_with(&net, &mut a, "a", move |state| {
+        state.membership = membership;
+        state.removed.remove(&c_id);
+        state.enrolled_nodes.insert(c_id, c_node);
+        state.keys_held.remove(&c_id);
+    })
+    .await;
+    let state = a.state();
+    assert!(state.is_enrolled(c_id), "the file says C is a member again");
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::grant_requests(&a.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+}
+
+/// On a device that is not the founder, the founder's recipient key is the
+/// one record nothing signed; the founder is never granted keys, since it
+/// was given every epoch, so a file that says it lacks them is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_founders_recipient_key_changed_in_the_file_gets_no_grant() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    a.reconcile();
+    b.reconcile();
+    let a_id = a.id();
+    let (strangers_recipient, _) = strangers_keys();
+    restart_with(&net, &mut b, "b", move |state| {
+        state.enrolled_nodes.get_mut(&a_id).unwrap().recipient_key = strangers_recipient;
+        state.keys_held.remove(&a_id);
+    })
+    .await;
+    let state = b.state();
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::grant_requests(&b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+}
+
+/// After a real removal, while a device is locked, its epoch check and
+/// envelope for the new epoch are replaced in the file by ones for a key
+/// the writer chose. The check is not the one the removal signed, so the
+/// key is not installed, and the device writes nothing under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_epoch_key_written_into_the_file_is_not_installed() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b] {
+        member.reconcile();
+    }
+    let (b_id, c_id) = (b.id(), c.id());
+    let vault_id = b.vault.vault_id();
+    b.vault.lock();
+    let removal =
+        control::removal_request(&a.vault, &a.state(), c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.node, removal).await.unwrap();
+    until("B applied the removal", || {
+        let state = b.state();
+        state.epoch == 2 && state.pending.is_none() && state.removed.contains_key(&c_id)
+    })
+    .await;
+    let chosen = [0x42u8; 32];
+    let node = b.state().enrolled_node(b_id).unwrap().clone();
+    let envelope = osm_vault_sync::seal_epoch_key(
+        osm_vault_sync::VaultId(vault_id),
+        2,
+        osm_vault_sync::DeviceId(node.public_key),
+        osm_vault_sync::HpkePublicKey::from_bytes(node.recipient_key).unwrap(),
+        &chosen,
+    )
+    .unwrap()
+    .to_bytes()
+    .to_vec();
+    restart_with(&net, &mut b, "b", move |state| {
+        state
+            .epoch_checks
+            .insert(2, osm_vault_core::epoch_key_check(&vault_id, 2, &chosen));
+        state.envelopes.entry(b_id).or_default().insert(2, envelope);
+    })
+    .await;
+    b.vault.unlock(PASSWORD).unwrap();
+    let state = b.state();
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(!b
+        .vault
+        .epoch_keys()
+        .unwrap()
+        .iter()
+        .any(|(epoch, key)| *epoch == 2 && **key == chosen));
+    assert!(b.vault.put(login("Written after", "new secret")).is_err());
+}
+
+/// A member that has not taken a removal in yet, because it was locked when
+/// the removal committed, is not made to give the removed device the new
+/// key by a file that undoes the removal: the log still shows the removal,
+/// signed, and the epoch it introduced has no other signed check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_undone_in_the_file_of_a_member_that_lagged_gets_the_removed_device_nothing() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b] {
+        member.reconcile();
+    }
+    let c_id = c.id();
+    b.vault.lock();
+    let before = b.state();
+    let removal =
+        control::removal_request(&a.vault, &a.state(), c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.node, removal).await.unwrap();
+    until("B applied the removal", || {
+        let state = b.state();
+        state.epoch == 2 && state.pending.is_none() && state.removed.contains_key(&c_id)
+    })
+    .await;
+    let applied = b.state();
+    let c_node = before.enrolled_node(c_id).unwrap().clone();
+    let membership = before.membership.clone();
+    restart_with(&net, &mut b, "b", move |state| {
+        state.membership = membership;
+        state.removed.remove(&c_id);
+        state.enrolled_nodes.insert(c_id, c_node);
+        state.keys_held.remove(&c_id);
+    })
+    .await;
+    b.vault.unlock(PASSWORD).unwrap();
+    let state = b.state();
+    assert!(state.is_enrolled(c_id), "the file says C is a member again");
+    assert!(!b
+        .vault
+        .revoked_devices()
+        .unwrap()
+        .contains(&c.vault.device_id().unwrap()));
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::grant_requests(&b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    // A state that only forgets the removal is refused as well.
+    let mut forgotten = applied;
+    forgotten.removed.remove(&c_id);
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &forgotten),
+        Err(Error::UntracedMembership)
+    ));
+}
+
+/// A key check written into the file for an epoch that has not begun is
+/// refused, so no key is installed ahead of the removal that would begin
+/// that epoch, under which it would then fail to match.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_for_an_epoch_not_begun_written_into_the_file_is_not_installed() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    a.reconcile();
+    b.reconcile();
+    let b_id = b.id();
+    let vault_id = b.vault.vault_id();
+    let chosen = [0x42u8; 32];
+    let node = b.state().enrolled_node(b_id).unwrap().clone();
+    let envelope = osm_vault_sync::seal_epoch_key(
+        osm_vault_sync::VaultId(vault_id),
+        2,
+        osm_vault_sync::DeviceId(node.public_key),
+        osm_vault_sync::HpkePublicKey::from_bytes(node.recipient_key).unwrap(),
+        &chosen,
+    )
+    .unwrap()
+    .to_bytes()
+    .to_vec();
+    restart_with(&net, &mut b, "b", move |state| {
+        state
+            .epoch_checks
+            .insert(2, osm_vault_core::epoch_key_check(&vault_id, 2, &chosen));
+        state.envelopes.entry(b_id).or_default().insert(2, envelope);
+    })
+    .await;
+    let state = b.state();
+    assert_eq!(state.epoch, 1);
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert_eq!(epochs(&b.vault), vec![1]);
+}
+
+/// The grant names the vault as the inviter's state held it at approval.
+/// If that state was behind, the proposal is made under a different one,
+/// and the joiner would refuse it once enrolled; the inviter sees that
+/// before it sends the grant (`ApprovedEnrollment::send`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inviter_sees_a_grant_named_for_a_state_that_was_behind() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let behind = a.state();
+    let _k = net.enroll(&mut a, "k").await;
+    for (state, vouched) in [(behind, false), (a.state(), true)] {
+        let (joiner, review) = net.review(&mut a, if vouched { "m" } else { "j" });
+        let device = joiner.control_device();
+        let (proposal, grant) = approve_enrollment(
+            &a.vault,
+            &mut a.invitations,
+            &state,
+            review,
+            Vec::new(),
+            Voting::Votes,
+            None,
+            NOW + 3,
+        )
+        .unwrap();
+        assert_eq!(grant.vouches_for(&a.state(), device), None);
+        control::submit(&a.node, proposal).await.unwrap();
+        until("the proposal is applied", || {
+            grant.vouches_for(&a.state(), device).is_some()
+        })
+        .await;
+        assert_eq!(grant.vouches_for(&a.state(), device), Some(vouched));
+        let cancel = control::cancel_request(&a.vault, grant.request_id()).unwrap();
+        control::submit(&a.node, cancel).await.unwrap();
+        until("the cancellation completes", || a.state().pending.is_none()).await;
+    }
+}
+
+/// A log that names a device this vault knows, under a key that is not
+/// that device's, gives it nothing: its signatures are checked against the
+/// key the vault holds. Here a cluster founded under A's device ID with a
+/// stranger's key enrolls a device of the stranger's, and B, given that
+/// state, does not seal it a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_naming_a_known_device_under_another_key_gets_no_key_sealed() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    a.reconcile();
+    b.reconcile();
+    let (a_id, vault_id) = (a.id(), a.vault.vault_id());
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[0x66; 32]);
+    let signer = osm_vault_membership::KeySigner {
+        device: a_id,
+        key: stranger.clone(),
+    };
+    let node_of = |key: &ed25519_dalek::SigningKey, pin: u8| DeviceNode {
+        public_key: key.verifying_key().to_bytes(),
+        transport_pin: [pin; 32],
+        recipient_key: osm_vault_sync::HpkeKeyPair::generate()
+            .unwrap()
+            .public()
+            .as_bytes(),
+    };
+    let other = Net::new();
+    let forger = other.node("f", a_id, vault_id).await;
+    forger
+        .initialize(BTreeMap::from([(a_id, node_of(&stranger, 0xf0))]))
+        .await
+        .unwrap();
+    let check = a.state().epoch_checks[&1];
+    let sign = |id: u8, request| SignedRequest::sign(&vault_id, [id; 16], a_id, request, &signer);
+    control::submit(
+        &forger,
+        sign(
+            1,
+            ControlRequest::Genesis {
+                epoch: 1,
+                checks: vec![check],
+                authors: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let x: DeviceId = 0x5555;
+    let x_key = ed25519_dalek::SigningKey::from_bytes(&[0x55; 32]);
+    let _x_node = other.node("x", x, vault_id).await;
+    control::submit(
+        &forger,
+        sign(
+            2,
+            ControlRequest::ProposeChange(MembershipChange::Enroll {
+                device: x,
+                node: node_of(&x_key, 0xf1),
+                votes: true,
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    until("the stranger's device is a member there", || {
+        forger.state().is_settled_member(x)
+    })
+    .await;
+    let forged = forger.state();
+    assert_eq!(forged.missing_epochs(x), vec![1]);
+    assert!(matches!(
+        control::grant_requests(&b.vault, &forged),
+        Err(Error::UntracedMembership)
+    ));
+}
+
+/// What a pending change carries into the state when it completes is not
+/// taken on the file's word either: a removal written in as pending, with a
+/// key of the writer's choosing and a signature nobody made, takes effect
+/// in that device's state and is refused there. The device it names was
+/// removed and revoked already, so only the removal's own signature stands
+/// between the key and this device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_written_into_the_file_as_pending_is_refused_once_it_takes_effect() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    for member in [&mut a, &mut b] {
+        member.reconcile();
+    }
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    let vault_id = a.vault.vault_id();
+    let removal =
+        control::removal_request(&a.vault, &a.state(), c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.node, removal).await.unwrap();
+    until("the removal completes", || {
+        let state = a.state();
+        state.epoch == 2 && state.pending.is_none() && state.removed.contains_key(&c_id)
+    })
+    .await;
+    a.reconcile();
+    let chosen = [0x42u8; 32];
+    let seal_to = |device: DeviceId| {
+        let node = a.state().enrolled_node(device).unwrap().clone();
+        osm_vault_sync::seal_epoch_key(
+            osm_vault_sync::VaultId(vault_id),
+            3,
+            osm_vault_sync::DeviceId(node.public_key),
+            osm_vault_sync::HpkePublicKey::from_bytes(node.recipient_key).unwrap(),
+            &chosen,
+        )
+        .unwrap()
+        .to_bytes()
+        .to_vec()
+    };
+    let rotation = osm_vault_membership::Rotation {
+        epoch: 3,
+        check: osm_vault_core::epoch_key_check(&vault_id, 3, &chosen),
+        envelopes: vec![(a_id, seal_to(a_id)), (b_id, seal_to(b_id))],
+    };
+    let voters = a.state().voters();
+    restart_with(&net, &mut a, "a", move |state| {
+        state.pending = Some(osm_vault_membership::PendingChange {
+            request_id: [0x99; 16],
+            requester: a_id,
+            change: MembershipChange::Remove {
+                device: c_id,
+                rotation,
+            },
+            target_voters: voters,
+            cancelled: false,
+            removed_pin: None,
+            signature: vec![0; 64],
+        });
+    })
+    .await;
+    until("the planted removal takes effect", || {
+        let state = a.state();
+        state.epoch == 3 && state.pending.is_none()
+    })
+    .await;
+    let state = a.state();
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &state),
+        Err(Error::UntracedMembership)
+    ));
+    assert_eq!(epochs(&a.vault), vec![1, 2]);
 }

@@ -2255,6 +2255,7 @@ async fn pair_one<R: Runtime>(
             .approve_enrollment(
                 vault,
                 &mut invitations,
+                &control.node.state(),
                 control.endpoint.roster(),
                 voting,
                 control.endpoint.listen_port(),
@@ -2268,7 +2269,43 @@ async fn pair_one<R: Runtime>(
         let _ = approved.refuse().await;
         return Err(network_error(error));
     }
-    approved.send().await.map_err(network_error)
+    let request_id = approved.request_id();
+    match approved.send(&control.node).await {
+        // The vault changed between the owner's approval and the proposal,
+        // or this device did not see the proposal applied, so the joiner
+        // was told it was refused: give the proposal up rather than leave
+        // it pending, or tell the owner to.
+        Err(
+            error @ (osm_vault_peer::Error::UnvouchedMembership | osm_vault_peer::Error::Timeout),
+        ) => {
+            let cancel = {
+                let vault = state.vault.lock().await;
+                vault
+                    .as_ref()
+                    .filter(|vault| vault.is_unlocked())
+                    .map(|vault| control::cancel_request(vault, request_id))
+            };
+            let cancelled = match cancel {
+                Some(Ok(cancel)) => control::submit(&control.node, cancel).await.is_ok(),
+                _ => false,
+            };
+            let why = match error {
+                osm_vault_peer::Error::Timeout => {
+                    "this device did not see the vault's devices take the new device in"
+                }
+                _ => "the vault changed while the devices were pairing",
+            };
+            Err(CommandError {
+                code: "pairing_refused",
+                message: if cancelled {
+                    format!("{why} · the new device was refused; pair again")
+                } else {
+                    format!("{why} · the new device was refused; cancel the device waiting to join, then pair again")
+                },
+            })
+        }
+        sent => sent.map_err(network_error),
+    }
 }
 
 #[derive(Clone, Serialize)]
