@@ -3612,3 +3612,650 @@ fn reset_password_restores_default_kdf_parameters() {
         )
     );
 }
+
+/// Changes the table `table` of the file at `path` with `change`, as one
+/// who can write the file but holds no key can with SQLite's own tool: the
+/// table's indexes and triggers are first taken out of the schema, so that
+/// their pages keep what they held, and then put back as they were. The
+/// table's text is meanwhile `keyed` made `unkeyed`, without the key SQLite
+/// would otherwise expect an index for.
+fn change_behind_the_indexes(
+    path: &std::path::Path,
+    table: &str,
+    keyed: &str,
+    unkeyed: &str,
+    change: &str,
+) {
+    type SchemaRow = (String, String, String, i64, Option<String>);
+    let raw = Connection::open(path).unwrap();
+    let hidden: Vec<SchemaRow> = raw
+        .prepare(
+            "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master \
+             WHERE tbl_name = ?1 AND type <> 'table'",
+        )
+        .unwrap()
+        .query_map([table], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    assert!(hidden.iter().any(|row| row.0 == "index"));
+    let text: String = raw
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = ?1 AND type = 'table'",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    raw.execute(
+        "DELETE FROM sqlite_master WHERE tbl_name = ?1 AND type <> 'table'",
+        [table],
+    )
+    .unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, ?1, ?2) WHERE name = ?3 AND type = 'table'",
+            [keyed, unkeyed, table],
+        )
+        .unwrap(),
+        1
+    );
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+
+    let raw = Connection::open(path).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+    raw.execute_batch(change).unwrap();
+    drop(raw);
+
+    let raw = Connection::open(path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    for (kind, name, table, root, sql) in &hidden {
+        raw.execute(
+            "INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![kind, name, table, root, sql],
+        )
+        .unwrap();
+    }
+    raw.execute(
+        "UPDATE sqlite_master SET sql = ?1 WHERE name = ?2 AND type = 'table'",
+        [&text, table],
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+}
+
+/// The seal's rows and the rows an unlock reads are the same rows. A
+/// revision taken out of its table and left in the table's indexes, its
+/// item's head set back to the version before, would otherwise keep the
+/// seal whole and show the earlier version without a word, and this device
+/// would go on telling its peers it has the revision, so it would never
+/// come back. The unlock says so, makes the indexes again from the table,
+/// and the revision is taken in again when it arrives.
+#[test]
+fn a_revision_left_only_in_an_index_is_said_at_the_next_unlock_and_comes_back() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    let first = vault.put(login("Edited")).unwrap();
+    let mut item = vault.get(&first.item_id).unwrap().item;
+    item.notes = "second".into();
+    let last = vault.update(item, &first.revision).unwrap();
+    let mut kept = vault
+        .revisions_by_id(std::slice::from_ref(&last.revision))
+        .unwrap();
+    let kept = kept.pop().unwrap();
+    drop(vault);
+
+    change_behind_the_indexes(
+        &path,
+        "revisions",
+        "revision TEXT PRIMARY KEY CHECK",
+        "revision TEXT CHECK",
+        &format!(
+            "DELETE FROM revisions WHERE revision = '{last}'; \
+             UPDATE heads SET revision = '{first}' WHERE revision = '{last}';",
+            first = first.revision,
+            last = last.revision,
+        ),
+    );
+
+    let held = |vault: &Vault| -> Vec<String> {
+        vault
+            .held_revision_ids()
+            .unwrap()
+            .iter()
+            .map(|id| crate::crypto::hex_encode(id))
+            .collect()
+    };
+    let mut reopened = Vault::open(&path).unwrap();
+    // Locked, nothing has looked yet: the index still answers for it.
+    assert!(held(&reopened).contains(&last.revision));
+    reopened.unlock("password").unwrap();
+    assert!(reopened.rows_changed());
+    assert_eq!(
+        reopened.get(&first.item_id).unwrap().revision,
+        first.revision
+    );
+    let held = held(&reopened);
+    assert!(
+        !held.contains(&last.revision),
+        "this device still says it has the revision"
+    );
+    assert!(held.contains(&first.revision));
+
+    reopened.apply_encrypted_revision(kept).unwrap();
+    assert_eq!(
+        reopened.get(&first.item_id).unwrap().revision,
+        last.revision
+    );
+    drop(reopened);
+    let mut again = Vault::open(&path).unwrap();
+    again.unlock("password").unwrap();
+    assert!(
+        again.rows_changed(),
+        "only the owner's confirmation stops it being said"
+    );
+    assert_eq!(again.get(&first.item_id).unwrap().revision, last.revision);
+}
+
+/// Likewise a removal: taken out of its table and left in its index, it
+/// would have the removed device taken for an author again with the seal
+/// whole. The unlock says so, and the removal can be recorded again.
+#[test]
+fn a_removal_left_only_in_an_index_is_said_at_the_next_unlock_and_can_be_made_again() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let (mut a, _) = Vault::create(&path, "password").unwrap();
+    let b = join(dir.path(), "b.db", &a);
+    let removed = b.device_id().unwrap();
+    a.authorize_device(removed, b.device_public_key().unwrap())
+        .unwrap();
+    assert!(a.revoke_device(removed).unwrap());
+    drop(a);
+
+    change_behind_the_indexes(
+        &path,
+        "revoked_devices",
+        "device_id BLOB PRIMARY KEY CHECK",
+        "device_id BLOB CHECK",
+        "DELETE FROM revoked_devices;",
+    );
+
+    let mut reopened = Vault::open(&path).unwrap();
+    reopened.unlock("password").unwrap();
+    assert!(reopened.rows_changed());
+    assert!(!reopened.revoked_devices().unwrap().contains(&removed));
+    assert!(reopened.revoke_device(removed).unwrap());
+    assert!(reopened.revoked_devices().unwrap().contains(&removed));
+    // Recorded in the file, not only for this unlock: an index left with
+    // the row would have had the record ignored as one already there.
+    drop(reopened);
+    let mut again = Vault::open(&path).unwrap();
+    again.unlock("password").unwrap();
+    assert!(again.revoked_devices().unwrap().contains(&removed));
+}
+
+/// A table rewritten while the vault is unlocked, by another program
+/// writing the file, stops the next write that seals rows, and the owner's
+/// confirmation, before either writes anything.
+#[test]
+fn a_table_rewritten_while_the_vault_is_unlocked_stops_the_writes_that_seal() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, 'row_seal BLOB CHECK', \
+             'row_seal BLOB NOT NULL ON CONFLICT IGNORE CHECK') WHERE name = 'vault_meta'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(vault.put(login("Beta")), Err(Error::Crypto)));
+    assert!(matches!(vault.confirm_rows_changed(), Err(Error::Crypto)));
+    assert!(fs::read(&path).unwrap() == before);
+}
+
+/// What is queued is not sealed: a revision received while locked and taken
+/// out of the queue is as if it had not arrived, and it comes again. Left
+/// in the queue's index, though, it would have this device answer that it
+/// has the revision and refuse it as one it has, so it would never come
+/// again. The unlock finds the index out of step with its table, says so,
+/// and makes it again, and the revision is taken in when it comes again.
+#[test]
+fn a_received_revision_left_only_in_an_index_comes_again() {
+    let dir = tempdir().unwrap();
+    let (a, mut b, item, base) = two_copies(dir.path());
+    let incoming = edit(&mut b, &item, &base, "sent while A was locked");
+    let incoming_id = incoming.revision_id();
+    drop(a);
+    let path = dir.path().join("a.db");
+    let mut locked = Vault::open(&path).unwrap();
+    assert_eq!(
+        locked.stage_revision(incoming.clone()).unwrap(),
+        crate::StageOutcome::Staged
+    );
+    drop(locked);
+
+    change_behind_the_indexes(
+        &path,
+        "ingress",
+        "revision TEXT PRIMARY KEY CHECK",
+        "revision TEXT CHECK",
+        "DELETE FROM ingress;",
+    );
+
+    let mut reopened = Vault::open(&path).unwrap();
+    assert!(reopened.staged_revision_ids().unwrap().is_empty());
+    // Locked, nothing has looked yet: the index still answers for it.
+    assert_eq!(
+        reopened.stage_revision(incoming.clone()).unwrap(),
+        crate::StageOutcome::Duplicate
+    );
+    reopened.unlock("password").unwrap();
+    assert!(reopened.rows_changed());
+    assert_eq!(
+        reopened.stage_revision(incoming).unwrap(),
+        crate::StageOutcome::Staged
+    );
+    reopened.process_staged().unwrap();
+    assert_eq!(reopened.get(&item.id).unwrap().revision, incoming_id);
+}
+
+/// A file whose rows break its tables' own rules, which SQLite writes only
+/// when told to ignore them, cannot be put right by making its indexes
+/// again, and is refused at unlock rather than read.
+#[test]
+fn a_vault_file_whose_rows_break_their_tables_rules_is_refused_at_unlock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+    drop(vault);
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA ignore_check_constraints=ON; \
+         UPDATE vault_meta SET rows_changed=2 WHERE singleton=1;",
+    )
+    .unwrap();
+    drop(raw);
+
+    let mut reopened = Vault::open(&path).unwrap();
+    assert!(matches!(reopened.unlock("password"), Err(Error::Crypto)));
+    assert!(!reopened.is_unlocked());
+}
+
+/// In a vault of the current format each table must be as this build
+/// writes it, or the file is refused when it is opened, before anything is
+/// read from it or written to it: a clause in a table's text can have
+/// SQLite ignore the write that records rows taken out, or refuse the one
+/// that raises the write fence. Spacing is not a difference: a column that
+/// an upgrade added has other spacing than the same column in a new vault.
+#[test]
+fn a_table_written_otherwise_than_this_build_writes_it_is_refused() {
+    let cases: [(&str, &str, &str, bool); 4] = [
+        (
+            "vault_meta",
+            "row_seal BLOB CHECK",
+            "row_seal BLOB NOT NULL ON CONFLICT IGNORE CHECK",
+            false,
+        ),
+        (
+            "vault_meta",
+            "CHECK(write_fence >= 1)",
+            "CHECK(write_fence >= 1 AND write_fence < 2)",
+            false,
+        ),
+        (
+            "revisions",
+            "revision TEXT PRIMARY KEY",
+            "revision TEXT COLLATE NOCASE PRIMARY KEY",
+            false,
+        ),
+        (
+            "vault_meta",
+            "CHECK(write_fence >= 1),",
+            "CHECK ( write_fence >= 1 )\n\t ,",
+            true,
+        ),
+    ];
+    for (table, from, to, opens) in cases {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let (mut vault, _) = Vault::create(&path, "password").unwrap();
+        vault.put(login("Alpha")).unwrap();
+        drop(vault);
+
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+        assert_eq!(
+            raw.execute(
+                "UPDATE sqlite_master SET sql = replace(sql, ?1, ?2) WHERE name = ?3 AND type = 'table'",
+                [from, to, table],
+            )
+            .unwrap(),
+            1
+        );
+        let text: String = raw
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(text.contains(to), "{table} was not rewritten: {text}");
+        raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+        drop(raw);
+
+        if opens {
+            let mut vault = Vault::open(&path).unwrap();
+            vault.unlock("password").unwrap();
+            assert!(!vault.rows_changed());
+            vault.put(login("Beta")).unwrap();
+        } else {
+            assert!(
+                matches!(Vault::open(&path), Err(Error::Crypto)),
+                "{table} with `{to}` was opened"
+            );
+        }
+    }
+}
+
+/// The record of rows taken out is checked to have been written: a table
+/// told to ignore that write leaves an error, not silence. The schema check
+/// refuses such a table before this is reached; this holds without it.
+#[test]
+fn the_record_of_rows_taken_out_is_never_left_unwritten() {
+    let ignoring = Connection::open_in_memory().unwrap();
+    ignoring
+        .execute_batch(
+            "CREATE TABLE vault_meta (singleton INTEGER PRIMARY KEY, \
+             row_seal BLOB NOT NULL ON CONFLICT IGNORE, rows_changed INTEGER NOT NULL); \
+             INSERT INTO vault_meta VALUES (1, x'00', 0);",
+        )
+        .unwrap();
+    assert!(matches!(
+        crate::storage::flag_rows_changed(&ignoring),
+        Err(Error::Crypto)
+    ));
+
+    let taking = Connection::open_in_memory().unwrap();
+    taking
+        .execute_batch(
+            "CREATE TABLE vault_meta (singleton INTEGER PRIMARY KEY, \
+             row_seal BLOB, rows_changed INTEGER NOT NULL); \
+             INSERT INTO vault_meta VALUES (1, x'00', 0);",
+        )
+        .unwrap();
+    crate::storage::flag_rows_changed(&taking).unwrap();
+    let (seal, flagged): (Option<Vec<u8>>, i64) = taking
+        .query_row("SELECT row_seal, rows_changed FROM vault_meta", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((seal, flagged), (None, 1));
+}
+
+/// A write fence the file will not take, as when another program wrote a
+/// rule into the table that refuses it, still stops this device's writes
+/// under the earlier epoch.
+#[test]
+fn a_write_fence_the_file_refuses_still_stops_writes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, 'CHECK(write_fence >= 1)', \
+             'CHECK(write_fence >= 1 AND write_fence < 2)') WHERE name = 'vault_meta'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    // So that the vault's own connection reads the schema again.
+    let version: i64 = raw
+        .query_row("PRAGMA schema_version", [], |row| row.get(0))
+        .unwrap();
+    raw.execute_batch(&format!("PRAGMA schema_version = {};", version + 1))
+        .unwrap();
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+
+    assert!(vault.raise_write_fence(2).is_err());
+    assert_eq!(vault.write_fence(), 2);
+    assert!(matches!(vault.put(login("Beta")), Err(Error::EpochPending)));
+
+    // The rule taken out again, the fence stays raised when the header is
+    // read again from the file, which still holds the earlier one.
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    raw.execute(
+        "UPDATE sqlite_master SET sql = replace(sql, 'CHECK(write_fence >= 1 AND write_fence < 2)', \
+         'CHECK(write_fence >= 1)') WHERE name = 'vault_meta'",
+        [],
+    )
+    .unwrap();
+    let version: i64 = raw
+        .query_row("PRAGMA schema_version", [], |row| row.get(0))
+        .unwrap();
+    raw.execute_batch(&format!("PRAGMA schema_version = {};", version + 1))
+        .unwrap();
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+    vault.confirm_rows_changed().unwrap();
+    assert_eq!(vault.write_fence(), 2);
+    assert!(matches!(vault.put(login("Beta")), Err(Error::EpochPending)));
+}
+
+/// Two tables given one root page are one b-tree under two names: a stored
+/// revision would also be a staged one, and taking it out of the queue once
+/// it is processed would take it out of the vault. Refused when the file
+/// is opened.
+#[test]
+fn two_tables_given_one_root_page_are_refused() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+    drop(vault);
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA writable_schema=ON; \
+         UPDATE sqlite_master SET rootpage = (SELECT rootpage FROM sqlite_master WHERE name = 'revisions') \
+         WHERE name = 'ingress'; \
+         UPDATE sqlite_master SET rootpage = (SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_autoindex_revisions_1') \
+         WHERE name = 'sqlite_autoindex_ingress_1'; \
+         PRAGMA writable_schema=OFF;",
+    )
+    .unwrap();
+    drop(raw);
+
+    assert!(matches!(Vault::open(&path), Err(Error::Crypto)));
+
+    // Nor may a table have no root page, or the one the schema itself is
+    // on (which SQLite refuses on its own).
+    for root in [0, 1] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let (vault, _) = Vault::create(&path, "password").unwrap();
+        drop(vault);
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+        raw.execute(
+            "UPDATE sqlite_master SET rootpage = ?1 WHERE name = 'ingress'",
+            [root],
+        )
+        .unwrap();
+        raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+        drop(raw);
+        let opened = Vault::open(&path).map(drop);
+        if root == 0 {
+            assert!(matches!(opened, Err(Error::Crypto)), "{opened:?}");
+        } else {
+            assert!(opened.is_err());
+        }
+    }
+}
+
+/// Likewise a table whose root is a page of another table's b-tree below
+/// its root, which no comparison of root pages finds: SQLite's check of the
+/// whole file finds the page in two b-trees, and the unlock is refused with
+/// nothing written.
+#[test]
+fn a_table_laid_over_part_of_another_is_refused_at_unlock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    for n in 0..30 {
+        let mut item = login(&format!("Item {n}"));
+        item.notes = "n".repeat(1000);
+        vault.put(item).unwrap();
+    }
+    drop(vault);
+
+    let raw = Connection::open(&path).unwrap();
+    let root: i64 = raw
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'revisions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(raw);
+    let bytes = fs::read(&path).unwrap();
+    let page_size = match u16::from_be_bytes([bytes[16], bytes[17]]) {
+        1 => 65536,
+        size => usize::from(size),
+    };
+    let page = |number: usize| {
+        let start = (number - 1) * page_size;
+        &bytes[start + if number == 1 { 100 } else { 0 }..start + page_size]
+    };
+    let root_page = page(usize::try_from(root).unwrap());
+    assert_eq!(root_page[0], 0x05, "the revisions are not past one page");
+    let leaf = u32::from_be_bytes(root_page[8..12].try_into().unwrap());
+    assert_eq!(page(usize::try_from(leaf).unwrap())[0], 0x0d);
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    raw.execute(
+        "UPDATE sqlite_master SET rootpage = ?1 WHERE name = 'ingress'",
+        [leaf],
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+
+    let before = fs::read(&path).unwrap();
+    let mut reopened = Vault::open(&path).unwrap();
+    assert!(!reopened.staged_revision_ids().unwrap().is_empty());
+    assert!(matches!(reopened.unlock("password"), Err(Error::Crypto)));
+    assert!(!reopened.is_unlocked());
+    drop(reopened);
+    assert!(fs::read(&path).unwrap() == before);
+}
+
+/// Nothing is read from a vault file before its schema is checked: a view
+/// put in place of `vault_meta` could run anything a query can, without
+/// end. Refused without being read (this one would fail if it were read).
+#[test]
+fn a_vault_file_is_not_read_before_its_schema_is_checked() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (vault, _) = Vault::create(&path, "password").unwrap();
+    drop(vault);
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "PRAGMA writable_schema=ON; \
+         UPDATE sqlite_master SET type = 'view', rootpage = 0, \
+         sql = 'CREATE VIEW vault_meta AS SELECT 1 AS singleton, 8 AS format_version FROM nowhere' \
+         WHERE name = 'vault_meta'; \
+         PRAGMA writable_schema=OFF;",
+    )
+    .unwrap();
+    drop(raw);
+
+    assert!(matches!(Vault::open(&path), Err(Error::Crypto)));
+}
+
+/// A table holding one key twice, its index once, cannot have its index
+/// made again either: the unlock is refused as for any file not whole.
+#[test]
+fn a_vault_file_whose_table_holds_a_key_twice_is_refused_at_unlock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+    drop(vault);
+
+    change_behind_the_indexes(
+        &path,
+        "revisions",
+        "revision TEXT PRIMARY KEY CHECK",
+        "revision TEXT CHECK",
+        "INSERT INTO revisions SELECT * FROM revisions LIMIT 1;",
+    );
+
+    let mut reopened = Vault::open(&path).unwrap();
+    assert!(matches!(reopened.unlock("password"), Err(Error::Crypto)));
+    assert!(!reopened.is_unlocked());
+}
+
+/// The desktop keeps its vault open while it is locked, so the check made
+/// when it was opened can be long past when the file is written to. A
+/// table rewritten then is refused at the unlock, before anything is read
+/// or written under the key.
+#[test]
+fn a_table_rewritten_while_the_vault_is_open_and_locked_is_refused_at_unlock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let (mut vault, _) = Vault::create(&path, "password").unwrap();
+    vault.put(login("Alpha")).unwrap();
+    drop(vault);
+    let mut locked = Vault::open(&path).unwrap();
+
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, 'row_seal BLOB CHECK', \
+             'row_seal BLOB NOT NULL ON CONFLICT IGNORE CHECK') WHERE name = 'vault_meta'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(locked.unlock("password"), Err(Error::Crypto)));
+    assert!(!locked.is_unlocked());
+    assert!(fs::read(&path).unwrap() == before);
+}

@@ -4,7 +4,7 @@ use std::{
     fs::OpenOptions,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -729,7 +729,13 @@ impl Vault {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let connection = open_connection(path)?;
-        validate_schema(&connection)?;
+        // Nothing is read from the file before its schema is known to hold
+        // only what this build makes: the format it says it is decides how
+        // closely its tables are held.
+        validate_schema(&connection, Tables::Named)?;
+        if Tables::of(&connection)? == Tables::Current {
+            validate_schema(&connection, Tables::Current)?;
+        }
         let header = read_header(&connection)?;
         let mut vault = Self::from_parts(path, connection, header);
         // Adding the ingress queue needs no key, so a locked vault can
@@ -1010,10 +1016,13 @@ impl Vault {
                     wrapped_signing_key
                 ],
             )?;
+            // Its tables are now held to the current ones, before anything
+            // of the upgrade is kept.
+            validate_schema(&transaction, Tables::Current)?;
             seal_rows(&transaction, root_key, &vault_id)?;
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1022,17 +1031,33 @@ impl Vault {
     /// each revision's columns against its ID, which covers them; and the
     /// heads against the revisions they follow from (an item's revisions
     /// that none of its others name as a parent). Anything found is recorded
-    /// for the owner to be told; the heads are set again from the
-    /// revisions, and the rows left sealed again, so later writes keep the
-    /// seal. A revision that is missing comes back from the vault's other
-    /// devices at the next sync, as anything this device lacks does.
+    /// for the owner to be told, and the heads are set again from the
+    /// revisions; the seal is left out until the owner confirms, which
+    /// seals the rows there are then. A revision that is missing comes back
+    /// from the vault's other devices at the next sync, as anything this
+    /// device lacks does.
     fn check_seal(&mut self, root_key: &SecretKey) -> Result<()> {
         let vault_id = self.header.vault_id;
-        validate_schema(&self.connection)?;
         self.connection.execute_batch(SEAL_TRACKING)?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_schema(&transaction, Tables::Current)?;
+        // What a read finds must not depend on whether SQLite answers it
+        // from a table or from an index of it: an index still holding a row
+        // its table lost would keep that row in the seal's count and in
+        // what this device tells its peers it has, so it would never come
+        // back. Such indexes are made again from their tables. Nothing else
+        // SQLite finds wrong is put right here.
+        let indexes_intact = file_is_whole(&transaction)?;
+        if !indexes_intact {
+            transaction
+                .execute_batch("REINDEX;")
+                .map_err(|_| Error::Crypto)?;
+            if !file_is_whole(&transaction)? {
+                return Err(Error::Crypto);
+            }
+        }
         let stored: Option<Vec<u8>> = transaction.query_row(
             "SELECT row_seal FROM vault_meta WHERE singleton=1",
             [],
@@ -1081,19 +1106,25 @@ impl Vault {
                 )?;
             }
         }
-        if !(sealed && revisions_intact && heads_intact) {
+        if !(indexes_intact && sealed && revisions_intact && heads_intact) {
             // Do NOT reseal a tampered database under the victim's root key:
             // leaving `row_seal = NULL` ensures clearing `rows_changed = 0` on
             // disk cannot erase an unconfirmed tamper warning before
             // `confirm_rows_changed()` explicitly reseals.
-            transaction.execute(
-                "UPDATE vault_meta SET rows_changed=1, row_seal=NULL WHERE singleton=1",
-                [],
-            )?;
+            flag_rows_changed(&transaction)?;
         }
         forget_added_rows(&transaction)?;
         transaction.commit()?;
+        self.reload_header()?;
+        Ok(())
+    }
+
+    /// Reads the header again from the file, keeping the higher write
+    /// fence: one raised that the file did not take still stops writes.
+    fn reload_header(&mut self) -> Result<()> {
+        let fence = self.header.write_fence;
         self.header = read_header(&self.connection)?;
+        self.header.write_fence = self.header.write_fence.max(fence);
         Ok(())
     }
 
@@ -1115,11 +1146,15 @@ impl Vault {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_schema(&transaction)?;
+        validate_schema(&transaction, Tables::Current)?;
         seal_rows(&transaction, &root_key, &vault_id)?;
-        transaction.execute("UPDATE vault_meta SET rows_changed=0 WHERE singleton=1", [])?;
+        let cleared =
+            transaction.execute("UPDATE vault_meta SET rows_changed=0 WHERE singleton=1", [])?;
+        if cleared != 1 {
+            return Err(Error::Crypto);
+        }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1147,11 +1182,8 @@ impl Vault {
         if self.sealed_rows()? >= seen {
             return Ok(false);
         }
-        self.connection.execute(
-            "UPDATE vault_meta SET rows_changed=1, row_seal=NULL WHERE singleton=1",
-            [],
-        )?;
-        self.header = read_header(&self.connection)?;
+        flag_rows_changed(&self.connection)?;
+        self.reload_header()?;
         Ok(true)
     }
 
@@ -1179,7 +1211,7 @@ impl Vault {
              WHERE singleton=1 AND recipient_nonce IS NULL",
             params![wrapper.nonce.as_slice(), wrapper.wrapped_key],
         )?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         if changed == 0 {
             return self.recipient_secret_or_create(root_key);
         }
@@ -1309,7 +1341,7 @@ impl Vault {
             }
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1351,7 +1383,7 @@ impl Vault {
             )?;
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1373,7 +1405,7 @@ impl Vault {
             )?;
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1396,7 +1428,7 @@ impl Vault {
             )?;
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -1420,7 +1452,7 @@ impl Vault {
             )?;
         }
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(())
     }
 
@@ -3487,19 +3519,98 @@ fn open_connection(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
+/// SQL text with its runs of whitespace made one space. Only ASCII
+/// whitespace: SQLite reads any other character as part of a name.
 fn normalize_sql(sql: &str) -> String {
-    sql.trim()
+    sql.trim_matches(|c: char| c.is_ascii_whitespace())
         .trim_end_matches(';')
-        .split_whitespace()
+        .split(|c: char| c.is_ascii_whitespace())
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A table's text with no whitespace beside `(`, `)`, and `,` either. A
+/// column that `ALTER TABLE` added sits in the text with other spacing than
+/// the same column written in `CREATE TABLE`, and spacing there means
+/// nothing to SQLite.
+fn table_text(sql: &str) -> String {
+    let mut text = normalize_sql(sql);
+    for (spaced, bare) in [
+        (" (", "("),
+        ("( ", "("),
+        (" )", ")"),
+        (") ", ")"),
+        (" ,", ","),
+        (", ", ","),
+    ] {
+        text = text.replace(spaced, bare);
+    }
+    text
+}
+
+/// Each table this build makes, by name, and its text as [`table_text`]
+/// gives it: what a vault of the current format holds, whether it was made
+/// so or brought up from an earlier format.
+fn current_tables() -> Result<&'static BTreeMap<String, String>> {
+    static TABLES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    if let Some(tables) = TABLES.get() {
+        return Ok(tables);
+    }
+    let connection = Connection::open_in_memory()?;
+    create_schema(&connection)?;
+    connection.execute_batch(UNCONFIRMED_RECOVERY_SCHEMA)?;
+    let tables = {
+        let mut statement =
+            connection.prepare("SELECT name, sql FROM sqlite_master WHERE type='table'")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                table_text(&row.get::<_, String>(1)?),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+    };
+    Ok(TABLES.get_or_init(|| tables))
+}
+
+/// How [`validate_schema`] holds a file's tables.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tables {
+    /// Each exactly as this build makes it: in a vault of the current
+    /// format, the only one whose rows are sealed. A table written another
+    /// way can make SQLite ignore a write, such as the one that records
+    /// rows taken out, or refuse one.
+    Current,
+    /// By name only: a vault of an earlier format, whose tables differ from
+    /// format to format. Its first unlock brings them to the current ones
+    /// and then holds them exactly.
+    Named,
+}
+
+impl Tables {
+    /// What the format the file says it is calls for. A file that says it
+    /// is older than it is does not unlock: format 8 wraps its signing key
+    /// under a label of its own.
+    fn of(connection: &Connection) -> Result<Self> {
+        let format: u32 = connection.query_row(
+            "SELECT format_version FROM vault_meta WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(if format == VAULT_FORMAT_VERSION {
+            Self::Current
+        } else {
+            Self::Named
+        })
+    }
 }
 
 /// Validates `sqlite_master` against the exact tables, indexes, and triggers
 /// that vault formats 1..8 can legitimately contain, rejecting injected
 /// triggers, views, virtual tables, or unexpected objects before any query or
 /// write runs.
-fn validate_schema(connection: &Connection) -> Result<()> {
+fn validate_schema(connection: &Connection, tables: Tables) -> Result<()> {
     const ALLOWED_TABLES: &[&str] = &[
         "vault_meta",
         "revisions",
@@ -3581,13 +3692,25 @@ fn validate_schema(connection: &Connection) -> Result<()> {
     ];
 
     let mut statement =
-        connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master")?;
+        connection.prepare("SELECT type, name, tbl_name, sql, rootpage FROM sqlite_master")?;
     let mut rows = statement.query([])?;
+    // Two tables or indexes given one root page would be one b-tree under
+    // two names, so that what is taken out of one, as a staged revision
+    // once stored, leaves the other.
+    let mut roots = BTreeSet::new();
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;
         let name: String = row.get(1)?;
         let table: String = row.get(2)?;
         let sql: Option<String> = row.get(3)?;
+        let root: Option<i64> = row.get(4)?;
+        if matches!(kind.as_str(), "table" | "index") {
+            // Page 1 is the schema's own.
+            match root {
+                Some(root) if root >= 2 && roots.insert(root) => {}
+                _ => return Err(Error::Crypto),
+            }
+        }
         match kind.as_str() {
             "table" => {
                 if !ALLOWED_TABLES.contains(&name.as_str()) || name != table {
@@ -3599,6 +3722,11 @@ fn validate_schema(connection: &Connection) -> Result<()> {
                 let normalized = normalize_sql(&sql);
                 let upper = normalized.to_ascii_uppercase();
                 if !upper.starts_with("CREATE TABLE ") || upper.contains("VIRTUAL TABLE") {
+                    return Err(Error::Crypto);
+                }
+                if tables == Tables::Current
+                    && current_tables()?.get(&name) != Some(&table_text(&sql))
+                {
                     return Err(Error::Crypto);
                 }
             }
@@ -3966,7 +4094,8 @@ fn signing_key_aad(
     }
 }
 
-/// The keys of the rows the seal covers.
+/// The keys of the rows the seal covers, read from the tables themselves,
+/// where the unlock reads the rows' content, and not from an index.
 fn row_sets(connection: &Connection) -> Result<RowSets> {
     fn column<T: rusqlite::types::FromSql>(connection: &Connection, sql: &str) -> Result<Vec<T>> {
         let mut statement = connection.prepare(sql)?;
@@ -3976,21 +4105,39 @@ fn row_sets(connection: &Connection) -> Result<RowSets> {
     Ok(RowSets {
         revisions: column(
             connection,
-            "SELECT revision FROM revisions ORDER BY revision",
+            "SELECT revision FROM revisions NOT INDEXED ORDER BY revision",
         )?,
         devices: column(
             connection,
-            "SELECT device_id FROM devices ORDER BY device_id",
+            "SELECT device_id FROM devices NOT INDEXED ORDER BY device_id",
         )?,
         revoked: column(
             connection,
-            "SELECT device_id FROM revoked_devices ORDER BY device_id",
+            "SELECT device_id FROM revoked_devices NOT INDEXED ORDER BY device_id",
         )?,
-        epochs: column::<i64>(connection, "SELECT epoch FROM epoch_keys ORDER BY epoch")?
-            .into_iter()
-            .map(|epoch| u64::try_from(epoch).map_err(|_| Error::Crypto))
-            .collect::<Result<_>>()?,
+        epochs: column::<i64>(
+            connection,
+            "SELECT epoch FROM epoch_keys NOT INDEXED ORDER BY epoch",
+        )?
+        .into_iter()
+        .map(|epoch| u64::try_from(epoch).map_err(|_| Error::Crypto))
+        .collect::<Result<_>>()?,
     })
+}
+
+/// Whether SQLite finds the file whole (`PRAGMA integrity_check`): every
+/// table's rows within its `NOT NULL`, `CHECK`, and `UNIQUE` rules, each
+/// index holding exactly its table's rows, and every page in one table or
+/// index or among the free pages, never two. Writing the file other than
+/// through SQLite can leave an index with a row its table no longer has,
+/// or without one it has, or two tables sharing pages, so that a row taken
+/// out of one leaves the other.
+fn file_is_whole(connection: &Connection) -> Result<bool> {
+    let mut statement = connection.prepare("PRAGMA main.integrity_check")?;
+    let report = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(report == ["ok"])
 }
 
 /// Seals the rows never changed or removed, from all of them: when a vault
@@ -4010,26 +4157,20 @@ fn seal_rows(connection: &Connection, root_key: &SecretKey, vault_id: &[u8; 32])
 /// leaves `row_seal = NULL` and `rows_changed = 1` (returning `Ok(true)`) so
 /// a tampered database is never silently resealed before `confirm_rows_changed`.
 fn reseal(connection: &Connection, root_key: &SecretKey, vault_id: &[u8; 32]) -> Result<bool> {
-    validate_schema(connection)?;
+    validate_schema(connection, Tables::Current)?;
     let (stored, flagged): (Option<Vec<u8>>, i64) = connection.query_row(
         "SELECT row_seal, rows_changed FROM vault_meta WHERE singleton=1",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if flagged != 0 {
-        connection.execute(
-            "UPDATE vault_meta SET rows_changed=1, row_seal=NULL WHERE singleton=1",
-            [],
-        )?;
+        flag_rows_changed(connection)?;
         forget_added_rows(connection)?;
         return Ok(true);
     }
     let Some(mut marks) = stored.and_then(|stored| open_row_seal(root_key, vault_id, &stored))
     else {
-        connection.execute(
-            "UPDATE vault_meta SET rows_changed=1, row_seal=NULL WHERE singleton=1",
-            [],
-        )?;
+        flag_rows_changed(connection)?;
         forget_added_rows(connection)?;
         return Ok(true);
     };
@@ -4063,7 +4204,32 @@ fn store_row_seal(
     let nonce = random_array::<NONCE_LEN>();
     let mut seal = nonce.to_vec();
     seal.extend_from_slice(&encrypt(root_key, &nonce, &row_seal_aad(vault_id), marks)?);
-    connection.execute("UPDATE vault_meta SET row_seal=? WHERE singleton=1", [seal])?;
+    let written =
+        connection.execute("UPDATE vault_meta SET row_seal=? WHERE singleton=1", [seal])?;
+    if written != 1 {
+        return Err(Error::Crypto);
+    }
+    Ok(())
+}
+
+/// Records that rows were found taken out of the file or changed in it, and
+/// leaves no seal, so that only the owner's confirmation reseals. The write
+/// must take: SQLite can be told by the table's text to ignore it, which
+/// would leave nothing said. [`validate_schema`] refuses such a table
+/// first; this holds without it.
+pub(crate) fn flag_rows_changed(connection: &Connection) -> Result<()> {
+    let written = connection.execute(
+        "UPDATE vault_meta SET rows_changed=1, row_seal=NULL WHERE singleton=1",
+        [],
+    )?;
+    let flagged: bool = connection.query_row(
+        "SELECT rows_changed = 1 AND row_seal IS NULL FROM vault_meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    if written != 1 || !flagged {
+        return Err(Error::Crypto);
+    }
     Ok(())
 }
 
@@ -4603,11 +4769,13 @@ impl Vault {
             return Err(Error::Crypto);
         }
         let epoch_value = i64::try_from(epoch).map_err(|_| Error::Crypto)?;
+        // Raised here first, so that writes stop even if the file does not
+        // take it.
+        self.header.write_fence = self.header.write_fence.max(epoch);
         self.connection.execute(
             "UPDATE vault_meta SET write_fence=? WHERE singleton=1 AND write_fence<?",
             params![epoch_value, epoch_value],
         )?;
-        self.header.write_fence = self.header.write_fence.max(epoch);
         Ok(())
     }
 
@@ -4944,7 +5112,7 @@ impl Vault {
             // header, so the key just unwrapped is not the root. Unlocking
             // again reads the new header.
             drop(transaction);
-            self.header = read_header(&self.connection)?;
+            self.reload_header()?;
             return Err(Error::Locked);
         }
         let device = self.header.device.clone().ok_or(Error::Crypto)?;
@@ -4995,7 +5163,7 @@ impl Vault {
         transaction.execute_batch(VAULT_META_TABLE)?;
         insert_header(&transaction, &header)?;
         transaction.commit()?;
-        self.header = read_header(&self.connection)?;
+        self.reload_header()?;
         Ok(root_key)
     }
 

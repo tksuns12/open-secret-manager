@@ -48,6 +48,8 @@ const previewDevices: DevicesInfo = {
 };
 
 let previewRelay: DevicesInfo["relay"] = null;
+/** Whether the preview was unlocked with the password that stands for items that cannot all be read. */
+let previewUnreadable = false;
 
 let previewEntries: VaultEntry[] = ([
   { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true },
@@ -244,6 +246,7 @@ export const bridge: DesktopBridge = {
   async listEntries() {
     const invoke = native();
     if (invoke) return (await invoke("list_entries")) as VaultEntry[];
+    if (previewUnreadable) throw { code: "vault_error", message: "revision signature is invalid" };
     // A new list each time, as the shell's is: the window reloads what goes
     // with the items when the list changes.
     return [...previewEntries];
@@ -271,6 +274,13 @@ export const bridge: DesktopBridge = {
   async unlock(password) {
     const invoke = native();
     if (invoke) await invoke("unlock_vault", { password });
+    // The preview takes any password but these, which stand for what the
+    // native side refuses: a wrong password, and a file that does not pass
+    // the unlock's checks. A third unlocks a vault whose items cannot all be
+    // read, as one with a revision changed in its file.
+    else if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    else if (password === "damaged") throw { code: "vault_error", message: "cryptographic operation failed" };
+    else previewUnreadable = password === "unreadable";
   },
   async createVault(password) {
     const invoke = native();

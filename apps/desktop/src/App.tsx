@@ -124,6 +124,7 @@ function App() {
   /** The generator's choice kept on this device, once read. */
   const [generator, setGenerator] = useState<GeneratorChoice | null>(null);
   const autoLockRef = useRef(autoLockMinutes);
+  const unlocking = useRef(false);
   // When the vault locks for want of activity. Tracks both monotonic
   // `performance.now()` (blocks backward wall-clock jumps) and `Date.now()`
   // (catches sleep/throttle jumps), taking whichever elapsed more.
@@ -747,20 +748,38 @@ function App() {
   }
 
   async function unlock() {
-    if (!unlockPassword) return;
+    // A second press while the first is still unlocking would only be told
+    // the vault is unlocked already.
+    if (!unlockPassword || unlocking.current) return;
+    unlocking.current = true;
     try {
       await bridge.unlock(unlockPassword);
-      setUnlockPassword("");
-      setEntries(await bridge.listEntries());
-      setLocked(false);
-      setVaultStatus("unlocked");
-      // A recovery key the owner never confirmed storing is shown again.
-      const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
-      if (unconfirmed) setRecoveryKey(unconfirmed);
-      setNotice(unconfirmed ? "Vault unlocked · store the recovery key shown here" : "Vault unlocked");
-    } catch {
-      setNotice("That unlock password was rejected");
+    } catch (error) {
+      // Only a wrong password is said to be one: a file that did not pass
+      // the unlock's checks is not put right by typing the password again.
+      const failure = error as { code?: string; message?: string } | null;
+      setNotice(failure?.code === "invalid_credentials"
+        ? "That unlock password was rejected"
+        : `The vault was not unlocked · ${failure?.message ?? "something went wrong"}`);
+      return;
+    } finally {
+      unlocking.current = false;
     }
+    setUnlockPassword("");
+    // Unlocked, the window leaves the locked view even if the items cannot
+    // all be read, so that it says what an unlock found in the file.
+    const listed = await bridge.listEntries().then(
+      (entries) => ({ entries, problem: null as string | null }),
+      (error) => ({ entries: [] as VaultEntry[], problem: (error as { message?: string } | null)?.message ?? "something went wrong" }),
+    );
+    setEntries(listed.entries);
+    setLocked(false);
+    setVaultStatus("unlocked");
+    // A recovery key the owner never confirmed storing is shown again.
+    const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
+    if (unconfirmed) setRecoveryKey(unconfirmed);
+    setNotice(listed.problem !== null ? `Vault unlocked · its items could not be read · ${listed.problem}`
+      : unconfirmed ? "Vault unlocked · store the recovery key shown here" : "Vault unlocked");
   }
 
   async function createVault() {

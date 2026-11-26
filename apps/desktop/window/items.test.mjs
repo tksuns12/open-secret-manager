@@ -488,6 +488,34 @@ test("locking hides the items until the vault is unlocked again", async () => {
   assert.deepEqual(errors, []);
 });
 
+test("an unlock says a password was rejected only when it was, and otherwise why it did not unlock", async () => {
+  const { page, errors } = await window.open();
+  await page.getByTitle("Lock vault").click();
+  const password = page.getByLabel("Vault password");
+  await password.waitFor();
+  // The preview stands for the native side's refusals with these two.
+  await password.fill("wrong");
+  await page.getByRole("button", { name: /Unlock/ }).click();
+  await toast(page).filter({ hasText: "That unlock password was rejected" }).waitFor();
+  await password.fill("damaged");
+  await page.getByRole("button", { name: /Unlock/ }).click();
+  await toast(page).filter({ hasText: "The vault was not unlocked · cryptographic operation failed" }).waitFor();
+  assert.deepEqual(await titles(page), []);
+  assert.deepEqual(errors, []);
+});
+
+test("a vault that unlocks with items it cannot read leaves the locked view and says what its file shows", async () => {
+  const { page, errors } = await window.open("?rows-changed");
+  await page.getByRole("button", { name: "I understand" }).waitFor();
+  await page.getByTitle("Lock vault").click();
+  await page.getByLabel("Vault password").fill("unreadable");
+  await page.getByRole("button", { name: /Unlock/ }).click();
+  await toast(page).filter({ hasText: "Vault unlocked · its items could not be read · revision signature is invalid" }).waitFor();
+  await page.getByText("Something in this vault's file was taken out, changed, or set back").waitFor();
+  assert.equal(await page.getByLabel("Vault password").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test("a page's request offers the login saved for its address and sends the one chosen", async () => {
   const { page, errors } = await window.open("?login-fill");
   const dialog = page.getByRole("dialog", { name: "Fill a login" });

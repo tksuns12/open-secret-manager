@@ -1035,6 +1035,41 @@ fn a_format_7_vault_is_sealed_at_its_first_unlock_and_cannot_be_set_back() {
     assert!(std::fs::read(&path).unwrap() == before);
 }
 
+/// A vault of an earlier format is held to its tables' names only when it
+/// is opened, since they differ from format to format. A table written
+/// otherwise than that format's code wrote it, here to refuse the write
+/// fence any higher than it is (2), is then refused at the unlock that
+/// would bring the vault to the current format, and the file is left as it
+/// was.
+#[test]
+fn a_format_7_vault_with_a_table_written_otherwise_is_refused_when_it_is_brought_up() {
+    let expected = Expected::of(7);
+    let (_dir, path) = copy_of(7);
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    assert_eq!(
+        raw.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, 'CHECK(write_fence >= 1)', \
+             'CHECK(write_fence >= 1 AND write_fence < 3)') WHERE name = 'vault_meta'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    raw.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(raw);
+    let before = std::fs::read(&path).unwrap();
+    let mut vault = Vault::open(&path).unwrap();
+    assert!(matches!(
+        vault.unlock(expected.password()),
+        Err(Error::Crypto)
+    ));
+    assert!(!vault.is_unlocked());
+    drop(vault);
+    assert_eq!(format_in(&path), 7);
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
 #[test]
 fn a_row_taken_out_of_a_sealed_vault_never_goes_unnoticed() {
     let expected = Expected::of(CURRENT);
