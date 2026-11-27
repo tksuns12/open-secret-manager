@@ -1,6 +1,6 @@
 # The browser link on Windows is a named pipe, and a secret in a file that both ends prove they hold
 
-Status: accepted, 2026-11-21; amended the same day after review (see below). Not yet exercised with a real browser.
+Status: accepted, 2026-11-21; amended the same day after review (see below), and on 2026-11-27 to record the pipe's access list, added 2026-11-25. Not yet exercised with a real browser.
 
 ## Context
 
@@ -66,23 +66,26 @@ owner's folder), with the secret taking the place of the socket's owner.
 
 ## What it does not give
 
-- Windows' default access list on the pipe lets other accounts open it. They
-  can see its name, and they can hold connections open without the secret.
-  The session closes a connection that has not proved the secret within two
-  seconds, but it serves at most eight at once, so another account that
-  keeps eight open can stop fills from reaching the app, which then says
-  nothing: the host reports that the desktop session is unavailable. It
-  cannot read a request or send one. A pipe closed to other accounts needs
-  an access list, which is `unsafe` to set, and is the first option and its
-  exception, in its own decision.
+- Until 2026-11-25 Windows' default access list on the pipe let other
+  accounts open it. They could see its name, and they could hold
+  connections open without the secret. The session closes a connection that
+  has not proved the secret within two seconds, but it serves at most eight
+  at once, so another account that kept eight open could stop fills from
+  reaching the app, which then said nothing: the host reported that the
+  desktop session was unavailable. It could not read a request or send one.
+  Since then the pipe is made with an access list that grants it to this
+  account alone (`crates/win-pipe-acl`, the `unsafe` exception the first
+  option needed), so another account can still see its name but should be
+  refused when it opens it; an administrator can change the list. That has
+  not yet been tried with a second account on a real Windows computer.
 - A copy of the app that starts while another is running tells the two
   apart by connecting to the first as a host and proving the secret. If it
   gets no proof back within two seconds, because the running one is busy
-  with eight connections (another account can arrange that), it takes the
+  with eight connections (until 2026-11-25 another account could arrange that; since then only a program that may open the pipe can), it takes the
   pipe to be gone and starts its own, which replaces the file; the first
   keeps running but can no longer be reached by the host until it restarts.
-  Treating a busy pipe as a running copy instead would let any account stop
-  the browser link from starting (the app would say another copy is
+  Treating a busy pipe as a running copy instead would let any program that
+  may open the pipe stop the browser link from starting (the app would say another copy is
   listening), which is worse.
 - Any program running as the owner can read the file and use the pipe, as
   any program running as the owner can use the Unix socket. The owner still

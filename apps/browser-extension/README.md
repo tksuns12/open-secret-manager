@@ -30,11 +30,12 @@ filled.
 
 ## What it can and cannot do
 
-Its permissions are `activeTab`, `scripting`, and `nativeMessaging`, and
-access to all sites only if you turn it on (below). Without that, it has
-no access to a page until you press the button on that page, and then only
-to that tab. It runs nothing in pages otherwise, stores nothing, and
-shows nothing inside a page. It never receives a list of what your vault
+Its permissions are `activeTab`, `scripting`, `nativeMessaging`, and
+`storage`, and access to all sites only if you turn it on (below). Without
+that, it has no access to a page until you press the button on that page,
+and then only to that tab. It runs nothing in pages otherwise, keeps only
+when it last paused a site's passkey requests, for the browser session,
+and shows nothing inside a page. It never receives a list of what your vault
 holds: the app shows the choices, and sends back only the one login you
 picked.
 
@@ -92,8 +93,8 @@ source, from which `npm ci && npm run build` makes `dist/firefox` again.
 
 In a Chromium browser, open `chrome://extensions`, turn on Developer mode,
 choose Load unpacked, and pick `dist/chromium`. The `key` in the Chromium
-manifest fixes the extension's ID, which is the one the native messaging
-host allows. Then, in the desktop app, open Browser and connect that
+manifest fixes the extension's ID, which the native messaging host of a
+debug build allows; a release build allows only the Chrome Web Store's. Then, in the desktop app, open Browser and connect that
 browser, so that it knows where the host is.
 
 In Firefox, open `about:debugging`, choose This Firefox, then Load

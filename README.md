@@ -139,8 +139,9 @@ to keep and what to do in each case.
 ## Development
 
 The Rust workspace is the source of truth for security-sensitive behaviour.
-Every check the project has runs from one script; there is no CI, so run it
-before a commit:
+Every check the project has runs from one script, and only the Windows
+checks also run in CI (`.github/workflows/windows.yml`), so run it before a
+commit:
 
 ```text
 scripts/check.sh              # formatting, lints, all tests, both interfaces, licenses,

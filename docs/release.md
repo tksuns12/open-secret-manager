@@ -55,7 +55,8 @@ evidence in the delivery matrix and the threat model.
 - The macOS app is signed ad hoc and not notarized: macOS refuses a
   downloaded copy unless the owner overrides it, and nothing but the file
   system guards the app's files, the native host inside it included.
-- 603 crates and two sets of npm packages are trusted without review of
+- 696 Rust packages (as counted on 2026-11-27, the project's own 11
+  among them) and two sets of npm packages are trusted without review of
   what their code does. Their advisories and licenses are checked.
 
 **On a device**
@@ -186,8 +187,8 @@ build.
   that F-Droid's server makes the same APK as the container.
   `scripts/test-mobile-join.sh android-release` signs the release with a key
   made for the run and has it join a desktop-side device on an emulator.
-- `scripts/release-ios.sh` builds from an export at
-  `/private/tmp/open-secret-manager-ios-release`. With `OSM_APPLE_TEAM` (a
+- `scripts/release-ios.sh` builds from an export in a private folder it
+  makes with `mktemp -d` and removes when it ends. With `OSM_APPLE_TEAM` (a
   team whose account is signed in to Xcode) it makes a signed archive and an
   IPA for App Store Connect; without it, the app built for iPhones unsigned,
   which installs nowhere and only shows that the release builds. Xcode's
@@ -264,7 +265,8 @@ From a commit with nothing uncommitted:
 The builds pin what they can: the lockfiles (`--locked`, `npm ci`), the
 Rust and Node versions in the Linux image, and `SOURCE_DATE_EPOCH` from the
 commit. The macOS build is made from an export of the commit at one fixed
-path, `/private/tmp/open-secret-manager-release`: Cargo puts the absolute
+path, `/private/tmp/open-secret-manager-release` unless `OSM_BUILD_DIR`
+names another: Cargo puts the absolute
 path of the crates the desktop app takes from outside its own workspace into
 the app's symbols, so a build at another path is a different program. The
 path of the Cargo home is taken out of the programs, and so are object-file

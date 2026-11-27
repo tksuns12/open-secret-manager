@@ -42,7 +42,8 @@ app, from https://github.com/tksuns12/open-secret-manager/releases.
 - Passkeys: with the option turned on, a site's request for a passkey goes
   to the app, which asks you before anything is signed.
 - The extension never receives a list of what your vault holds, makes no
-  network requests, and stores nothing.
+  network requests, and keeps nothing but when it last paused a site's
+  passkey requests, for the browser session.
 
 The project is young and nobody outside it has reviewed its security yet;
 keep a copy of your passwords elsewhere too.

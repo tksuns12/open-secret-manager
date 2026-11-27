@@ -1,6 +1,7 @@
 #!/bin/sh
-# Every check the project has, in one place. There is no CI: run this before
-# a commit and before a release.
+# Every check the project has, in one place; the Windows ones run in CI
+# too (.github/workflows/windows.yml). Run this before a commit and before
+# a release.
 #
 #   scripts/check.sh              what runs without the network, the
 #                                 desktop window's tests in headless WebKit
