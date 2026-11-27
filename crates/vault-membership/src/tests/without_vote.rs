@@ -5,7 +5,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use ed25519_dalek::SigningKey;
-use openraft::ServerState;
+use openraft::{ChangeMembers, ServerState};
 use serde_json::{json, Value};
 
 use super::{
@@ -418,4 +418,148 @@ async fn a_member_without_a_vote_cannot_remove_the_only_device_that_votes() {
     let state = cluster.running[&1].state();
     assert_eq!(state.members(), BTreeSet::from([1, 2, 3]));
     assert!(state.removed.is_empty());
+}
+
+/// A membership entry carries no signature: whoever holds a voter's
+/// transport identity can take a member without a vote out of the
+/// membership. Its enrollment stands, so the leader puts it back, and it
+/// can be removed as any member can; otherwise it would be hidden from the
+/// device lists and its removal refused for good, while it stayed an
+/// author. Put back, it is sent the log as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_without_a_vote_that_a_stray_entry_took_out_is_put_back_and_can_be_removed() {
+    let mut cluster = Cluster::new(3);
+    cluster.start_all(CrashPlan::default()).await;
+    cluster.bootstrap(&[1, 2]).await;
+    cluster.add_without_vote(1, 3).await;
+
+    let leader = cluster.leader().await;
+    cluster.running[&leader]
+        .raft()
+        .change_membership(ChangeMembers::RemoveNodes(BTreeSet::from([3])), false)
+        .await
+        .unwrap();
+    cluster
+        .until(&[1, 2], "the phone put back", |state| {
+            state.pending.is_none() && state.node(3).is_some() && state.is_settled_member(3)
+        })
+        .await;
+    assert!(cluster.running[&1].state().members().contains(&3));
+
+    let removal = cluster.remove(1, 2, 3);
+    assert_eq!(
+        cluster.running[&1].submit(removal).await.unwrap(),
+        Outcome::Accepted
+    );
+    cluster
+        .until(&[1, 2], "the removal completed", |state| {
+            state.pending.is_none()
+                && state.removed.contains_key(&3)
+                && state.node(3).is_none()
+                && state.without_vote.is_empty()
+        })
+        .await;
+}
+
+/// A voter that a membership entry, which no device signs, took out of the
+/// membership is shown as cut off: its enrollment stands, so it is still an
+/// author, and as no member its removal is refused. It is not put back, as
+/// a voter that had not caught up could hold up every change: recovery
+/// into a new vault is the remedy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_that_a_stray_entry_took_out_is_shown_as_cut_off() {
+    let mut cluster = Cluster::new(3);
+    cluster.start_all(CrashPlan::default()).await;
+    cluster.bootstrap(&[1, 2, 3]).await;
+    let leader = cluster.leader().await;
+    let kept: BTreeSet<DeviceId> = [1, 2, 3].into_iter().filter(|d| *d != 3).collect();
+    cluster.running[&leader]
+        .raft()
+        .change_membership(kept.clone(), false)
+        .await
+        .unwrap();
+    cluster
+        .until(&[1, 2], "the voter taken out", |state| {
+            state.is_uniform() && state.voters() == kept && state.node(3).is_none()
+        })
+        .await;
+    let state = cluster.running[&1].state();
+    assert!(!state.members().contains(&3));
+    assert_eq!(state.cut_off(), BTreeSet::from([3]));
+    assert!(state.authors.contains_key(&3));
+    // Still so a while later: nothing puts it back, not even for a while.
+    for _ in 0..40 {
+        for device in [1, 2] {
+            let node = &cluster.running[&device];
+            let in_log = node.raft().metrics().borrow().membership_config.clone();
+            assert!(in_log.membership().get_node(&3).is_none());
+            assert_eq!(node.state().cut_off(), BTreeSet::from([3]));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// A device that a removal under way has taken out of the membership is
+/// not cut off: the removal completes. Only a device the membership left
+/// with no change about it is.
+#[test]
+fn a_device_a_removal_took_out_of_the_membership_is_not_cut_off() {
+    use std::collections::BTreeMap;
+
+    use openraft::{CommittedLeaderId, EntryPayload, LogId, Membership};
+
+    let cluster = Cluster::new(3);
+    let mut state = ControlState::new(super::VAULT);
+    let mut index = 0u64;
+    let mut apply = |state: &mut ControlState, payload: EntryPayload<crate::ControlConfig>| {
+        index += 1;
+        state.apply(LogId::new(CommittedLeaderId::new(1, 1), index), &payload)
+    };
+    let nodes = |devices: &[DeviceId]| -> BTreeMap<DeviceId, DeviceNode> {
+        devices
+            .iter()
+            .map(|device| (*device, cluster.node_info(*device)))
+            .collect()
+    };
+    let request = |request: SignedRequest| EntryPayload::Normal(ControlEntry::Request(request));
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2, 3])],
+            nodes(&[1, 2, 3]),
+        )),
+    );
+    let genesis = cluster.request(
+        1,
+        0,
+        ControlRequest::Genesis {
+            epoch: 1,
+            checks: vec![super::check(1)],
+            authors: Vec::new(),
+        },
+    );
+    assert_eq!(apply(&mut state, request(genesis)), Outcome::Accepted);
+    let removal = cluster.request(
+        1,
+        1,
+        ControlRequest::ProposeChange(MembershipChange::Remove {
+            device: 3,
+            rotation: cluster.rotation(2, &[1, 2]),
+        }),
+    );
+    assert_eq!(apply(&mut state, request(removal)), Outcome::Accepted);
+    let without = EntryPayload::Membership(Membership::new(
+        vec![BTreeSet::from([1, 2])],
+        nodes(&[1, 2]),
+    ));
+    let mut taken_out = state.clone();
+    apply(&mut taken_out, without.clone());
+    assert!(!taken_out.members().contains(&3));
+    assert!(taken_out.cut_off().is_empty());
+
+    // The same entry with no change under way leaves 3 cut off.
+    let mut stray = state.clone();
+    stray.pending = None;
+    apply(&mut stray, without);
+    assert_eq!(stray.cut_off(), BTreeSet::from([3]));
 }

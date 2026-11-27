@@ -291,7 +291,8 @@ async fn drive(
 
 async fn advance(raft: &Raft<ControlConfig>, state: &ControlState) -> Result<()> {
     let Some(pending) = &state.pending else {
-        return remove_stale_learners(raft, state, None).await;
+        remove_stale_learners(raft, state, None).await?;
+        return restore_cut_off_members(raft, state).await;
     };
     // A new voter first catches up as a learner. Catch-up is checked
     // explicitly on every attempt rather than trusted to a blocking call: a
@@ -374,6 +375,32 @@ async fn advance(raft: &Raft<ControlConfig>, state: &ControlState) -> Result<()>
     })
     .await
     .map_err(|error| Error::Raft(error.to_string()))?;
+    Ok(())
+}
+
+/// Adds back, as a learner under its signed record, a member without a vote
+/// that a membership entry took out of the membership while its enrollment
+/// stands: such an entry carries no signature, and without the device in
+/// the membership it would be no member, hidden from the device lists, and
+/// its removal refused for good while it stayed an author. One a tick, and
+/// only while the membership in the log is the uniform one applied. (A
+/// voter so taken out is not put back: as a voter before it has caught up,
+/// it could hold up every change.)
+async fn restore_cut_off_members(raft: &Raft<ControlConfig>, state: &ControlState) -> Result<()> {
+    let effective = raft.metrics().borrow().membership_config.clone();
+    if effective.log_id() != state.membership.log_id() || !state.is_uniform() {
+        return Ok(());
+    }
+    let cut_off = state.without_vote.iter().find_map(|device| {
+        let node = state.enrolled_node(*device)?;
+        (!state.removed.contains_key(device) && effective.membership().get_node(device).is_none())
+            .then(|| (*device, node.clone()))
+    });
+    if let Some((device, node)) = cut_off {
+        raft.add_learner(device, node, false)
+            .await
+            .map_err(|error| Error::Raft(error.to_string()))?;
+    }
     Ok(())
 }
 

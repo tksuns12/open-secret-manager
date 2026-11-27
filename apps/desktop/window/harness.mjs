@@ -5,7 +5,7 @@
 // sample data, and its address asks for the states the preview otherwise
 // never has: `?rows-changed`, `?recovery-key`, `?held`, `?conflict`, `?devices`,
 // `?many`, `?backup-due`, `?no-backup`, `?login-fill`, `?card-fill`,
-// `?passkey-create`, and `?passkey-get`.
+// `?passkey-create`, `?passkey-get`, and, with `?devices`, `?cut-off`.
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";

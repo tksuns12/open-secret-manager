@@ -1125,6 +1125,7 @@ impl MemberEndpoint {
                 stream: TlsStream::Server(stream),
                 device,
                 listen_port: self.listen_port(),
+                directory,
             }),
         })
     }
@@ -1143,6 +1144,7 @@ impl MemberEndpoint {
             stream: TlsStream::Client(stream),
             device,
             listen_port: self.listen_port(),
+            directory: directory.clone(),
         })
     }
 
@@ -1373,6 +1375,9 @@ pub struct MemberSync {
     stream: TlsStream<TcpStream>,
     device: DeviceId,
     listen_port: Option<u16>,
+    /// Asked throughout the session whether the peer is still a member:
+    /// one removed, or whose removal is pending, is cut off.
+    directory: Directory,
 }
 
 impl MemberSync {
@@ -1394,14 +1399,47 @@ impl MemberSync {
         vault: &V,
         state: &ControlState,
     ) -> Result<SyncReport> {
-        let reconciled = vault
-            .with(|vault| control::reconcile(vault, state))
+        let (directory, device) = (self.directory, self.device);
+        // The state applied by now, if newer than the one handed in.
+        let current = directory.state();
+        let state = if current.last_applied >= state.last_applied {
+            &current
+        } else {
+            state
+        };
+        // The unlock it was reconciled in is read in the same turn, so that
+        // an unlock right after cannot pass for one already reconciled.
+        let (reconciled, mut reconciled_in) = vault
+            .with(|vault| (control::reconcile(vault, state), vault.unlock_session()))
             .await
-            .ok_or(NO_VAULT)??;
-        if reconciled.removed {
+            .ok_or(NO_VAULT)?;
+        if reconciled?.removed {
             return Err(Error::Removed);
         }
-        let (report, _) = run_session(self.stream, vault, self.listen_port).await?;
+        // What arrives is judged only against membership applied in the
+        // vault's current unlock: one that began after the reconciling
+        // above, as when a locked device is unlocked during the session,
+        // is brought in line first, from the state committed by then,
+        // since a removal committed while it was locked reached the
+        // vault's file only now.
+        let prepare = |vault: &mut Vault| -> Result<()> {
+            let session = vault.unlock_session();
+            if session.is_some() && session != reconciled_in {
+                if control::reconcile(vault, &directory.state())?.removed {
+                    return Err(Error::Removed);
+                }
+                reconciled_in = session;
+            }
+            Ok(())
+        };
+        let (report, _) = run_session(
+            self.stream,
+            vault,
+            self.listen_port,
+            || directory.is_member(device),
+            prepare,
+        )
+        .await?;
         Ok(report)
     }
 

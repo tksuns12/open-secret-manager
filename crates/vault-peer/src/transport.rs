@@ -141,6 +141,10 @@ pub(crate) const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const SYNC_SILENCE: Duration = Duration::from_secs(60);
 /// Frames waiting between a sync session and each direction of its stream.
 const SESSION_FRAMES: usize = 2;
+/// How often a session looks again whether its peer may still take part,
+/// besides before each message: a peer that sends a frame a byte at a time
+/// is cut off within this.
+const STILL_ALLOWED_EVERY: Duration = Duration::from_secs(5);
 /// How long a sync session that failed still sends what it had queued and
 /// reads what arrives.
 const LINGER: Duration = Duration::from_secs(2);
@@ -787,10 +791,18 @@ pub(crate) const NO_VAULT: Error = Error::Transport("the vault is no longer avai
 /// on first; it never waits to send while the peer's frames are waiting to
 /// be read. Two peers that each have much to send the other thus cannot
 /// leave each other's frames unread, both waiting for room to write.
+///
+/// `allowed` says whether the peer may still take part; it is asked before
+/// each message is handled or sent, and every [`STILL_ALLOWED_EVERY`], and
+/// the session ends with `NotAMember` once it says no. `prepare` runs on
+/// the vault first in every turn the session takes it in, and ends the
+/// session if it fails.
 pub(crate) async fn run_session<S, V>(
     stream: S,
     vault: &V,
     listen_port: Option<u16>,
+    allowed: impl Fn() -> bool + Sync,
+    mut prepare: impl FnMut(&mut Vault) -> Result<()> + Send,
 ) -> Result<(SyncReport, Option<u16>)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -802,7 +814,16 @@ where
     let mut writer = tokio::spawn(write_frames(writer, queued));
     let (arrived, mut incoming) = mpsc::channel(SESSION_FRAMES);
     let reader = tokio::spawn(read_frames(reader, arrived));
-    let result = exchange(vault, listen_port, &outgoing, &mut incoming, &moved).await;
+    let result = exchange(
+        vault,
+        listen_port,
+        &outgoing,
+        &mut incoming,
+        &moved,
+        &allowed,
+        &mut prepare,
+    )
+    .await;
     // Closing the queue lets the writer send what is left and shut down.
     drop(outgoing);
     let closed = if result.is_ok() {
@@ -837,17 +858,36 @@ async fn exchange<V: SharedVault + ?Sized>(
     outgoing: &mpsc::Sender<Vec<u8>>,
     incoming: &mut mpsc::Receiver<Result<SyncMessage>>,
     moved: &Moved,
+    allowed: &(impl Fn() -> bool + Sync),
+    prepare: &mut (impl FnMut(&mut Vault) -> Result<()> + Send),
 ) -> Result<(SyncReport, Option<u16>)> {
+    let still_allowed = || {
+        if allowed() {
+            Ok(())
+        } else {
+            Err(Error::NotAMember)
+        }
+    };
+    still_allowed()?;
+    // `prepare` runs in every turn the session takes the vault in, before
+    // anything else, so that no turn can judge what was received first.
     let mut session = vault
-        .with(|vault| SyncSession::start(vault, listen_port))
+        .with(|vault| {
+            prepare(vault)?;
+            SyncSession::start(vault, listen_port)
+        })
         .await
         .ok_or(NO_VAULT)??;
     // `Hello` and `Summary` go out before anything the peer sends is
     // handled, so that the peer learns this side's version even if this
     // side refuses the peer's.
     while session.has_outgoing() {
+        still_allowed()?;
         let message = vault
-            .with(|vault| session.next_message(vault))
+            .with(|vault| {
+                prepare(vault)?;
+                session.next_message(vault)
+            })
             .await
             .ok_or(NO_VAULT)??;
         if let Some(message) = message {
@@ -857,6 +897,8 @@ async fn exchange<V: SharedVault + ?Sized>(
                 .map_err(|_| Error::ConnectionClosed)?;
         }
     }
+    let mut check = tokio::time::interval(STILL_ALLOWED_EVERY);
+    check.tick().await;
     loop {
         if session.is_complete() && !session.has_outgoing() {
             return Ok((session.report().clone(), session.peer_listen_port()));
@@ -867,16 +909,27 @@ async fn exchange<V: SharedVault + ?Sized>(
         tokio::select! {
             message = incoming.recv() => {
                 let message = message.ok_or(Error::ConnectionClosed)??;
+                // Asked once the vault is held, in the turn that handles the
+                // message, so that a removal applied while it waited for
+                // the vault counts.
                 vault
-                    .with(|vault| session.handle(vault, message))
+                    .with(|vault| {
+                        still_allowed()?;
+                        prepare(vault)?;
+                        session.handle(vault, message)
+                    })
                     .await
                     .ok_or(NO_VAULT)??;
                 moved.mark();
             }
             room = outgoing.reserve(), if session.has_outgoing() => {
                 let room = room.map_err(|_| Error::ConnectionClosed)?;
+                still_allowed()?;
                 let message = vault
-                    .with(|vault| session.next_message(vault))
+                    .with(|vault| {
+                prepare(vault)?;
+                session.next_message(vault)
+            })
                     .await
                     .ok_or(NO_VAULT)??;
                 moved.mark();
@@ -885,6 +938,7 @@ async fn exchange<V: SharedVault + ?Sized>(
                 }
             }
             () = moved.stalled(SYNC_SILENCE) => return Err(Error::Timeout),
+            _ = check.tick() => still_allowed()?,
         }
     }
 }

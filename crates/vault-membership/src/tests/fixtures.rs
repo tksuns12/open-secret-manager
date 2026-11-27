@@ -298,6 +298,8 @@ fn the_frozen_database_meets_the_rules_on_replication_requests_and_their_ids() {
     for member in members {
         assert!(state.requester_key(member).is_some(), "member {member}");
     }
+    // No device of it is shown as cut off.
+    assert!(state.cut_off().is_empty(), "{:?}", state.cut_off());
 
     let raw = Connection::open(&path).unwrap();
     let entries: Vec<Entry<ControlConfig>> = raw

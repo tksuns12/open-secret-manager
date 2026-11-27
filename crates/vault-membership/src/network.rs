@@ -542,6 +542,11 @@ impl Directory {
             .map(|(_, source)| *source)
     }
 
+    /// This node's applied control state as it is now.
+    pub fn state(&self) -> ControlState {
+        self.with_state(ControlState::clone).unwrap_or_default()
+    }
+
     /// The pins of the vault's enrolled members in this node's committed
     /// state, from their signed enrollment records. This is what a node may
     /// introduce to another.

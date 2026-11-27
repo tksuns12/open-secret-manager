@@ -2057,3 +2057,173 @@ async fn direct_loopback_pairing_reaches_inviter_on_default_address_book() {
         .all(a.host.id)
         .is_empty());
 }
+
+/// A sync connection opened while its peer was a member is cut off once the
+/// peer stops being one, here by a removal that is pending: its revisions
+/// would still count as an author's until the removal completed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sync_connection_ends_once_its_peer_is_being_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Member::found(&dir).await;
+    let mut b = a.invite(&dir, "b", None).await;
+    let mut c = a.invite(&dir, "c", None).await;
+    let c_id = c.host.id;
+    let dial = c.host.endpoint.connect_sync(a.host.id).await.unwrap();
+    let incoming = a.host.incoming.as_mut().unwrap().recv().await.unwrap();
+    assert_eq!(incoming.device(), c_id);
+
+    // With B away, C's removal is proposed and stays pending.
+    b.host.stop().await;
+    let removal =
+        control::removal_request(&a.vault, &a.host.state(), c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.host.node, removal).await.unwrap();
+    until("A applies the proposal", || {
+        a.host.state().pending.is_some()
+    })
+    .await;
+    assert!(!a.host.node.directory().is_member(c_id));
+
+    let a_state = a.host.state();
+    let c_state = c.host.state();
+    let (served, dialed) = tokio::join!(
+        incoming.run(&mut a.vault, &a_state),
+        dial.run(&mut c.vault, &c_state)
+    );
+    assert!(matches!(served, Err(Error::NotAMember)), "{served:?}");
+    assert!(dialed.is_err());
+}
+
+/// A vault that is unlocked right before its `at`-th use, as one another
+/// task unlocks between two of a session's turns is.
+struct UnlockedAt<'a> {
+    vault: tokio::sync::Mutex<&'a mut Vault>,
+    uses: std::sync::atomic::AtomicUsize,
+    at: usize,
+}
+
+impl crate::SharedVault for UnlockedAt<'_> {
+    async fn with<R: Send>(&self, f: impl FnOnce(&mut Vault) -> R + Send) -> Option<R> {
+        let mut vault = self.vault.lock().await;
+        let used = self.uses.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if used == self.at && !vault.is_unlocked() {
+            vault.unlock(PASSWORD).unwrap();
+        }
+        Some(f(&mut vault))
+    }
+}
+
+/// What a device removed while this one was locked sent it in the meantime
+/// is judged only once the removal is in this device's vault: here B is
+/// unlocked in the middle of a sync session that began while it was
+/// locked, before anything the session receives is handled, and the
+/// removed device's edit is held for the owner, not taken in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_committed_while_locked_is_applied_before_what_waited_is_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Member::found(&dir).await;
+    let mut b = a.invite(&dir, "b", None).await;
+    let mut r = a.invite(&dir, "r", None).await;
+    let base = a.vault.put(login("Shared", "first")).unwrap();
+    sync(&mut b, &mut a).await;
+    sync(&mut r, &mut a).await;
+
+    // R edits; B, locked, takes the edit in without judging it.
+    let mut edited = r.vault.get(&base.item_id).unwrap().item;
+    edited.password = "from R".into();
+    let from_r = r.vault.update(edited, &base.revision).unwrap();
+    b.vault.lock();
+    sync(&mut b, &mut r).await;
+    assert_eq!(
+        b.vault.staged_revision_ids().unwrap(),
+        std::slice::from_ref(&from_r.revision)
+    );
+
+    // R is removed while B is locked; B's control plane applies it.
+    let r_id = r.host.id;
+    let removal =
+        control::removal_request(&a.vault, &a.host.state(), r.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.host.node, removal).await.unwrap();
+    until("B applies the removal", || {
+        b.host.state().removed.contains_key(&r_id)
+    })
+    .await;
+    assert!(!b.vault.is_unlocked());
+
+    // A session with A begins while B is locked; B is unlocked after the
+    // session has brought it in line with membership, before anything A
+    // sends is handled.
+    let dial = a.host.endpoint.connect_sync(b.host.id).await.unwrap();
+    let incoming = b.host.incoming.as_mut().unwrap().recv().await.unwrap();
+    let (a_state, b_state) = (a.host.state(), b.host.state());
+    let unlocking = UnlockedAt {
+        vault: tokio::sync::Mutex::new(&mut b.vault),
+        uses: std::sync::atomic::AtomicUsize::new(0),
+        at: 2,
+    };
+    let (served, dialed) = tokio::join!(
+        incoming.run_shared(&unlocking, &b_state),
+        dial.run(&mut a.vault, &a_state)
+    );
+    served.unwrap();
+    dialed.unwrap();
+    drop(unlocking);
+    assert!(b.vault.is_unlocked());
+    assert_eq!(b.vault.get(&base.item_id).unwrap().revision, base.revision);
+    assert!(b
+        .vault
+        .quarantined()
+        .unwrap()
+        .iter()
+        .any(|held| held.revision == from_r.revision));
+}
+
+/// A session is handed the state its caller read, which may be older than
+/// what the device has applied since: it is brought in line with the newer
+/// one, so a removal applied in between counts before anything is judged.
+/// Here B is already unlocked when the session starts, and the state it is
+/// handed was read before R's removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_handed_an_older_state_judges_against_the_one_applied_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Member::found(&dir).await;
+    let mut b = a.invite(&dir, "b", None).await;
+    let mut r = a.invite(&dir, "r", None).await;
+    let base = a.vault.put(login("Shared", "first")).unwrap();
+    sync(&mut b, &mut a).await;
+    sync(&mut r, &mut a).await;
+
+    let mut edited = r.vault.get(&base.item_id).unwrap().item;
+    edited.password = "from R".into();
+    let from_r = r.vault.update(edited, &base.revision).unwrap();
+    b.vault.lock();
+    sync(&mut b, &mut r).await;
+    let older = b.host.state();
+
+    let r_id = r.host.id;
+    let removal =
+        control::removal_request(&a.vault, &a.host.state(), r.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.host.node, removal).await.unwrap();
+    until("B applies the removal", || {
+        b.host.state().removed.contains_key(&r_id)
+    })
+    .await;
+    // Unlocked by itself, nothing reconciled.
+    b.vault.unlock(PASSWORD).unwrap();
+
+    let dial = a.host.endpoint.connect_sync(b.host.id).await.unwrap();
+    let incoming = b.host.incoming.as_mut().unwrap().recv().await.unwrap();
+    let a_state = a.host.state();
+    let (served, dialed) = tokio::join!(
+        incoming.run(&mut b.vault, &older),
+        dial.run(&mut a.vault, &a_state)
+    );
+    served.unwrap();
+    dialed.unwrap();
+    assert_eq!(b.vault.get(&base.item_id).unwrap().revision, base.revision);
+    assert!(b
+        .vault
+        .quarantined()
+        .unwrap()
+        .iter()
+        .any(|held| held.revision == from_r.revision));
+}

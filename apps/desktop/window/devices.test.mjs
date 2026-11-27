@@ -155,3 +155,18 @@ test("an invitation for a device that is away is offered only with a relay in us
   assert.equal(await panel.getByText(/holds your relay's key/).count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test("a device a change no device signed took out of the vault's devices is shown as cut off and offers no removal", async () => {
+  const { page, errors } = await window.open("?devices&cut-off");
+  const panel = await openDevices(page);
+  const rows = panel.locator(".peer-row");
+  await rows.nth(2).waitFor();
+  assert.equal(await rows.count(), 3);
+  const cut = rows.filter({ hasText: "Device 77c0ffee" });
+  assert.match(await cut.textContent(), /Cut off: a change no device signed took it out of your devices, so it cannot be removed/);
+  assert.equal(await cut.getByRole("button", { name: "Remove…" }).count(), 0);
+  // It does not count as one of the devices that vote: this computer is
+  // still the only one.
+  assert.match(await panel.textContent(), /needs only the device that votes to be online/);
+  assert.deepEqual(errors, []);
+});

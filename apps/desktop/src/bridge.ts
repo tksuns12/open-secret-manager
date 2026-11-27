@@ -40,8 +40,8 @@ const previewDevices: DevicesInfo = {
   thisDevice: "a1b2c3d4e5f60718",
   // In the shell's order, by ID: this device is not first.
   members: [
-    { id: "9f8e7d6c5b4a3921", thisDevice: false, leader: false, votes: false, address: "192.168.1.23:47820", addresses: ["192.168.1.23:47820", "100.101.102.103:47820"] },
-    { id: "a1b2c3d4e5f60718", thisDevice: true, leader: true, votes: true, addresses: ["192.168.1.10:47820", "100.101.102.104:47820"] },
+    { id: "9f8e7d6c5b4a3921", thisDevice: false, leader: false, votes: false, address: "192.168.1.23:47820", addresses: ["192.168.1.23:47820", "100.101.102.103:47820"], cutOff: false },
+    { id: "a1b2c3d4e5f60718", thisDevice: true, leader: true, votes: true, addresses: ["192.168.1.10:47820", "100.101.102.104:47820"], cutOff: false },
   ],
   epoch: 1,
   quorum: 1,
@@ -382,7 +382,9 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) return (await invoke("devices")) as DevicesInfo;
     if (!previewHasDevices()) return { setup: "none", members: [], epoch: 0, quorum: 0 };
-    const members = previewAsks("without-vote") ? previewDevices.members.map((member) => ({ ...member, votes: !member.votes, leader: !member.leader })) : previewDevices.members;
+    const members = (previewAsks("without-vote") ? previewDevices.members.map((member) => ({ ...member, votes: !member.votes, leader: !member.leader })) : previewDevices.members)
+      // `?cut-off`: a voter that a change no device signed took out of the membership.
+      .concat(previewAsks("cut-off") ? [{ id: "77c0ffee77c0ffee", thisDevice: false, leader: false, votes: true, addresses: [], cutOff: true }] : []);
     return { ...previewDevices, members, relay: previewRelay };
   },
   // The preview's relay is sample data: no connection is made.

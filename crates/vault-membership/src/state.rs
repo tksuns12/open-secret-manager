@@ -410,6 +410,26 @@ impl ControlState {
             .collect()
     }
 
+    /// Devices whose signed enrollment stands and that were not removed, but
+    /// that [`Self::members`] leaves out: a membership entry, which no
+    /// device signs, took them out of the membership. They are no members,
+    /// so no removal of them is accepted, and they are still authors. The
+    /// device a pending change is about is not one: a removal takes it out
+    /// of the membership before it completes.
+    pub fn cut_off(&self) -> BTreeSet<DeviceId> {
+        let members = self.members();
+        let changing = self.pending.as_ref().map(PendingChange::subject);
+        self.enrolled_node_map()
+            .keys()
+            .copied()
+            .filter(|device| {
+                !members.contains(device)
+                    && !self.removed.contains_key(device)
+                    && Some(*device) != changing
+            })
+            .collect()
+    }
+
     /// Whether `device` takes part in the vault: an enrolled member that has
     /// not been removed and whose removal is not pending. Unlike
     /// [`Self::is_settled_member`] this holds while another device's change

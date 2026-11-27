@@ -371,7 +371,10 @@ impl Device {
                         println!("EPOCH {epoch}");
                     }
                 }
-                Err(error) => eprintln!("RECONCILE-FAILED {error}"),
+                Err(error) => {
+                    eprintln!("RECONCILE-FAILED {error}");
+                    return;
+                }
             }
             // Only now are received revisions judged: against the authors
             // and removals just reconciled.

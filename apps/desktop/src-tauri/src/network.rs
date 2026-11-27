@@ -1063,6 +1063,11 @@ pub async fn after_create<R: Runtime>(app: &AppHandle<R>) {
 pub async fn after_unlock<R: Runtime>(app: &AppHandle<R>) {
     match ensure_control(app).await {
         Some(control) => maintain(app, &control).await,
+        // A control database there but not running, as one that would not
+        // open, one being joined, or a removed device's, is no control
+        // plane to judge against: what arrived waits, unjudged. Joining
+        // and resetting judge it when they finish.
+        None if network(app).control_path().exists() => {}
         None => {
             // No control plane yet, so no membership to judge against.
             let app_state = app.state::<AppState>();
@@ -1288,6 +1293,12 @@ pub struct MemberInfo {
     /// Whether it counts toward the majority a change needs. A member
     /// without a vote, such as a phone, is given the keys and syncs.
     pub(crate) votes: bool,
+    /// Its signed enrollment stands, but a membership change no device
+    /// signed took it out of the membership: it is no member, so it cannot
+    /// be removed, and its revisions are still taken as an author's. One
+    /// without a vote is put back by a leader of this build once no change
+    /// is pending.
+    pub(crate) cut_off: bool,
 }
 
 #[derive(Serialize)]
@@ -1406,10 +1417,18 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
         return Ok(empty("joining"));
     }
     let leader = control.node.current_leader();
-    let members: Vec<MemberInfo> = state
-        .members()
+    let listed = state.members();
+    let cut_off = state.cut_off();
+    // By device ID, the cut off among the members.
+    let mut listed: Vec<(DeviceId, bool)> = listed
+        .iter()
+        .map(|device| (*device, false))
+        .chain(cut_off.into_iter().map(|device| (device, true)))
+        .collect();
+    listed.sort_unstable();
+    let members: Vec<MemberInfo> = listed
         .into_iter()
-        .map(|device| MemberInfo {
+        .map(|(device, cut_off)| MemberInfo {
             id: hex(&device_id_to_bytes(device)),
             this_device: device == control.device,
             address: control.endpoint.addresses().get(device),
@@ -1419,7 +1438,12 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
                 control.endpoint.addresses().all(device)
             },
             leader: leader == Some(device),
-            votes: state.votes(device),
+            votes: if cut_off {
+                !state.without_vote.contains(&device)
+            } else {
+                state.votes(device)
+            },
+            cut_off,
         })
         .collect();
     let pending = state.pending.as_ref().map(|pending| PendingInfo {

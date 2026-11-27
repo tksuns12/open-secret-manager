@@ -40,8 +40,8 @@ async fn two_devices_that_each_lack_many_of_the_others_revisions_finish() {
     let (to_a, to_b) = tokio::io::duplex(64 * 1024);
     let (a_vault, b_vault) = (Mutex::new(&mut a.vault), Mutex::new(&mut b.vault));
     let (from_a, from_b) = tokio::join!(
-        run_session(to_b, &a_vault, None),
-        run_session(to_a, &b_vault, None)
+        run_session(to_b, &a_vault, None, || true, |_| Ok(())),
+        run_session(to_a, &b_vault, None, || true, |_| Ok(()))
     );
     let ((from_a, _), (from_b, _)) = (from_a.unwrap(), from_b.unwrap());
     assert_eq!((from_a.sent, from_b.sent), (1_200, 1_200));
@@ -126,8 +126,8 @@ async fn a_large_batch_on_a_slow_path_arrives() {
     let (a_vault, b_vault) = (Mutex::new(&mut a.vault), Mutex::new(&mut b.vault));
     let started = Instant::now();
     let (from_a, from_b) = tokio::join!(
-        run_session(slow, &a_vault, None),
-        run_session(to_a, &b_vault, None)
+        run_session(slow, &a_vault, None, || true, |_| Ok(())),
+        run_session(to_a, &b_vault, None, || true, |_| Ok(()))
     );
     assert!(started.elapsed() > Duration::from_secs(120));
     assert_eq!(from_a.unwrap().0.sent, 1);
@@ -149,7 +149,7 @@ async fn a_peer_that_says_nothing_is_given_up_on() {
     let vault = Mutex::new(&mut a.vault);
     let started = Instant::now();
     assert!(matches!(
-        run_session(here, &vault, None).await,
+        run_session(here, &vault, None, || true, |_| Ok(())).await,
         Err(Error::Timeout)
     ));
     let waited = started.elapsed();
@@ -186,10 +186,75 @@ async fn a_peer_of_version_1_is_refused_by_its_version_and_reads_ours() {
         ours
     };
     let vault = Mutex::new(&mut a.vault);
-    let (result, ours) = tokio::join!(run_session(here, &vault, None), peer);
+    let (result, ours) = tokio::join!(run_session(here, &vault, None, || true, |_| Ok(())), peer);
     assert!(
         matches!(result, Err(Error::UnsupportedVersion)),
         "{result:?}"
     );
     assert!(matches!(ours, SyncMessage::Hello { version: 2, .. }));
+}
+
+/// A session asks, before each message it handles or sends, whether its
+/// peer may still take part, as one removed, or being removed, may not; and
+/// it asks again every few seconds, so that a peer that sends nothing, or a
+/// frame a byte at a time, is cut off soon too, not after a minute of
+/// silence. Here the answer turns to no after a few messages, and then
+/// after two seconds of a silent peer.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_may_no_longer_take_part_is_cut_off() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let dir = tempdir().unwrap();
+    let mut a = inviter(dir.path());
+    let mut b = pair(dir.path(), &mut a);
+    for n in 0..200 {
+        a.vault.put(login(&format!("A {n}"), "a password")).unwrap();
+        b.vault.put(login(&format!("B {n}"), "b password")).unwrap();
+    }
+    let (to_a, to_b) = tokio::io::duplex(64 * 1024);
+    let (a_vault, b_vault) = (Mutex::new(&mut a.vault), Mutex::new(&mut b.vault));
+    let asked = AtomicUsize::new(0);
+    let started = Instant::now();
+    let (from_a, from_b) = tokio::join!(
+        run_session(
+            to_b,
+            &a_vault,
+            None,
+            || asked.fetch_add(1, Ordering::SeqCst) < 4,
+            |_| Ok(())
+        ),
+        run_session(to_a, &b_vault, None, || true, |_| Ok(()))
+    );
+    assert!(matches!(from_a, Err(Error::NotAMember)), "{from_a:?}");
+    assert!(from_b.is_err());
+    // At the message, not at the next look every few seconds.
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    drop((a_vault, b_vault));
+    assert!(a.vault.list().unwrap().len() < 400);
+
+    let (here, _silent) = tokio::io::duplex(64 * 1024);
+    let vault = Mutex::new(&mut a.vault);
+    let allowed = AtomicBool::new(true);
+    let started = Instant::now();
+    let withdraw = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        allowed.store(false, Ordering::SeqCst);
+    };
+    let (result, ()) = tokio::join!(
+        run_session(
+            here,
+            &vault,
+            None,
+            || allowed.load(Ordering::SeqCst),
+            |_| Ok(())
+        ),
+        withdraw
+    );
+    assert!(matches!(result, Err(Error::NotAMember)), "{result:?}");
+    let waited = started.elapsed();
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
 }

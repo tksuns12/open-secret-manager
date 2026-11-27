@@ -253,6 +253,8 @@ export type MemberInfo = {
   leader: boolean;
   /** Counts toward the majority a change needs. A member without a vote, such as a phone, holds the keys and syncs. */
   votes: boolean;
+  /** Its signed enrollment stands, but a membership change no device signed took it out of the membership: it is no member, so it cannot be removed, and its revisions are still taken as an author's. One without a vote is put back by a leader of this build once no change is pending. */
+  cutOff: boolean;
 };
 
 /** A membership change the vault's devices have accepted but not finished. */
