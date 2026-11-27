@@ -2045,6 +2045,51 @@ fn the_check_of_a_backup_refuses_one_missing_a_version_its_revisions_build_on() 
     ));
 }
 
+/// What a healthy vault holds beside its items passes the check of each
+/// backup it makes and restores: its notes of backups made and of its
+/// relay, and what a device removed since wrote before its removal, with
+/// what it wrote after held.
+#[test]
+fn every_backup_of_a_vault_with_notes_and_a_removed_device_checks_and_restores() {
+    let dir = tempdir().unwrap();
+    let (mut a, recovery) = Vault::create(dir.path().join("a.db"), "password").unwrap();
+    let item = login("Shared");
+    let base = a.put(item.clone()).unwrap().revision;
+    let mut r = join(dir.path(), "r.db", &a);
+    authorize(&mut a, &r);
+    deliver(&mut r, &a);
+    let r1 = edit(&mut r, &item, &base, "r1");
+    a.apply_encrypted_revision(r1.clone()).unwrap();
+    a.set_relay(Some("OSM-RELAY1-not-read-by-the-vault"))
+        .unwrap();
+    a.revoke_device(r.device_id().unwrap()).unwrap();
+    let r2 = edit(&mut r, &item, &r1.revision_id(), "r2");
+    assert!(matches!(
+        a.apply_encrypted_revision(r2),
+        Err(Error::Quarantined)
+    ));
+
+    for round in 0..2 {
+        let backup_path = dir.path().join(format!("round-{round}.osmbak"));
+        a.export_backup(&backup_path).unwrap();
+        let check = a.check_backup(&backup_path).unwrap();
+        assert_eq!((check.items, check.held), (1, 1));
+        // As the desktop does after each backup it saves.
+        a.note_backup().unwrap();
+
+        let restored = Vault::restore_backup(
+            &backup_path,
+            dir.path().join(format!("restored-{round}.db")),
+            &recovery,
+            "password",
+        )
+        .unwrap();
+        assert_eq!(restored.get(&item.id).unwrap().item.password, "r1");
+        assert_eq!(restored.quarantined().unwrap().len(), 1);
+        assert_eq!(restored.last_backup().unwrap().is_some(), round > 0);
+    }
+}
+
 #[test]
 fn locked_vault_stages_revisions_and_applies_them_on_unlock() {
     let dir = tempdir().unwrap();
