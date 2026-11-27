@@ -240,6 +240,45 @@ async fn a_port_in_use_is_not_shared() {
     assert_ne!(other.local_addr().unwrap().port(), port);
 }
 
+/// Whoever has been shown an invitation gets eight tries at the code the
+/// owner compares, on that invitation's listener, and no ninth.
+#[tokio::test]
+async fn a_pairing_listener_issues_at_most_eight_challenges() {
+    let dir = tempdir().unwrap();
+    let mut a = device(&dir.path().join("a.db"));
+    let (listener, address) = pairing_listener(&mut a.peers).await;
+    let code = invitation(&mut a, &address).encode().unwrap();
+    listener.expect_token(Invitation::decode(&code).unwrap().token_digest());
+    let mut b_peers = PeerStore::open_in_memory().unwrap();
+    for attempt in 1..=9 {
+        let (reviewed, joined) = tokio::join!(
+            async {
+                listener
+                    .next_request()
+                    .await
+                    .unwrap()
+                    .review(
+                        &a.vault,
+                        &a.invitations,
+                        &mut a.peers,
+                        Voting::Votes,
+                        None,
+                        NOW,
+                    )
+                    .map(drop)
+            },
+            start_pairing(Invitation::decode(&code).unwrap(), &mut b_peers, NOW)
+        );
+        // Never confirmed: each try ends there.
+        drop(joined);
+        if attempt <= 8 {
+            assert!(reviewed.is_ok(), "try {attempt}: {:?}", reviewed.err());
+        } else {
+            assert!(matches!(reviewed, Err(Error::ProtocolViolation)));
+        }
+    }
+}
+
 #[tokio::test]
 async fn pairing_listener_rejects_mismatched_and_revoked_tokens() {
     let dir = tempdir().unwrap();

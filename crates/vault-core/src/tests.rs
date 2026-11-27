@@ -2840,6 +2840,43 @@ fn a_write_fence_stops_writes_until_the_committed_epoch_is_active() {
     assert!(matches!(vault.raise_write_fence(0), Err(Error::Crypto)));
 }
 
+/// A device that accepted a revision under a later epoch than its own does
+/// not write under the older one, which a removed device may still hold:
+/// it waits until it uses the later epoch itself.
+#[test]
+fn a_device_that_accepted_a_later_epoch_does_not_write_under_its_older_one() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b, item, base) = two_copies(dir.path());
+    let (epoch, key) = b.generate_epoch_key().unwrap();
+    b.activate_epoch(epoch).unwrap();
+    a.install_epoch_key(epoch, &key).unwrap();
+    let later = edit(&mut b, &item, &base, "under the later epoch");
+    assert_eq!(later.key_epoch, epoch);
+    a.apply_encrypted_revision(later).unwrap();
+    assert!(a.write_fence() < epoch);
+    assert!(matches!(a.put(login("Older")), Err(Error::EpochPending)));
+    a.activate_epoch(epoch).unwrap();
+    a.put(login("Later")).unwrap();
+}
+
+/// A write that finds the file's seal broken while the vault is open, as
+/// one taken off it outside the app, says so at once in the session that
+/// made it, not only at the next unlock.
+#[test]
+fn a_write_that_finds_the_seal_broken_says_so_at_once() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let (mut a, _) = Vault::create(&path, "password").unwrap();
+    a.put(login("Kept")).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE vault_meta SET row_seal = NULL", [])
+        .unwrap();
+    assert!(!a.rows_changed());
+    a.put(login("Later")).unwrap();
+    assert!(a.rows_changed());
+}
+
 #[test]
 fn a_format_6_vault_gains_membership_fields_when_opened_locked() {
     // The frozen format 6 file: a newer vault set back to format 6 by hand

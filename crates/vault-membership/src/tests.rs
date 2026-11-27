@@ -720,6 +720,85 @@ async fn an_enrollment_whose_device_never_appears_can_be_cancelled() {
     cluster.settle(&[1, 2], &[1, 2]).await;
 }
 
+/// An unsigned membership entry that put the device being enrolled in as a
+/// learner with a forged record is overwritten by the leader with the
+/// signed one, so the enrollment completes and the device's record is the
+/// one its enrollment signed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_learner_record_is_replaced_by_the_signed_one_and_the_enrollment_completes() {
+    let mut cluster = Cluster::new(3);
+    for device in [1, 2] {
+        cluster.start(device, CrashPlan::default()).await;
+    }
+    cluster.bootstrap(&[1, 2]).await;
+    cluster.start(3, CrashPlan::default()).await;
+    let leader = cluster.leader().await;
+    let forged = DeviceNode {
+        transport_pin: [0xCC; 32],
+        ..cluster.node_info(3)
+    };
+    let recorded = |cluster: &Cluster| {
+        cluster.running[&leader]
+            .raft()
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .get_node(&3)
+            .cloned()
+    };
+    // With nothing pending the leader takes out a learner no enrollment
+    // names, which can happen before the enrollment arrives: then the
+    // forged record is not what the enrollment finds, and it is tried
+    // again until it is.
+    let mut found_forged = false;
+    for attempt in 0..5_u8 {
+        cluster.running[&leader]
+            .raft()
+            .add_learner(3, forged.clone(), false)
+            .await
+            .unwrap();
+        assert!(cluster.running[&leader]
+            .submit(cluster.enroll(leader, 10 + attempt, 3))
+            .await
+            .unwrap()
+            .is_accepted());
+        if recorded(&cluster) == Some(forged.clone()) {
+            found_forged = true;
+            break;
+        }
+        let cancel = cluster.request(
+            2,
+            20 + attempt,
+            ControlRequest::CancelEnrollment {
+                request_id: [10 + attempt; 16],
+            },
+        );
+        assert!(cluster.running[&leader]
+            .submit(cancel)
+            .await
+            .unwrap()
+            .is_accepted());
+        cluster.settle(&[1, 2], &[1, 2]).await;
+        cluster.learners_removed(leader).await;
+    }
+    assert!(
+        found_forged,
+        "the forged learner was taken out before every enrollment"
+    );
+    cluster.settle(&[1, 2, 3], &[1, 2, 3]).await;
+    let leader = cluster.leader().await;
+    let recorded = cluster.running[&leader]
+        .raft()
+        .metrics()
+        .borrow()
+        .membership_config
+        .membership()
+        .get_node(&3)
+        .cloned();
+    assert_eq!(recorded, Some(cluster.node_info(3)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_membership_change_survives_a_crash_at_every_persistence_step() {
     for removal in [false, true] {
@@ -1453,6 +1532,73 @@ fn an_unsigned_membership_entry_cannot_swap_recipient_key_or_transport_pin() {
             ),
         ),
         Outcome::Rejected(_)
+    ));
+
+    // It swaps device 2's signing key too: a request signed with the
+    // attacker's key in device 2's name is checked against device 2's
+    // signed record, and refused.
+    let attacker_key = SigningKey::from_bytes(&[0xAB; 32]);
+    let impostor_node_2 = DeviceNode {
+        public_key: attacker_key.verifying_key().to_bytes(),
+        ..tampered_node_2.clone()
+    };
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2])],
+            BTreeMap::from([(1, node(1)), (2, impostor_node_2)]),
+        )),
+    );
+    assert_eq!(
+        apply(
+            &mut state,
+            EntryPayload::Normal(crate::ControlEntry::Request(SignedRequest::sign(
+                &VAULT,
+                [0x42; 16],
+                2,
+                ControlRequest::ProposeChange(MembershipChange::Enroll {
+                    device: 7,
+                    node: node(7),
+                    votes: false,
+                }),
+                &KeySigner {
+                    device: 2,
+                    key: attacker_key,
+                },
+            ))),
+        ),
+        Outcome::Rejected(Rejection::BadSignature)
+    );
+    assert_eq!(state.enrolled_node(2), Some(&node(2)));
+    apply(
+        &mut state,
+        EntryPayload::Membership(Membership::new(
+            vec![BTreeSet::from([1, 2])],
+            BTreeMap::from([(1, node(1)), (2, tampered_node_2.clone())]),
+        )),
+    );
+
+    // With device 2's pin changed in the Raft record, its signed pin is
+    // still its own: a new device cannot enroll with it.
+    let claims_pin_2 = DeviceNode {
+        transport_pin: node(2).transport_pin,
+        ..node(5)
+    };
+    assert!(matches!(
+        apply(
+            &mut state,
+            request(
+                1,
+                0x43,
+                ControlRequest::ProposeChange(MembershipChange::Enroll {
+                    device: 5,
+                    node: claims_pin_2,
+                    votes: false,
+                }),
+            ),
+        ),
+        Outcome::Rejected(Rejection::InvalidChange(reason))
+            if reason.contains("transport certificate belongs to another device")
     ));
 
     let (_tx, rx) = tokio::sync::watch::channel(openraft::RaftMetrics::new_initial(1));

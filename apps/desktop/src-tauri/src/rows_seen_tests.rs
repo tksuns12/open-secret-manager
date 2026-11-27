@@ -9,7 +9,7 @@ use tauri::Manager;
 
 use crate::{
     lock_vault, network,
-    network_tests::{put, shell_keeping, titles, PASSWORD},
+    network_tests::{put, shell_keeping, titles, until_devices, PASSWORD},
     rows_seen::{self, MemoryRowsSeen},
     unlock_vault, AppState,
 };
@@ -150,6 +150,43 @@ fn without_a_keystore_nothing_is_kept_and_an_unlock_says_nothing() {
         run_app(dir, &rows, async |app| {
             unlock(app).await;
             assert!(!told(app).await);
+            assert_eq!(titles(app).await, ["Kept"]);
+        })
+        .await;
+    });
+}
+
+/// Starting over takes what the vault's file holds into a new vault: it
+/// is refused while an earlier copy put in the file's place has not been
+/// confirmed, and goes ahead once it has.
+#[test]
+fn starting_over_waits_for_the_owner_to_confirm_a_file_set_back() {
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (dir, copy) = (dir.path(), elsewhere.path().join("earlier.sqlite3"));
+    let rows = Arc::new(MemoryRowsSeen::default());
+    tauri::async_runtime::block_on(async {
+        a_vault_and_its_copy(dir, &copy, &rows).await;
+        run_app(dir, &rows, async |app| {
+            unlock(app).await;
+            put(app, "Later").await;
+            rows_seen::keep_up(app).await;
+            lock(app).await;
+        })
+        .await;
+        std::fs::copy(&copy, dir.join("vault.sqlite3")).unwrap();
+        run_app(dir, &rows, async |app| {
+            unlock(app).await;
+            assert!(told(app).await);
+            until_devices(app, "ready", |info| info.setup == "ready").await;
+            let refused = network::recover_vault(PASSWORD.into(), app.state(), app.clone())
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(refused.code, "rows_changed");
+            crate::confirm_rows_changed(app.state()).await.unwrap();
+            network::recover_vault(PASSWORD.into(), app.state(), app.clone())
+                .await
+                .unwrap();
             assert_eq!(titles(app).await, ["Kept"]);
         })
         .await;

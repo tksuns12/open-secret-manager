@@ -50,14 +50,21 @@ pub fn connect(path: &Path) -> io::Result<UnixStream> {
         ));
     }
     let stream = UnixStream::connect(path)?;
-    let peer = osm_unix_peer_cred::peer_uid(&stream)?;
+    peer_belongs_to(&stream, own)?;
+    Ok(stream)
+}
+
+/// Fails unless the kernel says the process at the other end of `stream`
+/// runs as `own`, whatever the socket's file says.
+fn peer_belongs_to(stream: &UnixStream, own: u32) -> io::Result<()> {
+    let peer = osm_unix_peer_cred::peer_uid(stream)?;
     if peer != own {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "connected peer does not belong to this account",
         ));
     }
-    Ok(stream)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -72,6 +79,19 @@ mod tests {
             .prefix("osm")
             .tempdir_in("/tmp")
             .unwrap()
+    }
+
+    /// What the kernel says of the peer decides: a session of another
+    /// account, at a path raced or swapped in, is refused.
+    #[test]
+    fn a_peer_of_another_account_is_refused() {
+        let dir = folder();
+        let path = dir.path().join("peer.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let stream = UnixStream::connect(&path).unwrap();
+        peer_belongs_to(&stream, own_user()).unwrap();
+        let refused = peer_belongs_to(&stream, own_user().wrapping_add(1)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
