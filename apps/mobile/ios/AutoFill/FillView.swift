@@ -63,9 +63,9 @@ struct FillView: View {
             Explanation(title: "The vault on this phone cannot be opened", detail: reason)
         case .nothingToFill:
             if model.saving == nil {
-                Explanation(title: "Nothing to fill", detail: "Logins are filled only into pages over https.")
+                Explanation(title: "Nothing to fill", detail: "Logins are filled only into pages over https whose address can be read in full.")
             } else {
-                Explanation(title: "Nothing to save", detail: "Logins are saved only for pages over https.")
+                Explanation(title: "Nothing to save", detail: "Logins are saved only for pages over https whose address can be read in full.")
             }
         }
     }
@@ -84,8 +84,9 @@ private struct Asker: View {
             case let .app(id, name):
                 Text("For the app \(name)").font(.headline).accessibilityIdentifier("asker")
                 Text(id).font(.caption).foregroundStyle(.secondary)
-            case let .notHTTPS(address):
-                Text("For \(address)").font(.headline).accessibilityIdentifier("asker")
+            case let .refused(address):
+                Text(address.isEmpty ? "For a page whose address cannot be read" : "For \(address)")
+                    .font(.headline).accessibilityIdentifier("asker")
             case .unnamed:
                 Text("For an app that does not say which site it belongs to").font(.headline).accessibilityIdentifier("asker")
             }
@@ -199,7 +200,7 @@ private struct SaveChoices: View {
             "It is offered on \(origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? "this site") only."
         case let .app(_, name):
             "It is offered to \(name) again, and to no other app."
-        case .notHTTPS, .unnamed:
+        case .refused, .unnamed:
             "This app does not say which site it belongs to: to fill the login into it, you choose it, warned."
         }
     }

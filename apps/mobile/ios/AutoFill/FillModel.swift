@@ -71,7 +71,7 @@ final class FillModel: ObservableObject {
         self.onSaved = onSaved
         self.onText = onText
         self.onCancel = onCancel
-        if case .notHTTPS = requester {
+        if case .refused = requester {
             stage = .nothingToFill
             return
         }
@@ -276,7 +276,7 @@ final class FillModel: ObservableObject {
         switch requester {
         case let .origins(origins): return origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? ""
         case let .app(_, name): return name
-        case .notHTTPS, .unnamed: return ""
+        case .refused, .unnamed: return ""
         }
     }
 

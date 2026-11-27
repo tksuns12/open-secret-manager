@@ -10,8 +10,11 @@ enum FillRequester: Equatable {
     case origins([String])
     /// An app the system names by its App ID.
     case app(id: String, name: String)
-    /// Only an address that is not https: nothing is filled.
-    case notHTTPS(String)
+    /// An address that is not an https origin this extension can read: one
+    /// over http, one with a user name, one with no host or a host it
+    /// refuses, or one it cannot read at all. Nothing is filled, whatever
+    /// else the request names.
+    case refused(String)
     /// Nothing named: the owner chooses a login, warned.
     case unnamed
 
@@ -48,11 +51,17 @@ enum FillRequester: Equatable {
                 else { continue }
                 origins.append("https://\(host)")
             case .URL:
-                guard let components = URLComponents(string: identifier.identifier),
+                // An address that is there but not an https origin read in
+                // full is refused, never taken for no address: that would
+                // offer the page every login.
+                // Read as a browser writes it: one left unencoded where
+                // RFC 3986 asks for it, as `|` in a query, is still read.
+                guard let url = URL(string: identifier.identifier),
+                      let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                      components.scheme?.lowercased() == "https",
                       components.user == nil, components.password == nil,
                       let host = Self.normalizedHost(components.encodedHost)
-                else { continue }
-                guard components.scheme?.lowercased() == "https" else {
+                else {
                     refused = refused ?? identifier.identifier
                     continue
                 }
@@ -73,12 +82,12 @@ enum FillRequester: Equatable {
         }
         var seen = Set<String>()
         origins = origins.filter { seen.insert($0).inserted }
-        if !origins.isEmpty {
+        if let refused {
+            self = .refused(refused)
+        } else if !origins.isEmpty {
             self = .origins(origins)
         } else if let app {
             self = .app(id: app.id, name: app.name)
-        } else if let refused {
-            self = .notHTTPS(refused)
         } else {
             self = .unnamed
         }
@@ -88,14 +97,14 @@ enum FillRequester: Equatable {
 extension FillRequester {
     /// Who asks, as the vault decides what it is offered, filled, and saved
     /// into: an app by its App ID, which the vault keeps the logins the
-    /// owner chose for it by. None for an address that is not https, which
-    /// is filled nothing.
+    /// owner chose for it by. None for an address refused, which is filled
+    /// nothing.
     var asked: Requester? {
         switch self {
         case let .origins(origins): return .page(origins: origins)
         case let .app(id, _): return .app(key: id, linkedDomains: [])
         case .unnamed: return .unnamed
-        case .notHTTPS: return nil
+        case .refused: return nil
         }
     }
 }
