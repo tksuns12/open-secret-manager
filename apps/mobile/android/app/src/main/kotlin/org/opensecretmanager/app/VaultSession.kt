@@ -1,6 +1,7 @@
 package org.opensecretmanager.app
 
 import android.content.Context
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -136,6 +137,11 @@ class VaultSession(private val context: Context, private val folder: File) {
     private var healthAt = 0L
     /** Locks the vault once the time it stays unlocked for has run out. */
     private var lockLater: Job? = null
+    /**
+     * The same for a vault that became unlocked while the app was away from
+     * the screen ([lockIfUnlockedAway]). Under [calls].
+     */
+    private var lockAway: Job? = null
     /**
      * Whether the next locked vault shown asks for a fingerprint at once:
      * when the app starts or comes back, or a fill, save, or passkey screen
@@ -304,6 +310,41 @@ class VaultSession(private val context: Context, private val folder: File) {
         return finished
     }
 
+    /**
+     * A vault that became unlocked while the app is away from the screen, as
+     * one a join that finished after the owner left the app leaves: the rule
+     * for leaving the screen ([onBackground]) applies to it from now, so it
+     * locks at once, or once the time the owner chose has passed; and, as
+     * the screen turning off does ([onScreenOff]), at once with the screen
+     * off on a phone without a lock screen. A vault that was unlocked when
+     * the app left already has its time ([lockAt]). Under [calls].
+     */
+    private fun lockIfUnlockedAway(device: Device) {
+        if (inFront || device.state() != DeviceState.UNLOCKED) return
+        val stay = StayUnlocked.millis(context)
+        val screenOff = context.getSystemService(PowerManager::class.java)?.isInteractive == false
+        if (stay <= 0 || (screenOff && !StayUnlocked.throughScreenOff(context))) {
+            synchronized(stateLock) { lockAt = null }
+            lockVault(device)
+            return
+        }
+        val epoch = synchronized(stateLock) {
+            if (lockAt != null) return
+            lockAt = SystemClock.elapsedRealtime() + stay
+            lockEpoch.get()
+        }
+        lockAway?.cancel()
+        lockAway = scope.launch {
+            delay(stay)
+            run(null) {
+                if (inFront || lockEpoch.get() != epoch) return@run
+                synchronized(stateLock) { lockAt = null }
+                this@VaultSession.device?.let(::lockIfUnlocked)
+                refresh()
+            }
+        }
+    }
+
     /** Shows what went wrong: an unreadable vault as a screen of its own, anything else once. */
     private fun report(error: Exception) {
         when (error) {
@@ -317,6 +358,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     private fun refresh() {
         lockIfDue()
         val device = device ?: return
+        lockIfUnlockedAway(device)
         val screen = when (device.state()) {
             DeviceState.NO_VAULT -> Screen.NO_VAULT
             DeviceState.JOINING -> Screen.JOINING
@@ -931,6 +973,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         run(null) {
             lockIfDue()
             synchronized(stateLock) { lockAt = null }
+            lockAway?.cancel()
+            lockAway = null
             refresh()
         }
         online { device ->

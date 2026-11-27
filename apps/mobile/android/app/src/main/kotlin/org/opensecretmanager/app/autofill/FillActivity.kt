@@ -333,7 +333,7 @@ private fun AppLoginsList(
     fill: (ItemSummary, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    val asked = remember(requester) { requester.asked(LinkedSites.of(context, requester.packageName).toList()) }
+    val asked = remember(requester) { requester.asked(requester.linkedFor(LinkedSites.of(context, requester.packageName))) }
     // Read again as the vault's items change.
     var offer by remember(requester) { mutableStateOf<Offer?>(null) }
     LaunchedEffect(items, asks) { session.offering(asked, asks) { offer = it } }

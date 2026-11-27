@@ -184,8 +184,9 @@ data class CardForm(
                 inherited: Form.WebOrigin?,
                 parentLeft: Float,
                 parentTop: Float,
+                parentAlpha: Float,
             ) {
-                if (Form.isHiddenNode(node)) return
+                if (Form.isHiddenNode(node, parentAlpha)) return
                 val origin = when (val step = Form.resolveOrigin(inherited, node)) {
                     is Form.OriginStep.Same -> step.origin
                     Form.OriginStep.Conflict -> return
@@ -206,13 +207,14 @@ data class CardForm(
                 }
                 val childLeft = bounds.left - node.scrollX
                 val childTop = bounds.top - node.scrollY
+                val alpha = Form.shownAlpha(parentAlpha, node.alpha)
                 for (index in 0 until node.childCount) {
-                    visit(node.getChildAt(index), window, windowWidth, origin, childLeft, childTop)
+                    visit(node.getChildAt(index), window, windowWidth, origin, childLeft, childTop, alpha)
                 }
             }
             for (index in 0 until structure.windowNodeCount) {
                 val windowNode = structure.getWindowNodeAt(index)
-                visit(windowNode.rootViewNode, index, windowNode.width, null, 0f, 0f)
+                visit(windowNode.rootViewNode, index, windowNode.width, null, 0f, 0f, 1f)
             }
             val groups = matched.groupBy { it.scope }.values.filter { group ->
                 group.any { it.field.part == CardPart.NUMBER }

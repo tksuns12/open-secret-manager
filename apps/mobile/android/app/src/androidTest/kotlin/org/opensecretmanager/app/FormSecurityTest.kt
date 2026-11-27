@@ -42,6 +42,28 @@ class FormSecurityTest {
     }
 
     @Test
+    fun aViewInFaintOnesIsDrawnAsFaintAsTheirAlphasTogether() {
+        // Each faint enough to pass on its own; together too faint to see.
+        val nested = Form.shownAlpha(Form.shownAlpha(1f, 0.2f), 0.2f)
+        assertTrue(nested < Form.MIN_VISIBLE_ALPHA)
+        assertEquals(1f, Form.shownAlpha(1f, 1f))
+        assertTrue(Form.shownAlpha(1f, 0.2f) >= Form.MIN_VISIBLE_ALPHA)
+    }
+
+    @Test
+    fun aPageAnAppShowsIsSuggestedOnlyTheLinkedSitesItIsOnOrUnder() {
+        val linked = listOf("example.test", "other.test")
+        val own = Requester.App("org.example.app", "Example", "cert", null)
+        assertEquals(linked, own.linkedFor(linked))
+        val page = own.copy(claimedDomain = "mail.example.test")
+        assertEquals(listOf("example.test"), page.linkedFor(linked))
+        assertEquals(listOf("example.test"), own.copy(claimedDomain = "example.test").linkedFor(linked))
+        // Another site, and one that only ends in the same letters.
+        assertEquals(emptyList<String>(), own.copy(claimedDomain = "shop.elsewhere.test").linkedFor(linked))
+        assertEquals(emptyList<String>(), own.copy(claimedDomain = "evilexample.test").linkedFor(linked))
+    }
+
+    @Test
     fun trustedBrowserWithoutHttpsDomainIsRefused() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val pkg = context.packageName

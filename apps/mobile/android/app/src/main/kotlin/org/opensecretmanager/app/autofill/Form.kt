@@ -170,12 +170,20 @@ data class Form(
         }
 
         /**
-         * Whether [node] (and therefore its entire subtree) is hidden from the
-         * owner: invisible/gone, near-transparent, marked `hidden` /
-         * `aria-hidden="true"` in HTML, or hidden via inline CSS `style`.
+         * How opaque a view is drawn: its own alpha times its ancestors'
+         * ([parentAlpha]), as views nested in faint ones are drawn fainter.
          */
-        internal fun isHiddenNode(node: AssistStructure.ViewNode): Boolean {
-            if (node.visibility != View.VISIBLE || node.alpha < MIN_VISIBLE_ALPHA) return true
+        internal fun shownAlpha(parentAlpha: Float, alpha: Float): Float = parentAlpha * alpha
+
+        /**
+         * Whether [node] (and therefore its entire subtree) is hidden from the
+         * owner: invisible/gone, near-transparent with its ancestors'
+         * [parentAlpha], marked `hidden` / `aria-hidden="true"` in HTML, or
+         * hidden via inline CSS `style`. A page's stylesheet is not reported
+         * by browsers, so what it hides is not seen here.
+         */
+        internal fun isHiddenNode(node: AssistStructure.ViewNode, parentAlpha: Float = 1f): Boolean {
+            if (node.visibility != View.VISIBLE || shownAlpha(parentAlpha, node.alpha) < MIN_VISIBLE_ALPHA) return true
             val attrs = node.htmlInfo?.attributes.orEmpty()
             return attrs.any { attr ->
                 attr.first.equals("hidden", ignoreCase = true) ||
@@ -231,8 +239,9 @@ data class Form(
                 inherited: WebOrigin?,
                 parentLeft: Float,
                 parentTop: Float,
+                parentAlpha: Float,
             ) {
-                if (isHiddenNode(node)) return
+                if (isHiddenNode(node, parentAlpha)) return
                 val origin = when (val step = resolveOrigin(inherited, node)) {
                     is OriginStep.Same -> step.origin
                     OriginStep.Conflict -> return
@@ -247,13 +256,14 @@ data class Form(
                 }
                 val childLeft = bounds.left - node.scrollX
                 val childTop = bounds.top - node.scrollY
+                val alpha = shownAlpha(parentAlpha, node.alpha)
                 for (index in 0 until node.childCount) {
-                    visit(node.getChildAt(index), window, windowWidth, origin, childLeft, childTop)
+                    visit(node.getChildAt(index), window, windowWidth, origin, childLeft, childTop, alpha)
                 }
             }
             for (index in 0 until structure.windowNodeCount) {
                 val windowNode = structure.getWindowNodeAt(index)
-                visit(windowNode.rootViewNode, index, windowNode.width, null, 0f, 0f)
+                visit(windowNode.rootViewNode, index, windowNode.width, null, 0f, 0f, 1f)
             }
             return fields
         }

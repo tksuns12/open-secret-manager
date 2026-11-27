@@ -58,6 +58,18 @@ sealed interface Requester {
     data class App(val packageName: String, val label: String, val certificate: String, val claimedDomain: String?) : Requester {
         /** What the vault keeps the logins chosen for this app by, on this phone only. */
         val key: String get() = "$packageName:$certificate" + (claimedDomain?.let { ":$it" } ?: "")
+
+        /**
+         * Of [linked], the sites that say this app is theirs, those whose
+         * logins are suggested to it: every one for the app's own screens,
+         * and for a page it says it shows (in a web view of its own) only one
+         * the page is on or under. A page of another site is suggested none,
+         * whatever sites vouch for the app that shows it.
+         */
+        fun linkedFor(linked: Collection<String>): List<String> {
+            val page = claimedDomain ?: return linked.toList()
+            return linked.filter { page == it || page.endsWith(".$it") }
+        }
     }
 
     companion object {

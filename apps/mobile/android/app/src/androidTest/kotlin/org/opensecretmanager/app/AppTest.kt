@@ -176,6 +176,10 @@ class AppTest {
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.waitUntil(10_000) { session.state.value.screen == Screen.LOCKED }
+        // A fill screen unlocks with the app on the screen; unlocked here with
+        // none, the vault would lock at once, as "At once" is chosen, so it is
+        // given a time to stay unlocked meanwhile.
+        StayUnlocked.millisForTests = 60_000L
         instrumentation.runOnMainSync { session.unlock(password) }
         compose.waitUntil(30_000) { session.state.value.screen == Screen.UNLOCKED }
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
