@@ -2545,6 +2545,57 @@ impl Vault {
         );
         let payload: BackupPayload = serde_json::from_slice(&plaintext)
             .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
+        // What a restore checks before it writes anything, and what it
+        // checks of each revision it takes in: one it would refuse is
+        // refused here.
+        validate_backup_payload(&payload, &self.header.vault_id)?;
+        let item_of: HashMap<String, &str> = payload
+            .revisions
+            .iter()
+            .map(|revision| (revision.revision_id(), revision.item_id.as_str()))
+            .collect();
+        for revision in &payload.revisions {
+            if revision
+                .parents
+                .iter()
+                .any(|parent| item_of.get(parent) != Some(&revision.item_id.as_str()))
+            {
+                return Err(Error::InvalidBackup(
+                    "a revision builds on one the backup does not hold".into(),
+                ));
+            }
+            // As a restore takes it in: of a device it knows, signed by it,
+            // and opened by the vault's keys into a valid item.
+            if revision.validate_shape(&self.header.vault_id).is_err()
+                || !self.devices.contains_key(&revision.author_device_id)
+                || self.holdable(revision).is_err()
+            {
+                return Err(Error::InvalidBackup(
+                    "a revision in the backup does not verify".into(),
+                ));
+            }
+        }
+        // The held revisions a restore keeps: those this device could hold.
+        let mut held = HashSet::new();
+        let mut held_bytes = 0_i64;
+        for revision in &payload.quarantine {
+            let id = revision.revision_id();
+            if item_of.contains_key(&id)
+                || held.contains(&id)
+                || revision.validate_shape(&self.header.vault_id).is_err()
+                || self.holdable(revision).is_err()
+            {
+                continue;
+            }
+            let bytes = i64::try_from(revision.ciphertext.len()).unwrap_or(i64::MAX);
+            if held.len() as i64 >= MAX_QUARANTINE
+                || held_bytes.saturating_add(bytes) > MAX_QUARANTINE_BYTES
+            {
+                continue;
+            }
+            held_bytes = held_bytes.saturating_add(bytes);
+            held.insert(id);
+        }
         // The backups the vault noted are not items.
         let revisions: Vec<&EncryptedRevision> = payload
             .revisions
@@ -2558,7 +2609,7 @@ impl Vault {
         Ok(BackupCheck {
             items: items.len(),
             revisions: revisions.len(),
-            held: payload.quarantine.len(),
+            held: held.len(),
         })
     }
 
@@ -2602,34 +2653,7 @@ impl Vault {
             .map_err(|_| Error::InvalidBackup("authentication failed".into()))?;
         let payload: BackupPayload = serde_json::from_slice(&plaintext)
             .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
-        if payload.revisions.len() > 1_000_000
-            || payload.devices.len() > 10_000
-            || payload.quarantine.len() as i64 > MAX_QUARANTINE
-            || payload.epoch_keys.len() > MAX_EPOCHS
-        {
-            return Err(Error::InvalidBackup("too many revisions".into()));
-        }
-        if !(FIRST_EPOCH..=MAX_EPOCH).contains(&payload.current_epoch)
-            || payload
-                .write_fence
-                .is_some_and(|fence| !(FIRST_EPOCH..=MAX_EPOCH).contains(&fence))
-        {
-            return Err(Error::InvalidBackup("invalid epoch".into()));
-        }
-        let quarantine_bytes = payload.quarantine.iter().fold(0_i64, |acc, r| {
-            acc.saturating_add(i64::try_from(r.ciphertext.len()).unwrap_or(i64::MAX))
-        });
-        if quarantine_bytes > MAX_QUARANTINE_BYTES {
-            return Err(Error::InvalidBackup("quarantine is too large".into()));
-        }
-        if payload
-            .revisions
-            .iter()
-            .chain(payload.quarantine.iter())
-            .any(|revision| revision.vault_id != vault_id)
-        {
-            return Err(Error::InvalidBackup("vault identity mismatch".into()));
-        }
+        validate_backup_payload(&payload, &vault_id)?;
 
         Self::build_new(vault_path.as_ref(), |partial| {
             Self::initialize_restored(partial, new_password, vault_id, recovery, payload)
@@ -2703,9 +2727,10 @@ impl Vault {
         let header = read_header(&connection)?;
         let mut vault = Self::from_parts(path, connection, header);
         vault.activate(root_key, None)?;
-        // Revisions are exported in insertion order, so parents precede
-        // children and the head set is rebuilt exactly.
-        for revision in payload.revisions {
+        // Parents before children. They are exported in the order this
+        // device stored them, which is that order unless a revision taken
+        // out of the file came back later than one that builds on it.
+        for revision in parents_first(payload.revisions) {
             vault.apply_encrypted_revision(revision)?;
         }
         // Revoked after the accepted revisions, so those of a removed
@@ -2716,13 +2741,21 @@ impl Vault {
         }
         // Held revisions are restored directly into `quarantine` rather than
         // applied, so active-author held entries (e.g. MissingParent) neither
-        // fail restore nor get silently promoted into `revisions`.
+        // fail restore nor get silently promoted into `revisions`. One this
+        // vault could not hold, as one whose known author's signature does
+        // not verify, or one past the bound on what is held, is left out:
+        // it was never part of the vault, and a backup is not refused for it.
         for held in payload.quarantine {
-            held.validate_shape(&vault_id)?;
-            if revision_by_id(&vault.connection, &held.revision_id())?.is_some() {
+            if held.validate_shape(&vault_id).is_err()
+                || revision_by_id(&vault.connection, &held.revision_id())?.is_some()
+            {
                 continue;
             }
-            vault.quarantine(held)?;
+            match vault.quarantine(held) {
+                Ok(()) => {}
+                Err(error @ (Error::Database(_) | Error::Io(_))) => return Err(error),
+                Err(_) => {}
+            }
         }
         Ok(vault)
     }
@@ -2834,21 +2867,7 @@ impl Vault {
     }
 
     fn quarantine(&mut self, revision: EncryptedRevision) -> Result<()> {
-        // If the claimed author is a known (e.g. revoked) device whose verifying
-        // key is authenticated in `self.devices`, enforce its Ed25519 signature
-        // before quarantining so forged revisions cannot spoof a known device.
-        let plaintext = if self.devices.contains_key(&revision.author_device_id) {
-            self.open_revision(&revision)?
-        } else {
-            self.decrypt_unverified(&revision)?
-        };
-        if !revision.tombstone {
-            let item: Item = serde_json::from_slice(&plaintext).map_err(|_| Error::Crypto)?;
-            item.validate()?;
-            if item.id != revision.item_id {
-                return Err(Error::Crypto);
-            }
-        }
+        self.holdable(&revision)?;
         let id = revision.revision_id();
         let transaction = self
             .connection
@@ -2867,6 +2886,27 @@ impl Vault {
         }
         transaction.execute("DELETE FROM ingress WHERE revision=?", [&id])?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Whether this vault would hold `revision`: it decrypts with the
+    /// vault's keys into a valid item of its ID, and, if the claimed author
+    /// is a known (e.g. revoked) device whose verifying key is authenticated
+    /// in `self.devices`, its Ed25519 signature verifies, so that forged
+    /// revisions cannot spoof a known device.
+    fn holdable(&self, revision: &EncryptedRevision) -> Result<()> {
+        let plaintext = if self.devices.contains_key(&revision.author_device_id) {
+            self.open_revision(revision)?
+        } else {
+            self.decrypt_unverified(revision)?
+        };
+        if !revision.tombstone {
+            let item: Item = serde_json::from_slice(&plaintext).map_err(|_| Error::Crypto)?;
+            item.validate()?;
+            if item.id != revision.item_id {
+                return Err(Error::Crypto);
+            }
+        }
         Ok(())
     }
 
@@ -5479,6 +5519,57 @@ fn queued_metadata(connection: &Connection, table: &str) -> Result<Vec<QueuedMet
         });
     }
     Ok(metas)
+}
+
+/// What a restore refuses before it writes anything: more than it takes
+/// of revisions, devices or epochs, an epoch out of range, or a revision of
+/// another vault. Held revisions are not refused, for their count, size,
+/// or vault: a restore leaves out what it cannot hold.
+fn validate_backup_payload(payload: &BackupPayload, vault_id: &[u8; 32]) -> Result<()> {
+    if payload.revisions.len() > 1_000_000
+        || payload.devices.len() > 10_000
+        || payload.epoch_keys.len() > MAX_EPOCHS
+    {
+        return Err(Error::InvalidBackup("too many revisions".into()));
+    }
+    if !(FIRST_EPOCH..=MAX_EPOCH).contains(&payload.current_epoch)
+        || payload
+            .write_fence
+            .is_some_and(|fence| !(FIRST_EPOCH..=MAX_EPOCH).contains(&fence))
+    {
+        return Err(Error::InvalidBackup("invalid epoch".into()));
+    }
+    if payload
+        .revisions
+        .iter()
+        .any(|revision| &revision.vault_id != vault_id)
+    {
+        return Err(Error::InvalidBackup("vault identity mismatch".into()));
+    }
+    Ok(())
+}
+
+/// `revisions` with every one after the parents it names among them, and
+/// otherwise in the order given.
+fn parents_first(revisions: Vec<EncryptedRevision>) -> Vec<EncryptedRevision> {
+    let metas = revisions
+        .iter()
+        .map(|revision| QueuedMeta {
+            revision: revision.revision_id(),
+            parents: revision.parents.clone(),
+            author_device_id: revision.author_device_id,
+            key_epoch: revision.key_epoch,
+        })
+        .collect::<Vec<_>>();
+    let mut by_id: HashMap<String, EncryptedRevision> = metas
+        .iter()
+        .map(|meta| meta.revision.clone())
+        .zip(revisions)
+        .collect();
+    kahn_topological_order(metas)
+        .into_iter()
+        .filter_map(|meta| by_id.remove(&meta.revision))
+        .collect()
 }
 
 /// Orders queued revisions parent-before-child while preserving arrival order

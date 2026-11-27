@@ -1891,6 +1891,160 @@ fn held_revisions_survive_backup_and_restore() {
     assert_eq!(head_set(&restored, &item.id), [base]);
 }
 
+/// A held revision whose known author's signature does not verify, as
+/// one held from a device this vault did not know yet and kept once it
+/// did, is no part of the vault: the backup still restores, without it,
+/// and its check counts only what a restore holds.
+#[test]
+fn a_held_revision_that_fails_its_signature_does_not_stop_a_restore() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b, item, base, recovery) = untrusted_copy(dir.path());
+    let mut forged = edit(&mut b, &item, &base, "held, then known to be forged");
+    forged.signature[0] ^= 1;
+    assert!(matches!(
+        a.apply_encrypted_revision(forged),
+        Err(Error::Quarantined)
+    ));
+    authorize(&mut a, &b);
+    a.retry_quarantined().unwrap();
+    assert_eq!(a.quarantined().unwrap().len(), 1);
+    let backup_path = dir.path().join("with-forged.osmbak");
+    a.export_backup(&backup_path).unwrap();
+    assert_eq!(a.check_backup(&backup_path).unwrap().held, 0);
+
+    let restored = Vault::restore_backup(
+        &backup_path,
+        dir.path().join("restored.db"),
+        &recovery,
+        "password",
+    )
+    .unwrap();
+    assert!(restored.quarantined().unwrap().is_empty());
+    assert_eq!(head_set(&restored, &item.id), [base]);
+}
+
+/// Copies the vault's first revision into `table` of its file `rows`
+/// times under made-up IDs from `first` on, with `vault_id` and
+/// `signature` as given in SQL.
+fn plant(
+    path: &std::path::Path,
+    table: &str,
+    (first, rows): (usize, usize),
+    vault_id: &str,
+    signature: &str,
+) {
+    Connection::open(path)
+        .unwrap()
+        .execute(
+            &format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
+                 INSERT INTO {table}(revision, format_version, vault_id, item_id, parents, key_epoch,
+                                     author_device_id, nonce, ciphertext, tombstone, signature)
+                 SELECT printf('%064x', {first} + i), r.format_version, {vault_id}, r.item_id, r.parents,
+                        r.key_epoch, r.author_device_id, r.nonce, r.ciphertext, r.tombstone, {signature}
+                 FROM n, (SELECT * FROM revisions ORDER BY rowid LIMIT 1) r"
+            ),
+            [],
+        )
+        .unwrap();
+}
+
+/// A held row of another vault, or more held rows than a vault holds, as
+/// a writer of the file can leave in its unsealed `quarantine` table: the
+/// backup restores, without them.
+#[test]
+fn held_rows_a_vault_cannot_hold_do_not_stop_a_restore() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let (mut a, recovery) = Vault::create(&path, "password").unwrap();
+    let kept = a.put(login("Kept")).unwrap();
+    drop(a);
+    plant(&path, "quarantine", (0, 1), "zeroblob(32)", "r.signature");
+    // Past the bound on what is held (10,000 revisions), each signed by no one.
+    plant(
+        &path,
+        "quarantine",
+        (1, 10_001),
+        "r.vault_id",
+        "zeroblob(64)",
+    );
+    let a = reopened(&path, "password");
+    let backup_path = dir.path().join("planted.osmbak");
+    a.export_backup(&backup_path).unwrap();
+    assert_eq!(a.check_backup(&backup_path).unwrap().held, 0);
+
+    let restored = Vault::restore_backup(
+        &backup_path,
+        dir.path().join("restored.db"),
+        &recovery,
+        "password",
+    )
+    .unwrap();
+    assert!(restored.quarantined().unwrap().is_empty());
+    assert_eq!(restored.get(&kept.item_id).unwrap().revision, kept.revision);
+}
+
+/// A revision in the file whose signature does not verify, as a writer of
+/// the file can add, is said at the next unlock; a backup made once the
+/// owner confirmed it would not restore, and its check says so.
+#[test]
+fn the_check_of_a_backup_refuses_a_revision_a_restore_would_refuse() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let (mut a, _) = Vault::create(&path, "password").unwrap();
+    a.put(login("Kept")).unwrap();
+    let mut forged = a.encrypted_revisions().unwrap().remove(0);
+    let original = forged.revision_id();
+    forged.signature[0] ^= 1;
+    drop(a);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO revisions(revision, format_version, vault_id, item_id, parents, key_epoch,
+                                   author_device_id, nonce, ciphertext, tombstone, signature)
+             SELECT ?1, format_version, vault_id, item_id, parents, key_epoch, author_device_id,
+                    nonce, ciphertext, tombstone, ?2 FROM revisions WHERE revision = ?3",
+            rusqlite::params![forged.revision_id(), forged.signature.to_vec(), original],
+        )
+        .unwrap();
+    let mut a = reopened(&path, "password");
+    assert!(a.rows_changed());
+    a.confirm_rows_changed().unwrap();
+    let backup_path = dir.path().join("forged.osmbak");
+    a.export_backup(&backup_path).unwrap();
+    assert!(matches!(
+        a.check_backup(&backup_path),
+        Err(Error::InvalidBackup(_))
+    ));
+}
+
+/// A version taken out of the file and not brought back: a backup made
+/// then holds a revision whose parent it lacks, which no restore takes,
+/// and its check says so.
+#[test]
+fn the_check_of_a_backup_refuses_one_missing_a_version_its_revisions_build_on() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let (mut a, _) = Vault::create(&path, "password").unwrap();
+    let first = a.put(login("Edited")).unwrap();
+    let mut item = a.get(&first.item_id).unwrap().item;
+    item.notes = "second".into();
+    a.update(item, &first.revision).unwrap();
+    drop(a);
+    crate::fixture_tests::take_out(
+        &path,
+        &format!("DELETE FROM revisions WHERE revision='{}'", first.revision),
+    );
+    let mut a = reopened(&path, "password");
+    a.confirm_rows_changed().unwrap();
+    let backup_path = dir.path().join("missing.osmbak");
+    a.export_backup(&backup_path).unwrap();
+    assert!(matches!(
+        a.check_backup(&backup_path),
+        Err(Error::InvalidBackup(_))
+    ));
+}
+
 #[test]
 fn locked_vault_stages_revisions_and_applies_them_on_unlock() {
     let dir = tempdir().unwrap();
@@ -3075,6 +3229,54 @@ fn a_middle_version_taken_out_comes_back_without_leaving_a_conflict() {
         "the heads it left are the ones the revisions give"
     );
     assert_eq!(a.get(&first.item_id).unwrap().revision, last.revision);
+}
+
+/// A version taken out of the file and brought back by sync is stored
+/// after the version that builds on it: a backup made then still restores,
+/// parents first, to the same history.
+#[test]
+fn a_backup_holding_a_version_brought_back_after_its_child_restores() {
+    let dir = tempdir().unwrap();
+    let a_path = dir.path().join("a.db");
+    let (mut a, recovery) = Vault::create(&a_path, "password").unwrap();
+    let mut b = Vault::join(
+        dir.path().join("b.db"),
+        "password",
+        crate::PendingDevice::generate(),
+        a.enrollment_material().unwrap(),
+    )
+    .unwrap();
+    authorize(&mut a, &b);
+    let first = a.put(login("Edited")).unwrap();
+    let mut item = a.get(&first.item_id).unwrap().item;
+    item.notes = "second".into();
+    let middle = a.update(item.clone(), &first.revision).unwrap();
+    item.notes = "third".into();
+    let last = a.update(item, &middle.revision).unwrap();
+    deliver(&mut b, &a);
+    drop(a);
+    crate::fixture_tests::take_out(
+        &a_path,
+        &format!("DELETE FROM revisions WHERE revision='{}'", middle.revision),
+    );
+    let mut a = reopened(&a_path, "password");
+    deliver(&mut a, &b);
+    a.confirm_rows_changed().unwrap();
+    let backup_path = dir.path().join("brought-back.osmbak");
+    a.export_backup(&backup_path).unwrap();
+    assert_eq!(a.check_backup(&backup_path).unwrap().revisions, 3);
+
+    let restored = Vault::restore_backup(
+        &backup_path,
+        dir.path().join("restored.db"),
+        &recovery,
+        "password",
+    )
+    .unwrap();
+    let shown = restored.get(&first.item_id).unwrap();
+    assert!(!shown.conflict);
+    assert_eq!(shown.revision, last.revision);
+    assert_eq!(head_set(&restored, &first.item_id), [last.revision]);
 }
 
 #[test]
