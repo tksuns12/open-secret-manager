@@ -109,6 +109,20 @@ impl Running {
         self.expect_within(keyword, Duration::from_secs(60))
     }
 
+    /// As [`Self::expect`], or `None` if the process ends, or says nothing
+    /// for a minute, before such a line.
+    pub fn try_expect(&self, keyword: &str) -> Option<String> {
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(60)).ok()?;
+            if let Some(rest) = line.strip_prefix(&format!("{keyword} ")) {
+                return Some(rest.to_owned());
+            }
+            if line == keyword {
+                return Some(String::new());
+            }
+        }
+    }
+
     /// As [`Self::expect`], waiting up to `limit` for each line.
     pub fn expect_within(&self, keyword: &str, limit: Duration) -> String {
         loop {

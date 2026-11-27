@@ -395,6 +395,22 @@ fn a_phone_that_visits_two_computers_carries_each_ones_items_to_the_other() {
     }
 }
 
+/// `osm-relay` listening on a port of its own, its files in `dir`, and its
+/// code. A port found free can be taken by another test before the relay
+/// binds it, which the relay then gives up on: another port is tried, with
+/// a folder of its own, as the code is printed only when the relay's files
+/// are made.
+fn start_relay(dir: &Path) -> (Running, String) {
+    for attempt in 0..5 {
+        let address = format!("127.0.0.1:{}", free_port());
+        let relay = Running::start_relay(&path(dir, &format!("relay-{attempt}")), &address);
+        if let Some(code) = relay.try_expect("RELAY-CODE") {
+            return (relay, code);
+        }
+    }
+    panic!("osm-relay did not start on any of five ports");
+}
+
 /// A free port on this machine, for a relay to listen on.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -414,10 +430,7 @@ fn a_device_away_from_every_network_joins_and_syncs_through_the_relay() {
     let dir = tempfile::tempdir().unwrap();
     let files = |name| Files::new(dir.path(), name);
     let (a_files, away_files) = (files("a"), files("away"));
-    let relay_address = format!("127.0.0.1:{}", free_port());
-    let relay_folder = path(dir.path(), "relay");
-    let relay = Running::start_relay(&relay_folder, &relay_address);
-    let relay_code = relay.expect("RELAY-CODE");
+    let (relay, relay_code) = start_relay(dir.path());
 
     run(&["create", &a_files.vault]);
     let (mut a, _) = a_files.start("127.0.0.1:0");
@@ -452,9 +465,7 @@ fn a_device_away_is_brought_up_to_date_by_a_leader_that_did_not_invite_it() {
     let dir = tempfile::tempdir().unwrap();
     let files = |name| Files::new(dir.path(), name);
     let (a_files, b_files, away_files) = (files("a"), files("b"), files("away"));
-    let relay_address = format!("127.0.0.1:{}", free_port());
-    let relay = Running::start_relay(&path(dir.path(), "relay"), &relay_address);
-    let relay_code = relay.expect("RELAY-CODE");
+    let (relay, relay_code) = start_relay(dir.path());
 
     run(&["create", &a_files.vault]);
     let (mut a, _) = a_files.start("127.0.0.1:0");
