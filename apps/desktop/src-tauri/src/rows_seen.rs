@@ -9,7 +9,10 @@
 //! within that moment unseen, and never says one that did not happen. It
 //! only rises, but for the owner confirming what the file holds now. With
 //! no keystore (Linux without a Secret Service) nothing is kept, and nothing
-//! is checked.
+//! is checked. A keystore that is there but does not answer (it refuses or
+//! fails) is said at every unlock: the check could not be made. Nothing is
+//! then taken for a set-back, since nothing says one happened, and the seal
+//! is left as it is.
 
 use std::sync::{Arc, Mutex};
 
@@ -30,9 +33,10 @@ pub enum RowsSeenError {
     /// Secret Service). Rollback checks cannot run and do not warn.
     #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Absent,
-    /// A keystore exists (or an entry was malformed/tampered), but could not
-    /// be read or written. Unlock checks fail closed so an attacker cannot
-    /// suppress rollback detection by blocking or corrupting the keystore.
+    /// A keystore exists but could not be read or written: it refused, or
+    /// failed. The owner is told at every unlock that the check could not
+    /// be made, so that making the keystore fail does not turn the check
+    /// off unnoticed.
     Unavailable,
 }
 
@@ -71,16 +75,19 @@ impl KeychainRowsSeen {
     }
 }
 
+/// The count an entry holds, or none if it is not a number: that is taken
+/// for no entry and written over. Whoever can write the entry can lower the
+/// count anyway, so a garbled one gives them nothing more.
+pub(crate) fn kept_count(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
 impl RowsSeen for KeychainRowsSeen {
     fn get(&self, device: &[u8]) -> Result<Option<u64>, RowsSeenError> {
         match self.entry(device)?.get_password() {
-            // A malformed or tampered entry fails closed instead of silently
-            // resetting rollback detection.
-            Ok(text) => text
-                .trim()
-                .parse()
-                .map(Some)
-                .map_err(|_| RowsSeenError::Unavailable),
+            Ok(text) => Ok(kept_count(&text)),
+            // Not text at all: as one that is not a number.
+            Err(keyring::Error::BadEncoding(_)) => Ok(None),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(map_keyring_error(error)),
         }
@@ -113,6 +120,11 @@ impl MemoryRowsSeen {
         *self.error.lock().unwrap() = Some(RowsSeenError::Unavailable);
     }
 
+    /// Answers again, keeping what it held.
+    pub fn set_answering(&self) {
+        *self.error.lock().unwrap() = None;
+    }
+
     fn answer(&self) -> Result<(), RowsSeenError> {
         if let Some(error) = *self.error.lock().unwrap() {
             return Err(error);
@@ -140,6 +152,10 @@ impl RowsSeen for MemoryRowsSeen {
 pub struct Checkpoint {
     store: Arc<dyn RowsSeen>,
     kept: Mutex<Option<([u8; 16], u64)>>,
+    /// The device whose last unlock's check could not be made, as the
+    /// keystore did not answer. A vault made, restored or joined since is
+    /// another device, which this does not name.
+    unchecked: Mutex<Option<[u8; 16]>>,
 }
 
 impl Checkpoint {
@@ -147,7 +163,22 @@ impl Checkpoint {
         Self {
             store,
             kept: Mutex::new(None),
+            unchecked: Mutex::new(None),
         }
+    }
+
+    fn unchecked_device(&self) -> std::sync::MutexGuard<'_, Option<[u8; 16]>> {
+        self.unchecked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether `vault`'s last unlock could not be checked, as the keystore
+    /// did not answer.
+    pub fn unchecked(&self, vault: &Vault) -> bool {
+        vault
+            .device_id()
+            .is_some_and(|device| *self.unchecked_device() == Some(device))
     }
 
     fn kept(&self) -> std::sync::MutexGuard<'_, Option<([u8; 16], u64)>> {
@@ -168,10 +199,12 @@ impl Checkpoint {
     /// up to the file, never down.
     ///
     /// When a platform has no keystore ([`RowsSeenError::Absent`]), nothing is
-    /// flagged. When an installed keystore is unavailable or holds a corrupt
-    /// entry ([`RowsSeenError::Unavailable`]), this fails closed by marking the
-    /// vault as changed without overwriting the keystore entry.
+    /// checked. When an installed keystore does not answer
+    /// ([`RowsSeenError::Unavailable`]), the check is recorded as not made
+    /// ([`Self::unchecked`]), to be said at this unlock, and nothing else:
+    /// the vault is not marked as changed and its seal is left as it is.
     pub fn check(&self, vault: &mut Vault) -> bool {
+        *self.unchecked_device() = None;
         let (Some(device), Ok(rows)) = (vault.device_id(), vault.sealed_rows()) else {
             return false;
         };
@@ -179,8 +212,8 @@ impl Checkpoint {
             Ok(seen) => seen,
             Err(RowsSeenError::Absent) => return false,
             Err(RowsSeenError::Unavailable) => {
-                let _ = vault.note_set_back(u64::MAX);
-                return true;
+                *self.unchecked_device() = Some(device);
+                return false;
             }
         };
         let set_back = seen.is_some_and(|seen| vault.note_set_back(seen).unwrap_or(false));

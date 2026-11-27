@@ -157,17 +157,49 @@ fn without_a_keystore_nothing_is_kept_and_an_unlock_says_nothing() {
 }
 
 #[test]
-fn when_an_installed_keystore_fails_rollback_check_fails_closed() {
+fn a_keystore_that_does_not_answer_is_said_at_every_unlock_and_taken_for_no_set_back() {
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (dir, copy) = (dir.path(), elsewhere.path().join("earlier.sqlite3"));
     let rows = Arc::new(MemoryRowsSeen::default());
     tauri::async_runtime::block_on(async {
         a_vault_and_its_copy(dir, &copy, &rows).await;
-        rows.set_unavailable();
         run_app(dir, &rows, async |app| {
             unlock(app).await;
+            put(app, "Later").await;
+            lock(app).await;
+        })
+        .await;
+        // The earlier copy is put back while the keystore does not answer.
+        rows.set_unavailable();
+        std::fs::copy(&copy, dir.join("vault.sqlite3")).unwrap();
+        run_app(dir, &rows, async |app| {
+            for _ in 0..2 {
+                unlock(app).await;
+                // Said as a check not made, not as rows taken out: the seal
+                // is left as it is, and the next unlock says it again.
+                assert!(crate::rows_unchecked(app.state()).await.unwrap());
+                assert!(!told(app).await);
+                lock(app).await;
+            }
+        })
+        .await;
+        // Once it answers again, the copy put back meanwhile is found.
+        rows.set_answering();
+        run_app(dir, &rows, async |app| {
+            unlock(app).await;
+            assert!(!crate::rows_unchecked(app.state()).await.unwrap());
             assert!(told(app).await);
+            assert_eq!(titles(app).await, ["Kept"]);
         })
         .await;
     });
+}
+
+/// An entry that is not a number is taken for none and written over: who
+/// can write it can lower the count anyway.
+#[test]
+fn an_entry_that_is_not_a_number_is_taken_for_none() {
+    assert_eq!(crate::rows_seen::kept_count(" 12 "), Some(12));
+    assert_eq!(crate::rows_seen::kept_count("twelve"), None);
+    assert_eq!(crate::rows_seen::kept_count(""), None);
 }

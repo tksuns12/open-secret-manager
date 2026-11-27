@@ -2,7 +2,11 @@
 //! The window keeps the time without input while it is in view; hidden,
 //! its timers can run late, so it hands the rest of that time here, and
 //! takes it back when it is shown again. Run out, the vault locks and the
-//! window is told so, as when the owner goes away (`away`).
+//! window is told so, as when the owner goes away (`away`). While the
+//! window is in view a backstop runs here too, and the window's input,
+//! reported every 10 seconds at most, starts it again: it locks once the
+//! window has gone that long without input it reported, so up to 10
+//! seconds before its own timer would, or without being able to say so.
 
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
@@ -22,9 +26,21 @@ pub struct IdleLock(StdMutex<(u64, Option<JoinHandle<()>>)>);
 /// locking. `turn` is a strictly monotonic counter ordering the window's calls,
 /// which can arrive out of order: one older than or equal to the last is
 /// ignored. Not on the main thread, which a window closing holds.
+///
+/// The window counts in fractions of a millisecond: what it hands over is
+/// rounded up, and anything not a positive number is no time at all.
 #[tauri::command(async)]
-pub fn lock_when_idle<R: Runtime>(app: AppHandle<R>, milliseconds: Option<u64>, turn: u64) {
-    hand_over(&app, milliseconds.map(Duration::from_millis), turn);
+pub fn lock_when_idle<R: Runtime>(app: AppHandle<R>, milliseconds: Option<f64>, turn: u64) {
+    hand_over(&app, milliseconds.map(time_left), turn);
+}
+
+fn time_left(milliseconds: f64) -> Duration {
+    if milliseconds.is_finite() && milliseconds > 0.0 {
+        // `as` saturates: a time beyond any vault's limit is cut to it later.
+        Duration::from_millis(milliseconds.ceil() as u64)
+    } else {
+        Duration::ZERO
+    }
 }
 
 fn max_wait<R: Runtime>(app: &AppHandle<R>) -> Duration {
@@ -157,5 +173,64 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!unlocked().await);
         assert_eq!(*heard.lock().unwrap(), ["\"idle\""]);
+    }
+
+    /// The window counts in fractions of a millisecond and hands such a
+    /// time over as it is: the command, called as the window calls it,
+    /// takes it, and the vault locks when it has passed.
+    #[tokio::test]
+    async fn a_time_handed_over_in_fractions_of_a_millisecond_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        Vault::create(&path, "device password").unwrap();
+        let network =
+            network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let app = mock_builder()
+            .manage(IdleLock::default())
+            .manage(AppState {
+                vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
+                archive: Mutex::new(None),
+                browser: browser::Browser::open(&path),
+                path,
+                network,
+                chosen_backup: std::sync::Mutex::new(None),
+                import: Mutex::new(None),
+                rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+                    crate::rows_seen::MemoryRowsSeen::default(),
+                )),
+                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
+            })
+            .invoke_handler(tauri::generate_handler![lock_when_idle])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let state = app.state::<AppState>();
+        state
+            .vault
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .unlock("device password")
+            .unwrap();
+        let response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "lock_when_idle".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(
+                    serde_json::json!({ "milliseconds": 150.5, "turn": 1 }),
+                ),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        );
+        assert!(response.is_ok(), "{response:?}");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
     }
 }

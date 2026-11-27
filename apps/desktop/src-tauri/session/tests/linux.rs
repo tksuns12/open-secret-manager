@@ -25,6 +25,9 @@ fn heard_on(bus: &Bus) -> mpsc::Receiver<Away> {
     hear
 }
 
+/// A session not found at first is looked for again this often here.
+const AGAIN: Duration = Duration::from_millis(100);
+
 fn next(hear: &mpsc::Receiver<Away>) -> Option<Away> {
     hear.recv_timeout(Duration::from_secs(5)).ok()
 }
@@ -62,6 +65,24 @@ fn a_program_outside_any_session_watches_its_users_graphical_one() {
     let bus = Bus::start();
     let logind = StandIn::serve(&bus.address, false);
     let hear = heard_on(&bus);
+    logind.say(Say::Lock);
+    assert_eq!(next(&hear), Some(Away::ScreenLocked));
+    nothing_more(&hear);
+}
+
+#[test]
+fn a_program_whose_session_is_not_found_still_hears_of_sleep_and_watches_the_session_once_found() {
+    std::env::remove_var("XDG_SESSION_ID");
+    let bus = Bus::start();
+    let logind = StandIn::serve_lost(&bus.address);
+    let hear = heard_on(&bus);
+    // No session watched yet: its lock is not heard, but sleep is.
+    logind.say(Say::Lock);
+    logind.say(Say::Sleep(true));
+    assert_eq!(next(&hear), Some(Away::Sleep));
+    // Once logind can say which session it is, it is watched too.
+    logind.found_again();
+    std::thread::sleep(AGAIN * 10);
     logind.say(Say::Lock);
     assert_eq!(next(&hear), Some(Away::ScreenLocked));
     nothing_more(&hear);

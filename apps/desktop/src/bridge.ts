@@ -269,7 +269,11 @@ export const bridge: DesktopBridge = {
     if (invoke) await invoke("lock_when_idle", { milliseconds, turn: handOverTurn });
     // The preview has no native side: what it would have been handed is
     // kept where the window's tests can read it.
-    else (globalThis as { osmHandedOver?: number | null }).osmHandedOver = milliseconds;
+    else {
+      const handed = globalThis as { osmHandedOver?: number | null; osmHandOvers?: number };
+      handed.osmHandedOver = milliseconds;
+      handed.osmHandOvers = (handed.osmHandOvers ?? 0) + 1;
+    }
   },
   async unlock(password) {
     const invoke = native();
@@ -381,6 +385,8 @@ export const bridge: DesktopBridge = {
   async devices() {
     const invoke = native();
     if (invoke) return (await invoke("devices")) as DevicesInfo;
+    // `?devices&keystore-refused`: the keystore did not give this device its network key.
+    if (previewHasDevices() && previewAsks("keystore-refused")) return { setup: "keystore_unavailable", members: [], epoch: 0, quorum: 0 };
     if (!previewHasDevices()) return { setup: "none", members: [], epoch: 0, quorum: 0 };
     const members = (previewAsks("without-vote") ? previewDevices.members.map((member) => ({ ...member, votes: !member.votes, leader: !member.leader })) : previewDevices.members)
       // `?cut-off`: a voter that a change no device signed took out of the membership.
@@ -445,6 +451,11 @@ export const bridge: DesktopBridge = {
   async rowsChanged() {
     const invoke = native();
     return invoke ? Boolean(await invoke("rows_changed")) : !previewRowsConfirmed && previewAsks("rows-changed");
+  },
+  /** The preview says so with `?rows-unchecked`. */
+  async rowsUnchecked() {
+    const invoke = native();
+    return invoke ? Boolean(await invoke("rows_unchecked")) : previewAsks("rows-unchecked");
   },
   async confirmRowsChanged() {
     const invoke = native();

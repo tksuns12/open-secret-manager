@@ -152,6 +152,11 @@ pub struct Network {
     resetting: AtomicBool,
     syncing: AtomicBool,
     sync_generation: AtomicU64,
+    /// Why this device's control plane could not be set up or started,
+    /// when the system's keystore is the reason: `keystore_unavailable` or
+    /// `keystore_lost`. Said in Devices, in place of a setup that never
+    /// comes.
+    keystore_refused: StdMutex<Option<&'static str>>,
 }
 
 struct InviteState {
@@ -210,7 +215,29 @@ impl Network {
             resetting: AtomicBool::new(false),
             syncing: AtomicBool::new(false),
             sync_generation: AtomicU64::new(0),
+            keystore_refused: StdMutex::new(None),
         })
+    }
+
+    /// Notes whether setting up or starting the control plane came to
+    /// nothing for the keystore's sake, and passes the result on.
+    fn note_keystore<T>(&self, result: Result<T, CommandError>) -> Result<T, CommandError> {
+        let refused = match &result {
+            Err(error) if error.code.starts_with("keystore_") => Some(error.code),
+            _ => None,
+        };
+        *self
+            .keystore_refused
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = refused;
+        result
+    }
+
+    fn keystore_refused(&self) -> Option<&'static str> {
+        *self
+            .keystore_refused
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Records that this device was removed, durably.
@@ -609,6 +636,15 @@ async fn start_control<R: Runtime>(
     vault_id: [u8; 32],
     device: DeviceId,
 ) -> Result<Arc<Control>, CommandError> {
+    let started = start_control_node(app, vault_id, device).await;
+    network(app).note_keystore(started)
+}
+
+async fn start_control_node<R: Runtime>(
+    app: &AppHandle<R>,
+    vault_id: [u8; 32],
+    device: DeviceId,
+) -> Result<Arc<Control>, CommandError> {
     let net = network(app);
     let mut slot = net.control.lock().await;
     if let Some(control) = slot.as_ref() {
@@ -740,10 +776,11 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                 // device does not take part, and says why.
                 update_status(&app, |status| {
                     status.state = "error";
-                    status.message = Some(format!(
-                        "control.sqlite3 cannot be opened: {}",
+                    status.message = Some(if error.code.starts_with("keystore_") {
                         error.message
-                    ));
+                    } else {
+                        format!("control.sqlite3 cannot be opened: {}", error.message)
+                    });
                 });
                 return;
             }
@@ -987,6 +1024,11 @@ pub async fn set_relay<R: Runtime>(
 
 /// Founds the vault's control plane with this device as its first member.
 async fn found<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
+    let founded = found_control(app).await;
+    network(app).note_keystore(founded)
+}
+
+async fn found_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
     let net = network(app);
     let (vault_id, device, founding) = {
         // Both guards first: a `&Vault` cannot be held across an await.
@@ -1319,7 +1361,9 @@ pub struct DevicesInfo {
     /// `none`: no vault. `unmanaged`: a vault without device management,
     /// set up at the next unlock. `paired-before`: paired by an older
     /// build; the owner chooses which device sets management up. `joining`,
-    /// `ready`, or `removed`.
+    /// `ready`, or `removed`. `keystore_unavailable` or `keystore_lost`:
+    /// the system's keystore did not give this device its network key, so
+    /// management could not be set up or started.
     pub(crate) setup: &'static str,
     pub(crate) this_device: Option<String>,
     pub(crate) members: Vec<MemberInfo>,
@@ -1407,7 +1451,11 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
         return Ok(empty(if !has_vault {
             "none"
         } else if paired_before(&app).await {
+            // Its choices stay, whatever the keystore said last: a choice
+            // the keystore refuses says so when it is made.
             "paired-before"
+        } else if let Some(refused) = net.keystore_refused() {
+            refused
         } else {
             "unmanaged"
         }));
@@ -1488,9 +1536,18 @@ async fn member_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, 
     if net.is_removed() {
         return Err(network_error(osm_vault_peer::Error::Removed));
     }
-    net.control().await.ok_or(CommandError {
-        code: "unmanaged",
-        message: "this vault is not set up for more than one device yet".into(),
+    if let Some(control) = net.control().await {
+        return Ok(control);
+    }
+    Err(match net.keystore_refused() {
+        Some(code) => CommandError {
+            code,
+            message: "this computer's keystore did not give this device its network key".into(),
+        },
+        None => CommandError {
+            code: "unmanaged",
+            message: "this vault is not set up for more than one device yet".into(),
+        },
     })
 }
 
@@ -1732,8 +1789,11 @@ pub async fn recover_vault<R: Runtime>(
             ..SyncStatus::default()
         }
     });
-    // The new vault's control plane starts with this device alone.
-    found(&app).await?;
+    // The new vault's control plane starts with this device alone. The
+    // vault is already the new one: if that cannot be done now, as when
+    // the keystore does not answer, Devices says why and the next unlock
+    // tries again, and the owner is still shown the new recovery key.
+    let _ = found(&app).await;
     let _ = app.emit("vault-changed", ());
     let _ = app.emit("devices-changed", ());
     Ok(Recovered {

@@ -3,7 +3,7 @@
 // WebKit, the engine that draws the window on macOS and Linux. Without the
 // native shell the window runs as its browser preview (src/bridge.ts), on
 // sample data, and its address asks for the states the preview otherwise
-// never has: `?rows-changed`, `?recovery-key`, `?held`, `?conflict`, `?devices`,
+// never has: `?rows-changed`, `?rows-unchecked`, `?keystore-refused`, `?recovery-key`, `?held`, `?conflict`, `?devices`,
 // `?many`, `?backup-due`, `?no-backup`, `?login-fill`, `?card-fill`,
 // `?passkey-create`, `?passkey-get`, and, with `?devices`, `?cut-off`.
 

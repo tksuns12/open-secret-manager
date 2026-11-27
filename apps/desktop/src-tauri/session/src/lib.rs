@@ -93,11 +93,16 @@ pub fn is_read_only_mount(path: &std::path::Path) -> bool {
 }
 
 /// Watches logind on the bus at `address` instead of the system bus. For
-/// tests only, which serve a stand-in for logind on a bus of their own.
+/// tests only, which serve a stand-in for logind on a bus of their own. A
+/// session not found is looked for again every 100 ms.
 #[doc(hidden)]
 #[cfg(target_os = "linux")]
 pub fn watch_bus(address: &str, on_away: impl Fn(Away) + Send + Sync + 'static) -> bool {
-    linux::watch_bus(address, std::sync::Arc::new(on_away))
+    linux::watch_bus(
+        address,
+        std::sync::Arc::new(on_away),
+        std::time::Duration::from_millis(100),
+    )
 }
 
 /// The names a stand-in for logind answers to, for tests.

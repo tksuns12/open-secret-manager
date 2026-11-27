@@ -4,7 +4,14 @@
 //! sends: the computer going to sleep or waking, a session told to lock,
 //! and a session's locked hint or being active changing.
 
-use std::{ffi::CString, sync::mpsc, time::Duration};
+use std::{
+    ffi::CString,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc, Arc,
+    },
+    time::Duration,
+};
 
 use dbus::{
     arg::{PropMap, RefArg, Variant},
@@ -34,19 +41,43 @@ pub enum Say {
 
 pub struct StandIn {
     tell: mpsc::Sender<Say>,
+    found: Arc<AtomicU8>,
 }
+
+/// How a program's session is found: through its process, through its
+/// user only, or not at all.
+const IN_SESSION: u8 = 2;
+const THROUGH_USER: u8 = 1;
+const NOWHERE: u8 = 0;
 
 impl StandIn {
     /// Serves on the bus at `address`. With `in_session` false, no process
     /// is in a session, as for a program a desktop starts outside its
     /// session: the session is then found through the user.
     pub fn serve(address: &str, in_session: bool) -> StandIn {
+        Self::serving(address, if in_session { IN_SESSION } else { THROUGH_USER })
+    }
+
+    /// Serves on the bus at `address` with no session to be found, through
+    /// the process or its user, until [`StandIn::found_again`].
+    pub fn serve_lost(address: &str) -> StandIn {
+        Self::serving(address, NOWHERE)
+    }
+
+    /// From now on the program's session is found through its process.
+    pub fn found_again(&self) {
+        self.found.store(IN_SESSION, Ordering::SeqCst);
+    }
+
+    fn serving(address: &str, found: u8) -> StandIn {
+        let found = Arc::new(AtomicU8::new(found));
         let connection = connect(address);
         connection.request_name(LOGIND, false, true, true).unwrap();
+        let finding = found.clone();
         connection.start_receive(
             MatchRule::new_method_call(),
             Box::new(move |call, connection| {
-                let _ = connection.send(answer(&call, in_session));
+                let _ = connection.send(answer(&call, finding.load(Ordering::SeqCst)));
                 true
             }),
         );
@@ -59,7 +90,7 @@ impl StandIn {
                 let _ = connection.send(signal(say));
             }
         });
-        StandIn { tell }
+        StandIn { tell, found }
     }
 
     pub fn say(&self, say: Say) {
@@ -81,7 +112,8 @@ fn connect(address: &str) -> Connection {
     Connection::from(channel)
 }
 
-fn answer(call: &Message, in_session: bool) -> Message {
+fn answer(call: &Message, found: u8) -> Message {
+    let in_session = found == IN_SESSION;
     let failed =
         |name: &str, text: &str| call.error(&ErrorName::from(name), &CString::new(text).unwrap());
     let interface = call
@@ -107,7 +139,10 @@ fn answer(call: &Message, in_session: bool) -> Message {
             "org.freedesktop.login1.NoSuchSession",
             "No session by that ID",
         ),
-        (MANAGER, "GetUser") => call.method_return().append1(Path::from(USER_PATH)),
+        (MANAGER, "GetUser") if found != NOWHERE => {
+            call.method_return().append1(Path::from(USER_PATH))
+        }
+        (MANAGER, "GetUser") => failed("org.freedesktop.login1.NoSuchUser", "No user by that UID"),
         ("org.freedesktop.DBus.Properties", "Get")
             if call.path().as_deref() == Some(USER_PATH)
                 && call.read2::<&str, &str>().ok() == Some((USER, "Display")) =>

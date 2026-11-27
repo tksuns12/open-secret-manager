@@ -271,7 +271,7 @@ export type InviteQr = { side: number; path: string };
 
 /** The vault's devices as its committed membership records them. */
 export type DevicesInfo = {
-  setup: "none" | "unmanaged" | "paired-before" | "joining" | "ready" | "removed";
+  setup: "none" | "unmanaged" | "paired-before" | "joining" | "ready" | "removed" | "keystore_unavailable" | "keystore_lost";
   thisDevice?: string;
   members: MemberInfo[];
   pending?: PendingChange;
@@ -471,6 +471,8 @@ export type DesktopBridge = {
   confirmRecoveryKey: () => Promise<void>;
   /** Whether the last unlock found records taken out of the vault's file, which the owner has not yet confirmed seeing. */
   rowsChanged: () => Promise<boolean>;
+  /** The last unlock could not check the vault's file against what this computer last saw it hold: the keystore did not answer. */
+  rowsUnchecked: () => Promise<boolean>;
   confirmRowsChanged: () => Promise<void>;
   enableRecovery: (recoveryKey: string) => Promise<void>;
   syncStatus: () => Promise<SyncStatus>;

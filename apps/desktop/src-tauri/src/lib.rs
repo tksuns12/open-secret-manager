@@ -1176,6 +1176,17 @@ async fn rows_changed(state: tauri::State<'_, AppState>) -> Result<bool, Command
         .is_some_and(|vault| vault.is_unlocked() && vault.rows_changed()))
 }
 
+/// Whether the last unlock could not check the vault's file against what
+/// this computer last saw it hold, as the keystore did not answer. Said at
+/// every such unlock.
+#[tauri::command]
+async fn rows_unchecked(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
+    let vault = state.vault.lock().await;
+    Ok(vault
+        .as_ref()
+        .is_some_and(|vault| vault.is_unlocked() && state.rows_seen.unchecked(vault)))
+}
+
 /// The owner has seen that records were taken out: stop saying so. What
 /// the file holds now is what this computer takes it to hold from here on.
 #[tauri::command]
@@ -1308,6 +1319,7 @@ pub fn run() {
             pending_recovery_key,
             confirm_recovery_key,
             rows_changed,
+            rows_unchecked,
             confirm_rows_changed,
             enable_recovery,
             backup::save_backup,

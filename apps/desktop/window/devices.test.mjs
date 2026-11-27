@@ -170,3 +170,12 @@ test("a device a change no device signed took out of the vault's devices is show
   assert.match(await panel.textContent(), /needs only the device that votes to be online/);
   assert.deepEqual(errors, []);
 });
+
+test("a device whose keystore did not give it a network key says so in Devices, not that it is being set up", async () => {
+  const { page, errors } = await window.open("?devices&keystore-refused");
+  const panel = await openDevices(page);
+  await panel.locator(".keystore-refused").waitFor();
+  assert.match(await panel.textContent(), /keystore .* did not answer/);
+  assert.doesNotMatch(await panel.textContent(), /being set up/);
+  assert.deepEqual(errors, []);
+});

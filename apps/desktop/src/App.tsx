@@ -76,6 +76,9 @@ function syncLabel(status: SyncStatus): { tone: SyncState; text: string } {
   }
 }
 
+/** How often, at most, input in the window in view starts the native idle backstop again. */
+const ACTIVITY_REPORTED_EVERY_MS = 10_000;
+
 function App() {
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [locked, setLocked] = useState(false);
@@ -84,6 +87,8 @@ function App() {
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   // Whether the last unlock found records taken out of the vault's file.
   const [rowsChanged, setRowsChanged] = useState(false);
+  // The keystore did not answer at this unlock, so the file could not be checked against an earlier copy.
+  const [rowsUnchecked, setRowsUnchecked] = useState(false);
   const [backupAge, setBackupAge] = useState<BackupAge | null>(null);
   const [previewMode] = useState(() => !hasNativeBridge());
   // The preview has devices to show only when its address asks.
@@ -158,8 +163,9 @@ function App() {
   }, []);
   // Each unlock checks the vault's file; what it found is said here, however it was unlocked.
   useEffect(() => {
-    if (locked) { setRowsChanged(false); return; }
+    if (locked) { setRowsChanged(false); setRowsUnchecked(false); return; }
     void bridge.rowsChanged().then(setRowsChanged).catch(() => {});
+    void bridge.rowsUnchecked().then(setRowsUnchecked).catch(() => {});
   }, [locked]);
   // How long since this computer last saved a backup: read at each unlock and after each backup.
   const loadBackupAge = () => { void bridge.backupAge().then(setBackupAge).catch(() => {}); };
@@ -264,6 +270,8 @@ function App() {
     autoLockRef.current = autoLockMinutes;
     const wait = autoLockMinutes * 60 * 1000;
     let timer = 0;
+    // When input last started the native side's time again while in view.
+    let reported = -Infinity;
     const reset = () => {
       window.clearTimeout(timer);
       lastActivePerf.current = performance.now();
@@ -272,14 +280,20 @@ function App() {
       lockDue.current = lastActiveWall.current + wait;
       timer = window.setTimeout(lockQuietly, wait);
       // Input while hidden, should a system give it: the native side's time starts again too.
-      if (document.visibilityState === "hidden") void bridge.lockWhenIdle(wait).catch(() => {});
+      if (document.visibilityState === "hidden") void bridge.lockWhenIdle(wait).catch(() => void lockQuietly());
+      // In view, input starts the native backstop again, every 10 seconds at most, so that it locks a window gone that long without reported input: up to 10 seconds before this window's own timer.
+      else if (performance.now() - reported >= ACTIVITY_REPORTED_EVERY_MS) {
+        reported = performance.now();
+        void bridge.lockWhenIdle(null).catch(() => {});
+      }
     };
     // Only input counts as activity: not the window being shown again, which
     // a browser's request does too.
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
         const left = remainingIdleMs();
-        if (Number.isFinite(left)) void bridge.lockWhenIdle(left).catch(() => {});
+        // Whole milliseconds, rounded up; a hand-over the native side did not take locks now, as it could otherwise be late.
+        if (Number.isFinite(left)) void bridge.lockWhenIdle(Math.ceil(left)).catch(() => void lockQuietly());
         return;
       }
       void bridge.lockWhenIdle(null).catch(() => {});
@@ -821,7 +835,7 @@ function App() {
           </div>
           <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner"><CircleAlert size={16} /><div><strong>{fill.passkey ? `${fill.origin} asks for a passkey in ${fill.browser}` : `${fill.browser} asks to fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</strong><span>{vaultStatus === "missing" ? "This device has no vault to fill from." : `Unlock to choose ${fill.passkey ? "how to answer" : `a ${fill.card ? "card" : "login"}`}. Nothing is sent until you choose.`}</span></div><button className="conflict-action" onClick={() => void denyFill()}>Deny</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} /><h2>This device's copy was put away</h2><span>You had it moved to {devices.resetArchive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.</span></> : <><CircleAlert size={25} /><h2>This device was removed from its vault</h2><span>Your other devices removed it, so its copy was moved to {devices.resetArchive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.</span></> : <><Sparkles size={25} /><h2>Create your encrypted vault</h2><span>This device keeps its own vault. Choose a strong local password.</span></> : <><LockKeyhole size={25} /><h2>Vault locked</h2><span>{sync.pending > 0 ? `${sync.pending} received ${sync.pending === 1 ? "change is" : "changes are"} waiting to be verified when you unlock.` : "Unlock in the desktop window to view encrypted records."}</span></>}<div className="unlock-form"><input aria-label="Vault password" type="password" placeholder={vaultStatus === "missing" ? "New device password" : "Vault password"} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} /> Create</> : <><UnlockKeyhole size={15} /> Unlock</>}</button></div>{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>Join a vault from another device instead</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>Restore from a backup instead</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>Forgot the password? Use the recovery key</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => setArchivesOpen(true)}>Look into the copy that was put away</button>}</div> : active ? <><div className="detail-head"><div className={`detail-logo logo-${active.kind}`}>{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon">✎</span> Edit</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} /> Copy password</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} /> Copy one-time code</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice("Username copied"); }} onCopy={(what, name) => void copySecret(what, name)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} />{attention.has(active.id) && <div className="conflict-banner attention-note"><CircleAlert size={16} /><div><strong>Worth changing this password</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} /><div><strong>History</strong><span>Every version of this item, which device made it, and what it changed</span></div><ChevronRight size={15} /></button>{active.conflict && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>Needs your decision</strong><span>Two signed revisions changed this item concurrently. Autofill is paused.</span></div><button className="conflict-action" onClick={() => void openReview()}>Review versions</button></div>}</> : <div className="empty-detail"><Sparkles size={25} /><h2>Select an item</h2><span>Your encrypted record will appear here after selection.</span></div>}</div>
         </div>
-        {rowsChanged && !locked ? <div className="recovery-overlay"><div className="recovery-card rows-changed-card"><strong>Something in this vault's file was taken out, changed, or set back</strong><span>Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>I understand</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay"><div className="recovery-card"><strong>Recovery key · store this offline</strong><code>{recoveryKey}</code><span>It is shown after every unlock until you confirm here that you stored it.</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>I stored it</button></div></div>}
+        {rowsChanged && !locked ? <div className="recovery-overlay"><div className="recovery-card rows-changed-card"><strong>Something in this vault's file was taken out, changed, or set back</strong><span>Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>I understand</button></div></div> : rowsUnchecked && !locked ? <div className="recovery-overlay"><div className="recovery-card rows-unchecked-card"><strong>The vault's file could not be checked against an earlier copy</strong><span>This computer's keystore did not answer, so this unlock could not tell whether an earlier copy of the vault's file was put in its place. Nothing was found changed. Allow Open Secret Manager in the keystore (the Keychain on macOS, the keyring on Linux) to have it checked again at the next unlock.</span><button onClick={() => setRowsUnchecked(false)}>I understand</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay"><div className="recovery-card"><strong>Recovery key · store this offline</strong><code>{recoveryKey}</code><span>It is shown after every unlock until you confirm here that you stored it.</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>I stored it</button></div></div>}
         <footer className="footer-bar"><div><Wifi size={14} /><span>{previewMode ? "Development preview" : "Local vault"}</span><span className="footer-separator">•</span><span>{previewMode ? "No native sync session" : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice("Sync is unavailable in the browser preview") : setDevicesOpen(true)}>Devices <ChevronRight size={14} /></button></footer>
       </section>
       {generatorOpen && <div className="modal-backdrop" onClick={() => setGeneratorOpen(false)}><div className="generator-modal" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">TOOLS</p><h2>Password generator</h2></div><button className="icon-button" aria-label="Close" onClick={() => setGeneratorOpen(false)}><X size={18} /></button></div>{generator && <Generator choice={generator} onChoice={(choice) => void changeGenerator(choice)} onCopy={(value) => void copyGenerated(value)} />}</div></div>}
@@ -972,6 +986,9 @@ function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCan
   }
   if (devices.setup === "joining") {
     return <div className="device-panel"><p className="review-hint">This device is joining a vault. It becomes a member once the vault's devices have enrolled it.</p></div>;
+  }
+  if (devices.setup === "keystore_unavailable" || devices.setup === "keystore_lost") {
+    return <div className="device-panel keystore-refused"><p className="review-hint">{devices.setup === "keystore_lost" ? KEYSTORE_LOST : KEYSTORE_UNAVAILABLE}</p>{locked && <button className="generate-button" onClick={onUnlock}>Unlock</button>}</div>;
   }
   if (devices.setup !== "ready") {
     return <div className="device-panel"><p className="review-hint">{locked ? "Unlock the vault to set up its devices." : "Devices are being set up…"}</p>{locked && <button className="generate-button" onClick={onUnlock}>Unlock</button>}</div>;
@@ -1793,8 +1810,17 @@ function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => 
   </div>;
 }
 
+/** The keystore is there but did not give this device its network key. */
+const KEYSTORE_UNAVAILABLE = "This computer's keystore (the Keychain on macOS, the keyring on Linux) did not answer, so this device has no network key and cannot pair or sync with your other devices. Your vault works here as before. Allow Open Secret Manager in the keystore, or unlock the keyring, then lock and unlock the vault to try again.";
+/** The keystore answered that this device's network key is gone. */
+const KEYSTORE_LOST = "This computer's keystore no longer holds this device's network key, so it cannot sync with your other devices. Remove this device from the vault on another device, then join again.";
+/** The same as a command's answer, with or without a vault on this device. */
+const KEYSTORE_REFUSED = "This computer's keystore (the Keychain on macOS, the keyring on Linux) did not answer, so this device has no network key and cannot pair or sync · allow Open Secret Manager in the keystore, or unlock the keyring, and try again";
+
 function commandMessage(error: unknown, fallback: string): string {
   const code = (error as { code?: string } | null)?.code;
+  if (code === "keystore_unavailable") return KEYSTORE_REFUSED;
+  if (code === "keystore_lost") return KEYSTORE_LOST;
   if (code === "conflict") return "This item changed since you opened it · reopen to edit";
   if (code === "unresolved") return "This item has conflicting versions · review them first";
   if (code === "missing_parent") return "That change builds on one this device has not received yet · sync first";

@@ -348,6 +348,8 @@ test("hidden or covered, the window leaves the vault unlocked for the time witho
   await seen(page, "hidden");
   const left = await handedOver();
   assert.ok(left > 4 * 60_000 && left <= 5 * 60_000, `${left}`);
+  // Whole milliseconds: the native side takes no fraction.
+  assert.ok(Number.isInteger(left), `${left}`);
   await seen(page, "visible");
   assert.equal(await handedOver(), null);
   // Hidden for four, it is still unlocked.
@@ -598,3 +600,32 @@ test("a page's sign-in offers the site's passkeys, or the browser's own", async 
   assert.deepEqual([...errors, ...again.errors], []);
 });
 
+
+test("an unlock whose keystore did not answer says the file could not be checked, not that it changed", async () => {
+  const { page, errors } = await window.open("?rows-unchecked");
+  const card = page.locator(".rows-unchecked-card");
+  await card.waitFor();
+  assert.match(await card.textContent(), /could not be checked against an earlier copy/);
+  assert.equal(await page.locator(".rows-changed-card").count(), 0);
+  await card.getByRole("button", { name: "I understand" }).click();
+  await card.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("input in a window in view starts the native idle backstop again, every few seconds at most", async () => {
+  const { page, errors } = await window.open();
+  await page.clock.install();
+  await page.reload();
+  await page.locator(".entry-row", { hasText: "Proton Mail" }).waitFor();
+  const reports = () => page.evaluate(() => globalThis.osmHandOvers ?? 0);
+  const before = await reports();
+  // Within a few seconds of the last report, input reports nothing more.
+  await page.keyboard.press("Shift");
+  assert.equal(await reports(), before);
+  await page.clock.fastForward(11_000);
+  await page.keyboard.press("Shift");
+  assert.equal(await reports(), before + 1);
+  // As the full time from now, which is what an empty hand-over is.
+  assert.equal(await page.evaluate(() => globalThis.osmHandedOver), null);
+  assert.deepEqual(errors, []);
+});

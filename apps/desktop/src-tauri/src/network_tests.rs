@@ -31,9 +31,17 @@ pub(crate) fn shell_keeping(
     dir: &Path,
     rows: Arc<dyn crate::rows_seen::RowsSeen>,
 ) -> App<MockRuntime> {
+    shell_with(dir, rows, Arc::new(osm_vault_peer::NoKeystore))
+}
+
+/// A shell whose network key is sealed by `keystore`.
+fn shell_with(
+    dir: &Path,
+    rows: Arc<dyn crate::rows_seen::RowsSeen>,
+    keystore: Arc<dyn osm_vault_peer::Keystore>,
+) -> App<MockRuntime> {
     let path = dir.join("vault.sqlite3");
-    let network =
-        network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+    let network = network::Network::open(&path, keystore).unwrap();
     mock_builder()
         .manage(AppState {
             vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
@@ -2102,5 +2110,71 @@ fn an_invitation_for_a_device_that_is_away_carries_the_relay_and_is_refused_with
         for app in [&a, &b] {
             network::shutdown(app).await;
         }
+    });
+}
+
+/// A keystore that is there but does not answer gives a new device no
+/// network key: Devices and an invitation say so by name, and starting
+/// over still replaces the vault and shows its recovery key.
+#[test]
+fn a_keystore_that_does_not_answer_is_named_where_device_management_cannot_start() {
+    let (fresh, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tauri::async_runtime::block_on(async {
+        let keystore = Arc::new(osm_vault_peer::MemoryKeystore::default());
+        keystore.set_unavailable(true);
+        let rows = Arc::new(crate::rows_seen::MemoryRowsSeen::default());
+        let first = shell_with(fresh.path(), rows, keystore.clone());
+        let app = first.handle().clone();
+        crate::create_vault(PASSWORD.into(), app.state(), app.clone())
+            .await
+            .unwrap();
+        assert_eq!(devices(&app).await.setup, "keystore_unavailable");
+        let refused = network::start_invite(true, None, app.state(), app.clone())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "keystore_unavailable");
+        // Once it answers, the next unlock sets management up.
+        keystore.set_unavailable(false);
+        crate::lock_vault(app.state()).await.unwrap();
+        crate::unlock_vault(PASSWORD.into(), app.state(), app.clone())
+            .await
+            .unwrap();
+        until_devices(&app, "ready", |info| info.setup == "ready").await;
+        network::shutdown(&app).await;
+
+        // A device whose keystores stop answering before it starts over:
+        // the vault is replaced all the same, neither the check of its file
+        // nor its network key standing in the way, and Devices says why it
+        // has no management yet.
+        let keystore = Arc::new(osm_vault_peer::MemoryKeystore::default());
+        let rows = Arc::new(crate::rows_seen::MemoryRowsSeen::default());
+        let second = shell_with(other.path(), rows.clone(), keystore.clone());
+        let app = second.handle().clone();
+        crate::create_vault(PASSWORD.into(), app.state(), app.clone())
+            .await
+            .unwrap();
+        until_devices(&app, "ready", |info| info.setup == "ready").await;
+        let old_vault = vault_id(&app).await;
+        keystore.set_unavailable(true);
+        rows.set_unavailable();
+        let recovered = network::recover_vault(PASSWORD.into(), app.state(), app.clone())
+            .await
+            .unwrap();
+        assert!(recovered.recovery_key.starts_with("OSM-RK1-"));
+        assert_ne!(vault_id(&app).await, old_vault);
+        assert_eq!(devices(&app).await.setup, "keystore_unavailable");
+        // The new vault is another device: the check its predecessor could
+        // not make is not said of it.
+        assert!(!crate::rows_unchecked(app.state()).await.unwrap());
+        // Once the keystore answers, the next unlock sets it up.
+        keystore.set_unavailable(false);
+        rows.set_answering();
+        crate::lock_vault(app.state()).await.unwrap();
+        crate::unlock_vault(PASSWORD.into(), app.state(), app.clone())
+            .await
+            .unwrap();
+        until_devices(&app, "ready", |info| info.setup == "ready").await;
+        network::shutdown(&app).await;
     });
 }

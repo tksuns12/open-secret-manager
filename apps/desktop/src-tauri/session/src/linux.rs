@@ -26,26 +26,31 @@ pub const MANAGER: &str = "org.freedesktop.login1.Manager";
 pub const SESSION: &str = "org.freedesktop.login1.Session";
 pub const USER: &str = "org.freedesktop.login1.User";
 const ASKING: Duration = Duration::from_secs(5);
+/// How often this program's session is looked for again while it has not
+/// been found.
+const SESSION_AGAIN: Duration = Duration::from_secs(30);
 
 /// Watches logind on the system bus, reconnecting with bounded exponential
 /// backoff if the bus restarts or drops the connection. Returns `false` if
-/// there is no system bus or no session matches could be installed initially.
+/// there is no system bus or sleep cannot be watched. Sleep is watched even
+/// while this program's session cannot be found; the session, its locks
+/// and its being switched away from, are looked for again until found.
 pub(crate) fn watch(on_away: OnAway) -> bool {
     let Ok(connection) = Connection::new_system() else {
         return false;
     };
-    if !register_matches(&connection, &on_away) {
+    let Some(found) = register_matches(&connection, &on_away) else {
         return false;
-    }
+    };
     std::thread::Builder::new()
         .name("osm-session".into())
         .spawn(move || {
-            let mut active = Some(connection);
+            let mut active = Some((connection, found));
             let mut backoff = Duration::from_secs(1);
             loop {
-                if let Some(conn) = active.take() {
+                if let Some((conn, found)) = active.take() {
                     let started = std::time::Instant::now();
-                    while conn.process(Duration::from_secs(60)).is_ok() {}
+                    run(&conn, &on_away, found, SESSION_AGAIN);
                     if started.elapsed() >= Duration::from_secs(30) {
                         backoff = Duration::from_secs(1);
                     }
@@ -53,8 +58,8 @@ pub(crate) fn watch(on_away: OnAway) -> bool {
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 if let Ok(conn) = Connection::new_system() {
-                    if register_matches(&conn, &on_away) {
-                        active = Some(conn);
+                    if let Some(found) = register_matches(&conn, &on_away) {
+                        active = Some((conn, found));
                     }
                 }
             }
@@ -62,8 +67,9 @@ pub(crate) fn watch(on_away: OnAway) -> bool {
         .is_ok()
 }
 
-/// The same on the bus at `address`, for tests (single-session, no reconnect).
-pub(crate) fn watch_bus(address: &str, on_away: OnAway) -> bool {
+/// The same on the bus at `address`, for tests (single-session, no
+/// reconnect), looking for a session not found every `again`.
+pub(crate) fn watch_bus(address: &str, on_away: OnAway, again: Duration) -> bool {
     let Ok(mut channel) = dbus::channel::Channel::open_private(address) else {
         return false;
     };
@@ -71,28 +77,44 @@ pub(crate) fn watch_bus(address: &str, on_away: OnAway) -> bool {
         return false;
     }
     let connection = Connection::from(channel);
-    if !register_matches(&connection, &on_away) {
+    let Some(found) = register_matches(&connection, &on_away) else {
         return false;
-    }
+    };
     std::thread::Builder::new()
         .name("osm-session".into())
-        .spawn(
-            move || {
-                while connection.process(Duration::from_secs(60)).is_ok() {}
-            },
-        )
+        .spawn(move || run(&connection, &on_away, found, again))
         .is_ok()
 }
 
-/// Registers logind sleep, lock, and seat-change match rules on `connection`.
-/// Returns `false` if this process's session cannot be located or any match
-/// rule fails, rather than silently pretending session locking is active.
-fn register_matches(connection: &Connection, on_away: &OnAway) -> bool {
-    let tell = |away| {
+/// Takes in what `connection` receives until it fails. While this
+/// program's session has not been found (`found` false), it is looked for
+/// again every `again`.
+fn run(connection: &Connection, on_away: &OnAway, mut found: bool, again: Duration) {
+    let mut looked = std::time::Instant::now();
+    loop {
+        let wait = if found {
+            Duration::from_secs(60)
+        } else {
+            again
+        };
+        if connection.process(wait).is_err() {
+            return;
+        }
+        if !found && looked.elapsed() >= again {
+            found = register_session(connection, on_away);
+            looked = std::time::Instant::now();
+        }
+    }
+}
+
+/// Registers logind's sleep match rule on `connection`, then the session's
+/// lock and seat-change ones. `None` if sleep cannot be watched; otherwise
+/// whether this program's session was found and is watched too.
+fn register_matches(connection: &Connection, on_away: &OnAway) -> Option<bool> {
+    let sleep = {
         let on_away = on_away.clone();
-        move || on_away(away)
+        move || on_away(Away::Sleep)
     };
-    let sleep = tell(Away::Sleep);
     if connection
         .add_match(
             MatchRule::new_signal(MANAGER, "PrepareForSleep")
@@ -108,26 +130,33 @@ fn register_matches(connection: &Connection, on_away: &OnAway) -> bool {
         )
         .is_err()
     {
-        return false;
+        return None;
     }
+    Some(register_session(connection, on_away))
+}
+
+/// Registers the lock and seat-change match rules of this program's
+/// session on `connection`. Whether the session was found and both were.
+fn register_session(connection: &Connection, on_away: &OnAway) -> bool {
+    let tell = |away| {
+        let on_away = on_away.clone();
+        move || on_away(away)
+    };
     let Some(session) = our_session(connection) else {
         return false;
     };
     let locked = tell(Away::ScreenLocked);
-    if connection
-        .add_match(
-            MatchRule::new_signal(SESSION, "Lock")
-                .with_sender(LOGIND)
-                .with_path(session.clone()),
-            move |_: (), _: &Connection, _: &dbus::Message| {
-                locked();
-                true
-            },
-        )
-        .is_err()
-    {
+    let Ok(lock) = connection.add_match(
+        MatchRule::new_signal(SESSION, "Lock")
+            .with_sender(LOGIND)
+            .with_path(session.clone()),
+        move |_: (), _: &Connection, _: &dbus::Message| {
+            locked();
+            true
+        },
+    ) else {
         return false;
-    }
+    };
     let (locked, switched) = (tell(Away::ScreenLocked), tell(Away::SwitchedOut));
     connection
         .add_match(
@@ -149,7 +178,13 @@ fn register_matches(connection: &Connection, on_away: &OnAway) -> bool {
                 true
             },
         )
-        .is_ok()
+        .map(|_| true)
+        // Taken out again, so that looking for the session again does not
+        // add a second one.
+        .unwrap_or_else(|_| {
+            let _ = connection.remove_match(lock);
+            false
+        })
 }
 
 /// The logind session this program runs in: the one its process belongs
