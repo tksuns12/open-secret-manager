@@ -74,6 +74,16 @@ impl Founding {
         }
         submit(node, self.genesis).await
     }
+
+    /// As [`Founding::commit`], stopping before genesis, as a founding
+    /// interrupted there does: for tests of what a device makes of such a
+    /// control database.
+    #[cfg(feature = "test-hooks")]
+    pub async fn commit_membership_only(self, node: &ControlNode) -> Result<()> {
+        node.initialize(BTreeMap::from([(self.device, self.node)]))
+            .await?;
+        Ok(())
+    }
 }
 
 /// Founds the vault's control plane on this device: a cluster with this

@@ -34,6 +34,11 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
 
+[features]
+# Hooks other crates' tests use to set up states the app reaches only
+# by an interruption or a writer of its files. Never in a build that ships.
+test-hooks = []
+
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }

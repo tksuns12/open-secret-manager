@@ -54,6 +54,7 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 winreg = "0.56"
 
 [dev-dependencies]
+osm-vault-peer = { path = "../../../crates/vault-peer", features = ["test-hooks"] }
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 rusqlite = { version = "0.41.1", default-features = false }
 tauri = { version = "2.0.0", features = ["test"] }

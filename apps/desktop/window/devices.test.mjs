@@ -179,3 +179,13 @@ test("a device whose keystore did not give it a network key says so in Devices, 
   assert.doesNotMatch(await panel.textContent(), /being set up/);
   assert.deepEqual(errors, []);
 });
+
+test("a device whose record of the vault's devices is gone says so and offers to start over from its copy", async () => {
+  const { page, errors } = await window.open("?devices&control-missing");
+  const panel = await openDevices(page);
+  await panel.locator(".control-missing").waitFor();
+  assert.match(await panel.textContent(), /takes in nothing your other devices send/);
+  await panel.getByRole("button", { name: "Start over from this device's copy" }).click();
+  await panel.getByLabel(/password/i).first().waitFor();
+  assert.deepEqual(errors, []);
+});

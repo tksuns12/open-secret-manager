@@ -2090,6 +2090,32 @@ fn every_backup_of_a_vault_with_notes_and_a_removed_device_checks_and_restores()
     }
 }
 
+/// A vault notes once that its devices keep a control plane: the note is
+/// none of its items, deleted or not, and a vault started over from it
+/// does not say so until it has one of its own.
+#[test]
+fn a_vault_notes_once_that_its_devices_keep_a_control_plane() {
+    let dir = tempdir().unwrap();
+    let (mut a, _) = Vault::create(dir.path().join("a.db"), "password").unwrap();
+    a.put(login("Kept")).unwrap();
+    assert!(!a.is_managed().unwrap());
+    assert!(a.note_managed().unwrap());
+    assert!(!a.note_managed().unwrap());
+    assert!(a.is_managed().unwrap());
+    // A note that says nothing, after it, does not take it back.
+    a.note(crate::CONTROL_ID, b"").unwrap();
+    assert!(a.is_managed().unwrap());
+    assert_eq!(a.list().unwrap().len(), 1);
+    assert!(a.deleted_items().unwrap().is_empty());
+    assert!(matches!(
+        a.delete(crate::CONTROL_ID, "0".repeat(64).as_str()),
+        Err(Error::InvalidItem(_))
+    ));
+    let (fork, _, _) = a.fork(dir.path().join("fork.db"), "password").unwrap();
+    assert!(!fork.is_managed().unwrap());
+    assert_eq!(fork.list().unwrap().len(), 1);
+}
+
 #[test]
 fn locked_vault_stages_revisions_and_applies_them_on_unlock() {
     let dir = tempdir().unwrap();

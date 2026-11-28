@@ -164,7 +164,8 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
             copy.unlock_with_recovery(&osm_vault_core::RecoveryKey::parse(&recovery_key).unwrap())
                 .unwrap();
             assert_eq!(copy.vault_id(), old_vault);
-            assert_eq!(copy.encrypted_revisions().unwrap().len(), 6);
+            // With the note that its devices kept a control plane.
+            assert_eq!(copy.encrypted_revisions().unwrap().len(), 7);
             assert_eq!(copy.versions("mail").unwrap().len(), 1);
         }
 

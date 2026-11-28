@@ -387,6 +387,8 @@ export const bridge: DesktopBridge = {
     if (invoke) return (await invoke("devices")) as DevicesInfo;
     // `?devices&keystore-refused`: the keystore did not give this device its network key.
     if (previewHasDevices() && previewAsks("keystore-refused")) return { setup: "keystore_unavailable", members: [], epoch: 0, quorum: 0 };
+    // `?devices&control-missing`: the vault's control plane is not on this device.
+    if (previewHasDevices() && previewAsks("control-missing")) return { setup: "control_missing", members: [], epoch: 0, quorum: 0 };
     if (!previewHasDevices()) return { setup: "none", members: [], epoch: 0, quorum: 0 };
     const members = (previewAsks("without-vote") ? previewDevices.members.map((member) => ({ ...member, votes: !member.votes, leader: !member.leader })) : previewDevices.members)
       // `?cut-off`: a voter that a change no device signed took out of the membership.

@@ -987,6 +987,14 @@ function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCan
   if (devices.setup === "joining") {
     return <div className="device-panel"><p className="review-hint">This device is joining a vault. It becomes a member once the vault's devices have enrolled it.</p></div>;
   }
+  if (devices.setup === "control_missing") {
+    return <div className="device-panel control-missing">
+      <p className="review-hint">This device holds no record of which devices belong to the vault, though the vault has other devices. It takes in nothing your other devices send, and cannot set that record up on its own: a device removed meanwhile could be taken for one of yours. Your vault works here as before. Start over from this device's copy to make a new vault of what it holds, then invite your other devices to it, and remove this device on one of them.</p>
+      {locked
+        ? <button className="generate-button" onClick={onUnlock}>Unlock to continue</button>
+        : <button className="generate-button" onClick={() => setRecovering(true)}>Start over from this device's copy</button>}
+    </div>;
+  }
   if (devices.setup === "keystore_unavailable" || devices.setup === "keystore_lost") {
     return <div className="device-panel keystore-refused"><p className="review-hint">{devices.setup === "keystore_lost" ? KEYSTORE_LOST : KEYSTORE_UNAVAILABLE}</p>{locked && <button className="generate-button" onClick={onUnlock}>Unlock</button>}</div>;
   }
@@ -1821,6 +1829,7 @@ function commandMessage(error: unknown, fallback: string): string {
   const code = (error as { code?: string } | null)?.code;
   if (code === "keystore_unavailable") return KEYSTORE_REFUSED;
   if (code === "keystore_lost") return KEYSTORE_LOST;
+  if (code === "control_missing") return "This device does not hold the vault's record of its devices · start over from this device's copy (Devices)";
   if (code === "conflict") return "This item changed since you opened it · reopen to edit";
   if (code === "unresolved") return "This item has conflicting versions · review them first";
   if (code === "missing_parent") return "That change builds on one this device has not received yet · sync first";

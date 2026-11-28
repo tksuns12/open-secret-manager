@@ -271,7 +271,7 @@ export type InviteQr = { side: number; path: string };
 
 /** The vault's devices as its committed membership records them. */
 export type DevicesInfo = {
-  setup: "none" | "unmanaged" | "paired-before" | "joining" | "ready" | "removed" | "keystore_unavailable" | "keystore_lost";
+  setup: "none" | "unmanaged" | "paired-before" | "joining" | "ready" | "removed" | "keystore_unavailable" | "keystore_lost" | "control_missing";
   thisDevice?: string;
   members: MemberInfo[];
   pending?: PendingChange;

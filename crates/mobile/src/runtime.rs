@@ -1361,7 +1361,9 @@ impl Runtime {
                     Ok(reconciled) => removed |= reconciled.removed,
                     Err(error) => failure = Some(error.to_string()),
                 }
-                if failure.is_none() && !removed && vault.is_unlocked() {
+                // A control state with no genesis, as one a writer of the
+                // phone's files put there, says nothing of who may write.
+                if failure.is_none() && !removed && vault.is_unlocked() && state.epoch > 0 {
                     match vault.process_staged() {
                         Ok(processed) => pending = Some(processed.pending),
                         Err(error) => failure = Some(error.to_string()),

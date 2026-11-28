@@ -738,7 +738,9 @@ fn a_vault_that_lost_a_device_starts_over_as_a_new_vault() {
             let state = a.state::<AppState>();
             let mut vault = state.vault.lock().await;
             let vault = vault.as_mut().unwrap();
-            assert_eq!(vault.encrypted_revisions().unwrap().len(), 2);
+            // Its two items, and the note that its devices keep a control
+            // plane.
+            assert_eq!(vault.encrypted_revisions().unwrap().len(), 3);
             vault.lock();
             vault.unlock(PASSWORD).unwrap();
         }
@@ -2176,5 +2178,255 @@ fn a_keystore_that_does_not_answer_is_named_where_device_management_cannot_start
             .unwrap();
         until_devices(&app, "ready", |info| info.setup == "ready").await;
         network::shutdown(&app).await;
+    });
+}
+
+/// Removes a device's control database, as whoever can write its folder can.
+fn take_control_database_away(dir: &Path) {
+    for name in [
+        "control.sqlite3",
+        "control.sqlite3-wal",
+        "control.sqlite3-shm",
+    ] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// A device of a vault with other devices whose control database is gone
+/// takes in nothing they sent, sets up no control plane of its own from its
+/// vault's authors, even with a row of a pair made before control planes
+/// put in its peer store, and offers to start over from its copy.
+#[test]
+fn a_device_whose_control_database_is_gone_takes_nothing_in_and_can_start_over() {
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a_app = shell(a_dir.path());
+    let codes = record(&a_app, "pairing-code");
+    let finished = record(&a_app, "pairing-finished");
+    let a = a_app.handle().clone();
+    let b_path = b_dir.path().to_owned();
+    tauri::async_runtime::block_on(async move {
+        crate::create_vault(PASSWORD.into(), a.state(), a.clone())
+            .await
+            .unwrap();
+        put(&a, "Shared").await;
+        let b_app = shell(&b_path);
+        let b = b_app.handle().clone();
+        pair(&a, &codes, &finished, 0, &b, Some(PASSWORD)).await;
+        eventually(&b, &["Shared"]).await;
+        until_devices(&a, "two members", |info| {
+            info.members.len() == 2 && info.pending.is_none()
+        })
+        .await;
+
+        // B is locked when A writes again: what reaches it waits there.
+        crate::lock_vault(b.state()).await.unwrap();
+        put(&a, "While B was locked").await;
+        network::sync_now(a.clone()).await.unwrap();
+        let staged = {
+            let state = b.state::<AppState>();
+            let vault = state.vault.lock().await;
+            vault.as_ref().unwrap().staged_revision_ids().unwrap().len()
+        };
+        assert!(staged > 0);
+        network::shutdown(&b).await;
+        drop(b_app);
+
+        // Its control database is taken away, the vault's note that its
+        // devices keep a control plane taken out of its file, and a row of
+        // an old pair put in its peer store.
+        take_control_database_away(&b_path);
+        rusqlite::Connection::open(b_path.join("vault.sqlite3"))
+            .unwrap()
+            .execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS revisions_no_delete;
+                 DELETE FROM heads WHERE item_id = '{id}';
+                 DELETE FROM revisions WHERE item_id = '{id}';",
+                id = osm_vault_core::CONTROL_ID
+            ))
+            .unwrap();
+        rusqlite::Connection::open(b_path.join("peers.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO peers(device_id, public_key, transport_pin, address, paired_at)
+                 VALUES (?1, ?2, ?3, NULL, 1)",
+                rusqlite::params![[7_u8; 16], [7_u8; 32], [8_u8; 32]],
+            )
+            .unwrap();
+        let b_app = shell(&b_path);
+        let b = b_app.handle().clone();
+        crate::unlock_vault(PASSWORD.into(), b.state(), b.clone())
+            .await
+            .unwrap();
+        assert!(crate::rows_changed(b.state()).await.unwrap());
+        assert_eq!(devices(&b).await.setup, "control_missing");
+        assert!(!b_path.join("control.sqlite3").exists());
+        assert_eq!(titles(&b).await, ["Shared"]);
+        for refused in [
+            network::found_control_plane(b.clone()).await.err().unwrap(),
+            network::start_invite(true, None, b.state(), b.clone())
+                .await
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(refused.code, "control_missing");
+        }
+
+        // The owner confirms the warning, and the vault locks: the next
+        // unlock still takes nothing in, as the vault now says its devices
+        // keep a control plane.
+        crate::confirm_rows_changed(b.state()).await.unwrap();
+        crate::lock_vault(b.state()).await.unwrap();
+        crate::unlock_vault(PASSWORD.into(), b.state(), b.clone())
+            .await
+            .unwrap();
+        assert_eq!(devices(&b).await.setup, "control_missing");
+        assert_eq!(titles(&b).await, ["Shared"]);
+        assert_eq!(
+            network::found_control_plane(b.clone())
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "control_missing"
+        );
+
+        // Starting over makes a new vault of what it holds, with itself
+        // its only member.
+        network::recover_vault(PASSWORD.into(), b.state(), b.clone())
+            .await
+            .unwrap();
+        let info = devices(&b).await;
+        assert_eq!((info.setup, info.members.len()), ("ready", 1));
+        assert_eq!(titles(&b).await, ["Shared"]);
+        network::shutdown(&b).await;
+        network::shutdown(&a).await;
+    });
+}
+
+/// A vault never shared, whose control database is gone, sets one up again
+/// at the next unlock: its one author is itself.
+#[test]
+fn a_vault_of_one_device_whose_control_database_is_gone_sets_it_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    tauri::async_runtime::block_on(async move {
+        let app = shell(&path);
+        let handle = app.handle().clone();
+        crate::create_vault(PASSWORD.into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+        until_devices(&handle, "ready", |info| info.setup == "ready").await;
+        network::shutdown(&handle).await;
+        drop(app);
+        take_control_database_away(&path);
+        let app = shell(&path);
+        let handle = app.handle().clone();
+        crate::unlock_vault(PASSWORD.into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+        until_devices(&handle, "ready again", |info| info.setup == "ready").await;
+        network::shutdown(&handle).await;
+    });
+}
+
+/// Unlocks the vault of `app` without what an unlock then does for its
+/// devices, as a test that sets something up before the real unlock needs.
+async fn unlock_quietly(app: &AppHandle<MockRuntime>) {
+    let state = app.state::<AppState>();
+    let mut vault = state.vault.lock().await;
+    vault.as_mut().unwrap().unlock(PASSWORD).unwrap();
+}
+
+/// A control database put in place of a device's, holding a membership and
+/// no genesis: of a vault with other devices it is not taken for the
+/// vault's control plane, and nothing received is judged against it; of a
+/// vault of one device it is a founding to finish.
+#[test]
+fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device() {
+    let (a_dir, b_dir, c_dir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let a_app = shell(a_dir.path());
+    let codes = record(&a_app, "pairing-code");
+    let finished = record(&a_app, "pairing-finished");
+    let a = a_app.handle().clone();
+    let (b_path, c_path) = (b_dir.path().to_owned(), c_dir.path().to_owned());
+    tauri::async_runtime::block_on(async move {
+        crate::create_vault(PASSWORD.into(), a.state(), a.clone())
+            .await
+            .unwrap();
+        put(&a, "Shared").await;
+        let b_app = shell(&b_path);
+        let b = b_app.handle().clone();
+        pair(&a, &codes, &finished, 0, &b, Some(PASSWORD)).await;
+        eventually(&b, &["Shared"]).await;
+        crate::lock_vault(b.state()).await.unwrap();
+        put(&a, "While B was locked").await;
+        network::sync_now(a.clone()).await.unwrap();
+        network::shutdown(&b).await;
+        drop(b_app);
+
+        // B's control database is replaced by one with B alone and no
+        // genesis.
+        take_control_database_away(&b_path);
+        let b_app = shell(&b_path);
+        let b = b_app.handle().clone();
+        unlock_quietly(&b).await;
+        network::found_without_genesis(&b).await;
+        network::shutdown(&b).await;
+        drop(b_app);
+        let b_app = shell(&b_path);
+        let b = b_app.handle().clone();
+        // As the app starts: the database's node runs.
+        network::start(&b);
+        for _ in 0..100 {
+            if network::control_running(&b).await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(network::control_running(&b).await);
+        crate::unlock_vault(PASSWORD.into(), b.state(), b.clone())
+            .await
+            .unwrap();
+        assert_eq!(devices(&b).await.setup, "control_missing");
+        assert!(!network::control_running(&b).await);
+        assert_eq!(titles(&b).await, ["Shared"]);
+        network::shutdown(&b).await;
+        network::shutdown(&a).await;
+
+        // A vault of one device whose founding stopped before genesis
+        // finishes it at the next unlock.
+        let c_app = shell(&c_path);
+        let c = c_app.handle().clone();
+        crate::create_vault(PASSWORD.into(), c.state(), c.clone())
+            .await
+            .unwrap();
+        network::shutdown(&c).await;
+        drop(c_app);
+        take_control_database_away(&c_path);
+        let c_app = shell(&c_path);
+        let c = c_app.handle().clone();
+        unlock_quietly(&c).await;
+        network::found_without_genesis(&c).await;
+        network::shutdown(&c).await;
+        drop(c_app);
+        let c_app = shell(&c_path);
+        let c = c_app.handle().clone();
+        network::start(&c);
+        for _ in 0..100 {
+            if network::control_running(&c).await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(network::control_running(&c).await);
+        crate::unlock_vault(PASSWORD.into(), c.state(), c.clone())
+            .await
+            .unwrap();
+        until_devices(&c, "the founding finished", |info| info.setup == "ready").await;
+        network::shutdown(&c).await;
     });
 }

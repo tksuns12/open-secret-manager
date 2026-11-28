@@ -157,6 +157,11 @@ pub struct Network {
     /// `keystore_lost`. Said in Devices, in place of a setup that never
     /// comes.
     keystore_refused: StdMutex<Option<&'static str>>,
+    /// The vault's devices agree on its membership through a control plane
+    /// that this device does not hold: its control database is gone, or
+    /// holds no genesis. It then judges nothing received and does not set
+    /// one up from the vault's authors; starting over is what it offers.
+    control_missing: AtomicBool,
 }
 
 struct InviteState {
@@ -216,7 +221,12 @@ impl Network {
             syncing: AtomicBool::new(false),
             sync_generation: AtomicU64::new(0),
             keystore_refused: StdMutex::new(None),
+            control_missing: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn control_missing(&self) -> bool {
+        self.control_missing.load(Ordering::SeqCst)
     }
 
     /// Notes whether setting up or starting the control plane came to
@@ -859,7 +869,14 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
                 Ok(reconciled) => removed |= reconciled.removed,
                 Err(error) => failure = Some(error.to_string()),
             }
-            if failure.is_none() && !removed && vault.is_unlocked() {
+            // A control state with no genesis says nothing of who may
+            // write, nor does one the device does not take for the vault's.
+            if failure.is_none()
+                && !removed
+                && vault.is_unlocked()
+                && state.epoch > 0
+                && !net.control_missing()
+            {
                 match vault.process_staged() {
                     Ok(processed) => {
                         vault_changed = processed.applied > 0 || processed.quarantined > 0;
@@ -877,6 +894,16 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
                     app_state.rows_seen.keep_up(vault);
                 }
                 grants = control::grant_requests(vault, &state).unwrap_or_default();
+                // Once in a control plane, the vault says so, for every
+                // device it reaches: one of them whose control database is
+                // gone is then not taken for a pair made before them. The
+                // leader writes it, so that one device does, once.
+                if state.epoch > 0
+                    && control.node.current_leader() == Some(control.device)
+                    && vault.note_managed().unwrap_or(false)
+                {
+                    app_state.rows_seen.keep_up(vault);
+                }
             }
         }
     }
@@ -1025,7 +1052,13 @@ pub async fn set_relay<R: Runtime>(
 /// Founds the vault's control plane with this device as its first member.
 async fn found<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
     let founded = found_control(app).await;
-    network(app).note_keystore(founded)
+    let net = network(app);
+    if founded.is_ok() {
+        // This device now holds the vault's control plane: a new vault's,
+        // after starting over.
+        net.control_missing.store(false, Ordering::SeqCst);
+    }
+    net.note_keystore(founded)
 }
 
 async fn found_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
@@ -1075,20 +1108,149 @@ async fn paired_before<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// a vault that was never paired is founded here without asking.
 async fn ensure_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> {
     let net = network(app);
-    if let Some(control) = net.control().await {
-        // Founding was interrupted before genesis: finish it.
-        let joining = net.join.lock().await.is_some();
+    net.control_missing.store(false, Ordering::SeqCst);
+    let joining = net.join.lock().await.is_some();
+    let mut running = net.control().await;
+    // A control database there that did not start at launch, as when the
+    // keystore did not answer then, is started again: that founds nothing.
+    if running.is_none() && !joining && !net.is_removed() && net.control_path().exists() {
+        running = restart_control(app).await;
+    }
+    if let Some(control) = running {
+        // Founding was interrupted before genesis: finish it, as this
+        // device may set one up alone, or the owner chose to for a pair
+        // made before control planes. Otherwise this genesis-less database
+        // is not the vault's control plane.
         if control.node.state().epoch == 0 && !joining {
+            let owner_chose = paired_before(app).await;
+            if !may_found(app, owner_chose).await {
+                // Its node is not the vault's control plane: it stops, and
+                // takes nothing in.
+                if let Some(control) = net.control.lock().await.take() {
+                    control.stop().await;
+                }
+                mark_control_missing(app).await;
+                return None;
+            }
             let _ = found(app).await;
         }
         return Some(control);
     }
     // A removed device still holds its vault but belongs to no control
     // plane; it must not found one for a vault that is not its to run.
-    if net.is_removed() || net.join.lock().await.is_some() || paired_before(app).await {
+    if net.is_removed() || joining {
+        return None;
+    }
+    // A control database there that would not start, as a later version's:
+    // what arrived waits for it, unjudged.
+    if net.control_path().exists() {
+        return None;
+    }
+    // A pair made before control planes waits for the owner to choose
+    // which device sets one up, unless the vault says it has one.
+    if paired_before(app).await && !is_managed(app).await {
+        return None;
+    }
+    if !may_found(app, false).await {
+        mark_control_missing(app).await;
         return None;
     }
     found(app).await.ok()
+}
+
+/// Starts the control database this device has, founding nothing.
+async fn restart_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> {
+    let (vault_id, device) = {
+        let app_state = app.state::<AppState>();
+        let vault = app_state.vault.lock().await;
+        let vault = vault.as_ref().filter(|vault| vault.is_unlocked())?;
+        (vault.vault_id(), device_id_from_bytes(vault.device_id()?))
+    };
+    start_control(app, vault_id, device).await.ok()
+}
+
+/// This device holds no control plane of a vault with other devices: it
+/// takes nothing in, and the vault says from now on that its devices keep
+/// one, so that the owner confirming rows taken out of its file, the note
+/// among them, does not have the next unlock take it for a pair made
+/// before control planes.
+async fn mark_control_missing<R: Runtime>(app: &AppHandle<R>) {
+    network(app).control_missing.store(true, Ordering::SeqCst);
+    let app_state = app.state::<AppState>();
+    let mut vault = app_state.vault.lock().await;
+    if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
+        if vault.note_managed().unwrap_or(false) {
+            app_state.rows_seen.keep_up(vault);
+        }
+    }
+}
+
+/// Whether a control plane runs on this device, for tests.
+#[cfg(test)]
+pub(crate) async fn control_running<R: Runtime>(app: &AppHandle<R>) -> bool {
+    network(app).control().await.is_some()
+}
+
+/// Starts this device's control plane as a founding stopped before genesis
+/// leaves it, whatever the vault is: for tests of a control database a
+/// writer of the folder put there.
+#[cfg(test)]
+pub(crate) async fn found_without_genesis<R: Runtime>(app: &AppHandle<R>) {
+    let net = network(app);
+    let (vault_id, device, founding) = {
+        let app_state = app.state::<AppState>();
+        let vault = app_state.vault.lock().await;
+        let mut peers = net.peers.lock().await;
+        let vault = vault.as_ref().filter(|vault| vault.is_unlocked()).unwrap();
+        let founding = control::Founding::prepare(vault, &mut peers).unwrap();
+        (
+            vault.vault_id(),
+            device_id_from_bytes(vault.device_id().unwrap()),
+            founding,
+        )
+    };
+    let control = start_control(app, vault_id, device).await.unwrap();
+    founding
+        .commit_membership_only(&control.node)
+        .await
+        .unwrap();
+}
+
+/// Whether the unlocked vault says its devices agree on its membership
+/// through a control plane, or cannot be taken at its word that they do
+/// not: a file whose rows were taken out may have lost the note.
+async fn is_managed<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let app_state = app.state::<AppState>();
+    let vault = app_state.vault.lock().await;
+    vault
+        .as_ref()
+        .filter(|vault| vault.is_unlocked())
+        .is_some_and(says_managed)
+}
+
+fn says_managed(vault: &osm_vault_core::Vault) -> bool {
+    vault.rows_changed() || vault.is_managed().unwrap_or(true)
+}
+
+/// Whether this device may set the vault's control plane up from the
+/// authors its vault holds: when it is the vault's one author, as in a
+/// vault never shared, where no author can be stale; or, with
+/// `owner_chose`, for a pair made before control planes, which the vault
+/// does not say has one. A vault of other devices whose control database
+/// is gone may hold an author the others removed while it was locked.
+async fn may_found<R: Runtime>(app: &AppHandle<R>, owner_chose: bool) -> bool {
+    let app_state = app.state::<AppState>();
+    let vault = app_state.vault.lock().await;
+    let Some(vault) = vault.as_ref().filter(|vault| vault.is_unlocked()) else {
+        return false;
+    };
+    let Some(device) = vault.device_id() else {
+        return false;
+    };
+    let alone = vault
+        .authorized_devices()
+        .is_ok_and(|authors| authors.iter().all(|(author, _)| *author == device));
+    alone || (owner_chose && !says_managed(vault))
 }
 
 /// After this device creates a vault: its control plane starts with this
@@ -1110,6 +1272,9 @@ pub async fn after_unlock<R: Runtime>(app: &AppHandle<R>) {
         // plane to judge against: what arrived waits, unjudged. Joining
         // and resetting judge it when they finish.
         None if network(app).control_path().exists() => {}
+        // The vault's devices agree on its membership elsewhere: nothing
+        // here can say who may write.
+        None if network(app).control_missing() => {}
         None => {
             // No control plane yet, so no membership to judge against.
             let app_state = app.state::<AppState>();
@@ -1361,7 +1526,10 @@ pub struct DevicesInfo {
     /// `none`: no vault. `unmanaged`: a vault without device management,
     /// set up at the next unlock. `paired-before`: paired by an older
     /// build; the owner chooses which device sets management up. `joining`,
-    /// `ready`, or `removed`. `keystore_unavailable` or `keystore_lost`:
+    /// `ready`, or `removed`. `control_missing`: the vault has other
+    /// devices and this device holds no control plane of theirs: it takes
+    /// nothing in and offers to start over.
+    /// `keystore_unavailable` or `keystore_lost`:
     /// the system's keystore did not give this device its network key, so
     /// management could not be set up or started.
     pub(crate) setup: &'static str,
@@ -1446,6 +1614,9 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
     };
     if has_vault && net.is_removed() {
         return Ok(empty("removed"));
+    }
+    if has_vault && net.control_missing() {
+        return Ok(empty("control_missing"));
     }
     let Some(control) = net.control().await else {
         return Ok(empty(if !has_vault {
@@ -1536,6 +1707,12 @@ async fn member_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, 
     if net.is_removed() {
         return Err(network_error(osm_vault_peer::Error::Removed));
     }
+    if net.control_missing() {
+        return Err(CommandError {
+            code: "control_missing",
+            message: "this device does not hold the vault's control plane: start over from this device's copy".into(),
+        });
+    }
     if let Some(control) = net.control().await {
         return Ok(control);
     }
@@ -1561,6 +1738,12 @@ pub async fn found_control_plane<R: Runtime>(app: AppHandle<R>) -> Result<(), Co
         return Err(CommandError {
             code: "already_managed",
             message: "device management is already set up or being joined".into(),
+        });
+    }
+    if !may_found(&app, true).await {
+        return Err(CommandError {
+            code: "control_missing",
+            message: "this vault's devices already agree on its membership through a control plane this device does not hold: start over from this device's copy".into(),
         });
     }
     found(&app).await.map(|_| ())
@@ -1663,7 +1846,9 @@ pub async fn recover_vault<R: Runtime>(
     if net.is_removed() {
         return Err(network_error(osm_vault_peer::Error::Removed));
     }
-    if net.control().await.is_none() {
+    // A device whose control plane is missing starts over from its own
+    // copy: there is no committed state here to take in first.
+    if net.control().await.is_none() && !net.control_missing() {
         return Err(CommandError {
             code: "unmanaged",
             message: "this vault has no other devices to start over from".into(),
@@ -1716,7 +1901,7 @@ pub async fn recover_vault<R: Runtime>(
     // Take in whatever committed state and received revisions this device
     // already has, then stop taking part in the old vault.
     if let Some(control) = net.control().await {
-        if !net.is_removed() {
+        if !net.is_removed() && !net.control_missing() {
             maintain(&app, &control).await;
         }
     }
@@ -1783,6 +1968,9 @@ pub async fn recover_vault<R: Runtime>(
     };
     crate::idle::arm_backstop(&app);
     net.removed.store(false, Ordering::SeqCst);
+    // The new vault is this device's alone: nothing of the old one's
+    // control plane is missing from it.
+    net.control_missing.store(false, Ordering::SeqCst);
     update_status(&app, |status| {
         *status = SyncStatus {
             state: "local",

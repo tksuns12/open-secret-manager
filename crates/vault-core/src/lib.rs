@@ -22,7 +22,7 @@ pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
 pub use storage::{
     verify_pairing_signature, EncryptedRevision, EnrollmentMaterial, PendingDevice, Vault,
-    BACKUPS_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
+    BACKUPS_ID, CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
 };
 pub use util::{
     generate_password, totp_code, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,

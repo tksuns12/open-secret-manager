@@ -141,8 +141,17 @@ pub const BACKUPS_ID: &str = "osm-backups";
 /// it, and it is never listed.
 pub const RELAY_ID: &str = "osm-relay";
 
+/// The item ID under which a vault keeps that its devices agree on its
+/// membership through a control plane (since 2026-11-28): a deletion the
+/// leader of a control plane writes, or a desktop that finds itself without
+/// the control plane of a vault with other devices, whose content is
+/// `{"saved_at": <seconds>}`. A device whose control database is gone then
+/// is not taken for one of a pair made before control planes. Like
+/// [`BACKUPS_ID`], no item may take it, and it is never listed.
+pub const CONTROL_ID: &str = "osm-control";
+
 /// The item IDs the vault keeps notes of its own under.
-pub(crate) const RESERVED_IDS: [&str; 2] = [BACKUPS_ID, RELAY_ID];
+pub(crate) const RESERVED_IDS: [&str; 3] = [BACKUPS_ID, RELAY_ID, CONTROL_ID];
 
 /// Longest relay code the vault keeps.
 const MAX_RELAY_CODE: usize = 1024;
@@ -1748,7 +1757,7 @@ impl Vault {
         self.key()?;
         let mut statement = self.connection.prepare(
             "SELECT h.item_id FROM heads h JOIN revisions r ON r.revision=h.revision \
-             WHERE h.item_id NOT IN (?1, ?2) GROUP BY h.item_id HAVING MIN(h.tombstone)=1 \
+             WHERE h.item_id NOT IN (?1, ?2, ?3) GROUP BY h.item_id HAVING MIN(h.tombstone)=1 \
              ORDER BY MAX(r.rowid) DESC",
         )?;
         let ids = statement
@@ -1837,7 +1846,7 @@ impl Vault {
     pub fn list(&self) -> Result<Vec<ItemSummary>> {
         self.key()?;
         let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2) \
+            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
              ORDER BY item_id",
         )?;
         let ids = statement
@@ -1853,7 +1862,7 @@ impl Vault {
     pub fn password_health(&self) -> Result<crate::health::PasswordHealth> {
         self.key()?;
         let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2) \
+            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
              ORDER BY item_id",
         )?;
         let ids = statement
@@ -1867,6 +1876,32 @@ impl Vault {
             check.add(&self.get(id)?.item);
         }
         Ok(check.finish())
+    }
+
+    /// Notes that the vault's devices agree on its membership through a
+    /// control plane ([`CONTROL_ID`]), unless the vault already says so.
+    /// Whether it wrote the note.
+    pub fn note_managed(&mut self) -> Result<bool> {
+        if self.is_managed()? {
+            return Ok(false);
+        }
+        let plaintext = version_plaintext(None, Some(now()))?;
+        self.note(CONTROL_ID, &plaintext)?;
+        Ok(true)
+    }
+
+    /// Whether the vault says its devices agree on its membership through a
+    /// control plane ([`CONTROL_ID`]): whether it holds any revision under
+    /// that ID, whatever later ones say. Once one is there it stays, as
+    /// revisions are never changed or taken out but by a writer of the file,
+    /// which the next unlock finds ([`Vault::rows_changed`]).
+    pub fn is_managed(&self) -> Result<bool> {
+        self.key()?;
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE item_id=?)",
+            [CONTROL_ID],
+            |row| row.get(0),
+        )?)
     }
 
     /// Notes in the vault that this device saved a backup now, for its other
@@ -1938,7 +1973,7 @@ impl Vault {
 
     /// Writes a note of the vault's own under the reserved `id`: a deletion
     /// holding `plaintext`, following the notes there now.
-    fn note(&mut self, id: &str, plaintext: &[u8]) -> Result<RevisionInfo> {
+    pub(crate) fn note(&mut self, id: &str, plaintext: &[u8]) -> Result<RevisionInfo> {
         self.key()?;
         let mut heads = head_ids(&self.connection, id)?;
         heads.truncate(MAX_PARENTS);
