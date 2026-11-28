@@ -2,6 +2,8 @@
 # hold text that tests compare byte for byte, and scripts need LF.
 * text=auto eol=lf
 *.sqlite3 binary
+# Fuzz inputs are bytes, kept as the fuzzer found them.
+fuzz/corpus/** binary
 *.png binary
 *.ico binary
 *.icns binary

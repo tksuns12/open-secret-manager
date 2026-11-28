@@ -589,7 +589,7 @@ enum Channel {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Open {
+pub(crate) struct Open {
     version: u16,
     vault_id: [u8; 32],
     channel: Channel,
@@ -600,7 +600,7 @@ struct Open {
 }
 
 #[derive(Serialize, Deserialize)]
-enum OpenReply {
+pub(crate) enum OpenReply {
     Welcome {
         roster: Vec<MemberContact>,
     },

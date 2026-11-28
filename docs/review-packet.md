@@ -136,9 +136,11 @@ the first time it asks for a site's passkeys.
 - Frozen formats: files every build reads, in each crate's `fixtures/`.
 - Property tests on every parser that takes outside input, and crash tests
   that kill a process writing to a vault (Phase 6a stop 2); coverage-guided
-  fuzzing of seven of those parsers, `scripts/fuzz.sh` (Phase 13; a site's
-  passkey options since Phase 18), with the
-  inputs it has found kept in `fuzz/corpus/` (Phase 14).
+  fuzzing of eleven targets over those parsers, `scripts/fuzz.sh` (Phase 13;
+  a site's passkey options since Phase 18; since 2026-11-28 also the
+  members' opening exchange, an inviter's last answer, the relay's messages
+  and code, the control-plane JSON, a backup file, and a vault file), with
+  the inputs it has found kept in `fuzz/corpus/` (Phase 14).
 - The release scripts and the reproducibility check: see
   [release.md](release.md).
 

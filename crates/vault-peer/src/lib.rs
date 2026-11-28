@@ -25,6 +25,11 @@ mod session;
 mod transport;
 pub mod wire;
 
+/// Hooks for the fuzz targets (`fuzz/`). Never in a build that ships.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 pub use control::Voting;
 pub use error::{Error, Result};
 pub use keystore::{Keystore, KeystoreError, MemoryKeystore, NoKeystore};

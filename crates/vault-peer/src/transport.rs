@@ -152,7 +152,7 @@ const LINGER: Duration = Duration::from_secs(2);
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(MAX_INVITATION_TTL_SECS);
 
 #[derive(Serialize, Deserialize)]
-enum PairingReply {
+pub(crate) enum PairingReply {
     Declined,
     /// The enrollment was proposed and the vault's devices accepted it.
     Enrollment(EnrollmentGrant),

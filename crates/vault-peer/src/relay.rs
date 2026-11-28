@@ -183,7 +183,7 @@ impl RelayCode {
 }
 
 #[derive(Serialize, Deserialize)]
-enum ToRelay {
+pub(crate) enum ToRelay {
     Register {
         version: u16,
         token: [u8; 32],
@@ -197,7 +197,7 @@ enum ToRelay {
 }
 
 #[derive(Serialize, Deserialize)]
-enum FromRelay {
+pub(crate) enum FromRelay {
     Registered,
     /// The token or the version is not the relay's.
     Refused,

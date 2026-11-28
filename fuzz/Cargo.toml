@@ -16,9 +16,11 @@ libfuzzer-sys = "0.4"
 osm-browser-link = { path = "../crates/browser-link" }
 osm-origin = { path = "../crates/origin" }
 osm-vault-core = { path = "../crates/vault-core" }
-osm-vault-peer = { path = "../crates/vault-peer" }
+osm-vault-membership = { path = "../crates/vault-membership" }
+osm-vault-peer = { path = "../crates/vault-peer", features = ["test-hooks"] }
 serde = "1"
 serde_json = "1"
+tempfile = "3"
 
 [workspace]
 members = ["."]
@@ -77,6 +79,34 @@ bench = false
 [[bin]]
 name = "passkey_options"
 path = "fuzz_targets/passkey_options.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "member_messages"
+path = "fuzz_targets/member_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_rpc"
+path = "fuzz_targets/control_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup"
+path = "fuzz_targets/backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_file"
+path = "fuzz_targets/vault_file.rs"
 test = false
 doc = false
 bench = false

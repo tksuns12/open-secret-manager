@@ -20,7 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 [ $# -gt 0 ] && shift
-targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options}
+targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file}
 
 python3 - <<'EOF'
 import json, os
@@ -78,6 +78,20 @@ seed("passkey_options", "passkey", bytes([4]) + json.dumps(passkeys["passkey"]).
 seed("import", "chrome", b"\x01name,url,username,password,note\nBank,https://bank.example,a,p,\"multi\nline\"\n")
 seed("import", "firefox", b"\x02url,username,password,httpRealm,formActionOrigin,guid,timeCreated,timeLastUsed,timePasswordChanged\n"
      b"https://bank.example,a,p,,https://bank.example,{x},1,2,3\n")
+for frozen in ["crates/vault-peer/fixtures/members.json", "crates/vault-peer/fixtures/pairing-replies.json"]:
+    for name, value in json.load(open(frozen)).items():
+        if isinstance(value, dict) and "body" in value:
+            seed("member_messages", f"{os.path.basename(frozen)}-{name}", bytes.fromhex(value["body"]))
+control = json.load(open("crates/vault-membership/fixtures/vectors.json"))
+for index, reply in enumerate(control["stored_and_sent"]["replies"]):
+    seed("control_rpc", f"reply-{index}", reply)
+for name, request in control["requests"].items():
+    entry = json.loads(request["as_log_entry"])
+    if "Request" in entry:
+        seed("control_rpc", f"submit-{name}", json.dumps({"Submit": entry["Request"]}))
+seed("backup", "format-8", open("crates/vault-core/fixtures/format-8/backup.json", "rb").read())
+for format in range(1, 9):
+    seed("vault_file", f"format-{format}", open(f"crates/vault-core/fixtures/format-{format}/vault.sqlite3", "rb").read())
 EOF
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it
