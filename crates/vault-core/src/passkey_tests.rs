@@ -1342,9 +1342,11 @@ fn same_credential_id_across_rps_matches_and_removes_by_rp_id_and_counter_advanc
 }
 
 /// `members.linode.com` is a public suffix (the list's private section),
-/// so a page on a host under it is another site than `linode.com`, and may
-/// not use that domain's passkeys; browsers refuse such an RP ID. Its own
-/// host it may use.
+/// so a page on a host under it, or on the suffix itself, is another site
+/// than `linode.com`, and may not use that domain's passkeys, as the HTML
+/// standard's rule of a registrable domain suffix has it. Its own host it
+/// may use. So for wildcard and exception rules, and for the logins a
+/// passkey of the domain may go on.
 #[test]
 fn a_page_under_a_nested_public_suffix_is_not_the_domain_above_it() {
     let tenant = page("https://li1-2.members.linode.com");
@@ -1358,4 +1360,34 @@ fn a_page_under_a_nested_public_suffix_is_not_the_domain_above_it() {
         "linode.com",
         &page("https://cloud.linode.com")
     ));
+    assert!(!rp_id_allowed(
+        "linode.com",
+        &page("https://members.linode.com")
+    ));
+
+    // `*.kawasaki.jp` makes `nakahara.kawasaki.jp` a public suffix.
+    let wildcard = page("https://www.nakahara.kawasaki.jp");
+    assert!(rp_id_allowed("www.nakahara.kawasaki.jp", &wildcard));
+    assert!(!rp_id_allowed("kawasaki.jp", &wildcard));
+    // `!city.kawasaki.jp` makes `city.kawasaki.jp` a domain of its own,
+    // whose public suffix is `kawasaki.jp`: another site.
+    for host in ["https://city.kawasaki.jp", "https://www.city.kawasaki.jp"] {
+        assert!(rp_id_allowed("city.kawasaki.jp", &page(host)), "{host}");
+        assert!(!rp_id_allowed("kawasaki.jp", &page(host)), "{host}");
+    }
+
+    let (_dir, mut vault) = vault();
+    let mut tenant = Item::new("Tenant");
+    tenant.url = "https://li1-2.members.linode.com/".into();
+    vault.put(tenant).unwrap();
+    let mut cloud = Item::new("Cloud");
+    cloud.url = "https://cloud.linode.com/".into();
+    let cloud = vault.put(cloud).unwrap().item_id;
+    let on_site = vault
+        .logins_for_site("linode.com")
+        .unwrap()
+        .into_iter()
+        .map(|item| item.id)
+        .collect::<Vec<_>>();
+    assert_eq!(on_site, [cloud]);
 }

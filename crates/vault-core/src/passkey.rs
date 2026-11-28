@@ -426,17 +426,21 @@ pub fn rp_id_valid(rp_id: &str) -> bool {
     rp_id.len() <= 253 && labels().all(label_valid) && !numeric && psl::domain_str(rp_id).is_some()
 }
 
-/// Whether a page of `origin` may use passkeys for `rp_id`: the origin's
-/// host is the RP ID itself, or a name under it.
+/// Whether a page of `origin` may use passkeys for `rp_id`: the RP ID is
+/// one a passkey may be for, and the origin's host is it, or a name under
+/// it of the same site (see `on_site`).
 pub fn rp_id_allowed(rp_id: &str, origin: &Origin) -> bool {
     rp_id_valid(rp_id) && on_site(origin.host(), rp_id)
 }
 
-/// Whether `host` is the site `rp_id`, or a name under it. A domain at or
-/// above the host's own public suffix is another site, as `linode.com` is
-/// for a page under `members.linode.com`, which the public suffix list
-/// names: the rule of a registrable domain suffix in the HTML standard,
-/// which browsers keep to for an RP ID.
+/// Whether `host` is the site `rp_id`, or a name under it of the same
+/// site. A domain at or above the host's own public suffix is another
+/// site: `linode.com` for a page under `members.linode.com`, a suffix of
+/// the list's private section, or of that suffix itself. So the HTML
+/// standard's rule of a registrable domain suffix has it. Where an
+/// exception rule of the list makes the host's public suffix a domain of
+/// its own, as `kawasaki.jp` is for `city.kawasaki.jp`, that rule is not
+/// defined; this refuses, as the two are different sites.
 fn on_site(host: &str, rp_id: &str) -> bool {
     if host == rp_id {
         return true;
