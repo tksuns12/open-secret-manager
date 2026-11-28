@@ -1199,6 +1199,54 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
         ),
         Err(MobileError::NotForThisPage)
     ));
+
+    // `members.linode.com` is a public suffix, so a login on a host under
+    // it is another site than `linode.com`: it is not offered for a passkey
+    // of `linode.com`, and one may not go on it, though it may on one of
+    // `linode.com`'s own.
+    let login = |title: &str, url: &str| {
+        device
+            .create_item(ItemDraft {
+                title: title.into(),
+                kind: ItemKind::Login,
+                username: "someone".into(),
+                url: url.into(),
+                notes: String::new(),
+                favorite: false,
+                password: Some("pw".into()),
+                one_time_code_secret: None,
+                card: None,
+            })
+            .unwrap()
+    };
+    let tenant = login("Tenant", "https://li1-2.members.linode.com/login");
+    let own = login("Own", "https://linode.com/login");
+    let cloud = PasskeyCaller::Page {
+        origin: "https://cloud.linode.com/".into(),
+        client_data_hash: None,
+    };
+    let offered = device
+        .passkey_creation(creation("linode.com", &[]), cloud.clone())
+        .unwrap()
+        .logins
+        .into_iter()
+        .map(|login| login.id)
+        .collect::<Vec<_>>();
+    assert_eq!(offered, std::slice::from_ref(&own));
+    assert!(matches!(
+        device.create_passkey(
+            creation("linode.com", &[]),
+            cloud.clone(),
+            true,
+            Some(tenant.clone()),
+        ),
+        Err(MobileError::NotForThisPage)
+    ));
+    assert!(device.item(tenant).unwrap().passkeys.is_empty());
+    device
+        .create_passkey(creation("linode.com", &[]), cloud, true, Some(own.clone()))
+        .unwrap();
+    assert_eq!(device.item(own).unwrap().passkeys.len(), 1);
 }
 
 #[test]

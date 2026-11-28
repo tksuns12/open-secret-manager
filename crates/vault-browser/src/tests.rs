@@ -1331,6 +1331,60 @@ async fn passkey_sign_in_with_allow_credentials_does_not_probe_holds_and_bound_t
     let _ = &mut vault;
 }
 
+/// `members.linode.com` is a public suffix, so a login on a host under it
+/// is another site than `linode.com`: a passkey that a page of
+/// `cloud.linode.com` makes for `linode.com` may not go on it, though it
+/// may on one of `linode.com`'s own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_does_not_go_on_a_login_under_a_public_suffix_below_its_rp_id() {
+    let session = Session::start(Config::default());
+    let mut tenant = Item::new("Tenant");
+    tenant.url = "https://li1-2.members.linode.com/login".into();
+    let mut own = Item::new("Own");
+    own.url = "https://linode.com/login".into();
+    let mut vault = vault_with(session.dir.path(), &[tenant, own]);
+    let id_of = |vault: &Vault, title: &str| {
+        vault
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.title == title)
+            .unwrap()
+            .id
+    };
+    let (tenant, own) = (id_of(&vault, "Tenant"), id_of(&vault, "Own"));
+    let for_linode = |id: &str| {
+        let mut forwarded = passkey_request(id, Ceremony::Create, |options| {
+            options["rp"]["id"] = "linode.com".into();
+        });
+        forwarded.passkey.origin = "https://cloud.linode.com".into();
+        forwarded
+    };
+
+    let mut client = Client::bring_passkey(&session, &for_linode("onto-tenant")).await;
+    assert_eq!(client.next().await, waiting("onto-tenant"));
+    let unlock = session.asked(Some(&vault)).await.session.unwrap();
+    assert!(matches!(
+        session
+            .desk
+            .approve_passkey_create("onto-tenant", unlock, &mut vault, Some(&tenant), true,),
+        Err(Refused::NotForThisPage)
+    ));
+    assert!(session.desk.deny("onto-tenant"));
+    assert_eq!(client.last().await, refusal("onto-tenant", Refusal::Denied));
+    assert!(vault.get(&tenant).unwrap().item.passkeys.is_empty());
+
+    let mut client = Client::bring_passkey(&session, &for_linode("onto-own")).await;
+    assert_eq!(client.next().await, waiting("onto-own"));
+    let unlock = session.asked(Some(&vault)).await.session.unwrap();
+    session
+        .desk
+        .approve_passkey_create("onto-own", unlock, &mut vault, Some(&own), true)
+        .unwrap();
+    assert!(client.last().await.is_some());
+    assert_eq!(vault.get(&own).unwrap().item.passkeys.len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn approve_passkey_create_refuses_cross_rp_login_and_subdomain_no_passkey_shares_rp_limit() {
     use std::sync::atomic::{AtomicUsize, Ordering};
