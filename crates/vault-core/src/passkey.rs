@@ -432,12 +432,25 @@ pub fn rp_id_allowed(rp_id: &str, origin: &Origin) -> bool {
     rp_id_valid(rp_id) && on_site(origin.host(), rp_id)
 }
 
-/// Whether `host` is the site `rp_id`, or a name under it.
+/// Whether `host` is the site `rp_id`, or a name under it. A domain at or
+/// above the host's own public suffix is another site, as `linode.com` is
+/// for a page under `members.linode.com`, which the public suffix list
+/// names: the rule of a registrable domain suffix in the HTML standard,
+/// which browsers keep to for an RP ID.
 fn on_site(host: &str, rp_id: &str) -> bool {
-    host == rp_id
-        || host
-            .strip_suffix(rp_id)
-            .is_some_and(|rest| rest.ends_with('.'))
+    if host == rp_id {
+        return true;
+    }
+    let under = host
+        .strip_suffix(rp_id)
+        .is_some_and(|rest| rest.ends_with('.'));
+    let above_its_suffix = psl::suffix_str(host).is_some_and(|suffix| {
+        suffix == rp_id
+            || suffix
+                .strip_suffix(rp_id)
+                .is_some_and(|rest| rest.ends_with('.'))
+    });
+    under && !above_its_suffix
 }
 
 /// A request to make a passkey, as checked: what the owner is asked, and

@@ -1340,3 +1340,22 @@ fn same_credential_id_across_rps_matches_and_removes_by_rp_id_and_counter_advanc
         .unwrap();
     assert!(vault.get(&saved.item_id).unwrap().item.passkeys.is_empty());
 }
+
+/// `members.linode.com` is a public suffix (the list's private section),
+/// so a page on a host under it is another site than `linode.com`, and may
+/// not use that domain's passkeys; browsers refuse such an RP ID. Its own
+/// host it may use.
+#[test]
+fn a_page_under_a_nested_public_suffix_is_not_the_domain_above_it() {
+    let tenant = page("https://li1-2.members.linode.com");
+    assert!(rp_id_allowed("li1-2.members.linode.com", &tenant));
+    assert!(!rp_id_allowed("members.linode.com", &tenant));
+    assert!(!rp_id_allowed("linode.com", &tenant));
+    // A page of linode.com itself, or under it but not under the suffix,
+    // still may.
+    assert!(rp_id_allowed("linode.com", &page("https://linode.com")));
+    assert!(rp_id_allowed(
+        "linode.com",
+        &page("https://cloud.linode.com")
+    ));
+}
