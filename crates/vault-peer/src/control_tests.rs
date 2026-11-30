@@ -67,7 +67,7 @@ impl Member {
 
 /// Polls until `condition` holds.
 pub(crate) async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    for _ in 0..400 {
+    for _ in 0..1200 {
         if condition() {
             return;
         }

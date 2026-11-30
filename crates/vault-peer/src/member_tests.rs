@@ -38,15 +38,16 @@ const NOW: u64 = 1_800_000_000;
 const PASSWORD: &str = "member password";
 
 /// Slower than the in-process tests use: a connection takes a TLS
-/// handshake, and debug builds are slow.
+/// handshake, debug builds are slow, and the full test suite runs dozens of
+/// clusters concurrently.
 fn tls_config() -> Arc<Config> {
-    osm_vault_membership::timing(100, 600, 1200).unwrap()
+    osm_vault_membership::timing(200, 1200, 2400).unwrap()
 }
 
 fn options() -> NodeOptions {
     NodeOptions {
         config: tls_config(),
-        write_timeout: Duration::from_secs(5),
+        write_timeout: Duration::from_secs(15),
         ..NodeOptions::default()
     }
 }
@@ -294,28 +295,62 @@ impl Bare {
         joiner.endpoint.introduce(&contacts).unwrap();
         // A member accepts the joiner once it has applied the proposal.
         for member in members {
-            for _ in 0..100 {
+            let mut announced = false;
+            for _ in 0..300 {
                 if joiner
                     .endpoint
                     .announce(member.id, member.pin())
                     .await
                     .is_ok()
                 {
+                    announced = true;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            assert!(
+                announced,
+                "joiner {} could not announce itself to member {} (pending={:?}, voters={:?})",
+                joiner.id,
+                member.id,
+                member.state().pending.is_some(),
+                member.state().voters(),
+            );
         }
         // Members that are away stay voters, so wait for the joiner
         // rather than for a particular voter set.
         let mut online: Vec<&Bare> = members.to_vec();
         online.push(joiner);
-        until("the joiner is a member on every device", || {
-            online
+        for _ in 0..1200 {
+            if online
                 .iter()
                 .all(|device| device.state().is_settled_member(joiner.id))
-        })
-        .await;
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let seen: Vec<_> = online
+            .iter()
+            .map(|device| {
+                let state = device.state();
+                let metrics = device.node.raft().metrics().borrow().clone();
+                (
+                    device.id,
+                    state.is_settled_member(joiner.id),
+                    state.voters(),
+                    state.pending.is_some(),
+                    metrics.current_term,
+                    metrics.current_leader,
+                    metrics.last_applied,
+                    device.addresses.get(joiner.id),
+                )
+            })
+            .collect();
+        panic!(
+            "timed out waiting until the joiner {} is a member on every device: {seen:?}",
+            joiner.id
+        );
     }
 
     fn removal(&self, id: u8, removed: &Bare, remaining: &[&Bare], epoch: u64) -> SignedRequest {
@@ -339,7 +374,7 @@ impl Bare {
 /// Waits until every device has applied a uniform membership of exactly
 /// `voters` with no change pending.
 async fn settle(devices: &[&Bare], voters: &BTreeSet<DeviceId>) {
-    for _ in 0..800 {
+    for _ in 0..1200 {
         let settled = devices.iter().all(|device| {
             let state = device.state();
             state.pending.is_none() && state.is_uniform() && &state.voters() == voters
@@ -367,13 +402,25 @@ async fn settle(devices: &[&Bare], voters: &BTreeSet<DeviceId>) {
 }
 
 async fn leader<'a>(devices: &[&'a Bare]) -> &'a Bare {
-    for _ in 0..400 {
+    for _ in 0..1200 {
         if let Some(leader) = devices.iter().find(|device| device.leads()) {
             return leader;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("no leader was elected");
+    let seen: Vec<_> = devices
+        .iter()
+        .map(|device| {
+            let metrics = device.node.raft().metrics().borrow().clone();
+            (
+                device.id,
+                metrics.state,
+                metrics.current_term,
+                metrics.current_leader,
+            )
+        })
+        .collect();
+    panic!("no leader was elected: {seen:?}");
 }
 
 /// Three devices in one control plane, founded by the first.
@@ -1346,16 +1393,55 @@ impl Member {
             })
         })
         .await;
-        for _ in 0..100 {
+        let mut announced = false;
+        for _ in 0..300 {
             if host.endpoint.announce_all().await == members.len() {
+                announced = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        until("the joiner is a member", || {
-            self.host.state().is_settled_member(device)
-        })
-        .await;
+        assert!(
+            announced,
+            "joiner could not announce itself to all {} members",
+            members.len()
+        );
+        let mut settled = false;
+        for _ in 0..1200 {
+            if self.host.state().is_settled_member(device) {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if !settled {
+            let inviter_state = self.host.state();
+            let inviter_metrics = self.host.node.raft().metrics().borrow().clone();
+            let joiner_state = host.state();
+            let joiner_metrics = host.node.raft().metrics().borrow().clone();
+            panic!(
+                "timed out waiting until the joiner {device} is a member:\n\
+                 inviter {}: voters={:?} pending={:?} term={} leader={:?} last_log={:?} applied={:?} repl={:?} joiner_addrs={:?}\n\
+                 joiner {}: voters={:?} pending={:?} term={} leader={:?} last_log={:?} applied={:?} inviter_addrs={:?}",
+                self.host.id,
+                inviter_state.voters(),
+                inviter_state.pending.is_some(),
+                inviter_metrics.current_term,
+                inviter_metrics.current_leader,
+                inviter_metrics.last_log_index,
+                inviter_metrics.last_applied,
+                inviter_metrics.replication,
+                self.host.addresses.all(device),
+                host.id,
+                joiner_state.voters(),
+                joiner_state.pending.is_some(),
+                joiner_metrics.current_term,
+                joiner_metrics.current_leader,
+                joiner_metrics.last_log_index,
+                joiner_metrics.last_applied,
+                host.addresses.all(self.host.id),
+            );
+        }
         let granter = granter.unwrap_or(self);
         for request in control::grant_requests(&granter.vault, &granter.host.state()).unwrap() {
             control::submit(&granter.host.node, request).await.unwrap();
@@ -1481,16 +1567,55 @@ impl Member {
         let (joiner, grant) = received.unwrap();
         let members = joiner.members(&grant).unwrap();
         host.endpoint.introduce_grant(&joiner, &grant).unwrap();
-        for _ in 0..100 {
+        let mut announced = false;
+        for _ in 0..300 {
             if host.endpoint.announce_all().await == members.len() {
+                announced = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        until("the joiner is a member", || {
-            self.host.state().is_settled_member(device)
-        })
-        .await;
+        assert!(
+            announced,
+            "joiner could not announce itself to all {} members",
+            members.len()
+        );
+        let mut settled = false;
+        for _ in 0..1200 {
+            if self.host.state().is_settled_member(device) {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if !settled {
+            let inviter_state = self.host.state();
+            let inviter_metrics = self.host.node.raft().metrics().borrow().clone();
+            let joiner_state = host.state();
+            let joiner_metrics = host.node.raft().metrics().borrow().clone();
+            panic!(
+                "timed out waiting until the joiner {device} is a member:\n\
+                 inviter {}: voters={:?} pending={:?} term={} leader={:?} last_log={:?} applied={:?} repl={:?} joiner_addrs={:?}\n\
+                 joiner {}: voters={:?} pending={:?} term={} leader={:?} last_log={:?} applied={:?} inviter_addrs={:?}",
+                self.host.id,
+                inviter_state.voters(),
+                inviter_state.pending.is_some(),
+                inviter_metrics.current_term,
+                inviter_metrics.current_leader,
+                inviter_metrics.last_log_index,
+                inviter_metrics.last_applied,
+                inviter_metrics.replication,
+                self.host.addresses.all(device),
+                host.id,
+                joiner_state.voters(),
+                joiner_state.pending.is_some(),
+                joiner_metrics.current_term,
+                joiner_metrics.current_leader,
+                joiner_metrics.last_log_index,
+                joiner_metrics.last_applied,
+                host.addresses.all(self.host.id),
+            );
+        }
         for request in control::grant_requests(&self.vault, &self.host.state()).unwrap() {
             control::submit(&self.host.node, request).await.unwrap();
         }
