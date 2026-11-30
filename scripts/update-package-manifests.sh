@@ -46,7 +46,7 @@ cask "open-secret-manager" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Open Secret Manager.app"
 
