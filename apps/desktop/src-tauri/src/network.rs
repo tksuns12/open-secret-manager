@@ -114,21 +114,30 @@ impl Control {
         self.endpoint.set_relay(None);
     }
 
-    fn stop_tasks(&self) {
-        self.stop_relay();
+    async fn stop(&self) {
+        let serving = self
+            .relay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .map(|running| running.serving);
+        self.endpoint.set_relay(None);
+        if let Some(serving) = serving {
+            serving.abort();
+            let _ = serving.await;
+        }
         let tasks = std::mem::take(
             &mut *self
                 .tasks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        for task in tasks {
+        for task in &tasks {
             task.abort();
         }
-    }
-
-    async fn stop(&self) {
-        self.stop_tasks();
+        for task in tasks {
+            let _ = task.await;
+        }
         self.node.shutdown().await;
     }
 }
@@ -703,9 +712,14 @@ async fn start_control_node<R: Runtime>(
     use_relay(app, &control, cached).await;
     // Tell the members this device already knows where it listens now.
     let announcer = control.clone();
-    tauri::async_runtime::spawn(async move {
+    let announce = tauri::async_runtime::spawn(async move {
         announcer.endpoint.announce_all().await;
     });
+    control
+        .tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(announce);
     Ok(control)
 }
 
@@ -740,6 +754,27 @@ pub async fn shutdown<R: Runtime>(app: &AppHandle<R>) {
     if let Some(control) = network(app).control.lock().await.take() {
         control.stop().await;
     }
+}
+
+/// Stops this device's control plane and closes every database file the
+/// simulated app opened, as ending the process does. Needed on Windows before
+/// another simulated app opens or moves files in the same folder.
+#[cfg(test)]
+pub async fn close_all<R: Runtime>(app: &AppHandle<R>) {
+    crate::idle::disarm(app);
+    shutdown(app).await;
+    let state = app.state::<AppState>();
+    *state.vault.lock().await = None;
+    let net = &state.network;
+    if let Ok(in_memory) = PeerStore::open_in_memory() {
+        *net.peers.lock().await = in_memory;
+    }
+    if let Ok(in_memory) = InvitationStore::open_in_memory(InvitationPolicy::default()) {
+        *net.invitations.lock().await = in_memory;
+    }
+    *net.addresses
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = AddressBook::default();
 }
 
 /// At launch: resumes the control plane this device belongs to, locked or

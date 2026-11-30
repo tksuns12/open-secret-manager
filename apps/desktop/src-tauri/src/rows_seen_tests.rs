@@ -23,7 +23,8 @@ where
     let app = shell_keeping(dir, rows.clone());
     let handle = app.handle().clone();
     let result = run(&handle).await;
-    network::shutdown(&handle).await;
+    network::close_all(&handle).await;
+    drop(handle);
     drop(app);
     result
 }

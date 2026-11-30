@@ -747,45 +747,23 @@ async fn a_forged_learner_record_is_replaced_by_the_signed_one_and_the_enrollmen
             .get_node(&3)
             .cloned()
     };
-    // With nothing pending the leader takes out a learner no enrollment
-    // names, which can happen before the enrollment arrives: then the
-    // forged record is not what the enrollment finds, and it is tried
-    // again until it is.
-    let mut found_forged = false;
-    for attempt in 0..5_u8 {
-        cluster.running[&leader]
-            .raft()
-            .add_learner(3, forged.clone(), false)
-            .await
-            .unwrap();
-        assert!(cluster.running[&leader]
-            .submit(cluster.enroll(leader, 10 + attempt, 3))
-            .await
-            .unwrap()
-            .is_accepted());
-        if recorded(&cluster) == Some(forged.clone()) {
-            found_forged = true;
-            break;
-        }
-        let cancel = cluster.request(
-            2,
-            20 + attempt,
-            ControlRequest::CancelEnrollment {
-                request_id: [10 + attempt; 16],
-            },
-        );
-        assert!(cluster.running[&leader]
-            .submit(cancel)
-            .await
-            .unwrap()
-            .is_accepted());
-        cluster.settle(&[1, 2], &[1, 2]).await;
-        cluster.learners_removed(leader).await;
-    }
-    assert!(
-        found_forged,
-        "the forged learner was taken out before every enrollment"
-    );
+    // Pause the leader's driver while setting up the forged learner and
+    // committing the enrollment proposal so the driver cannot reap the
+    // stale learner or overwrite it before we verify the forged record is
+    // in place.
+    cluster.running[&leader].pause_driver().await;
+    cluster.running[&leader]
+        .raft()
+        .add_learner(3, forged.clone(), false)
+        .await
+        .unwrap();
+    assert!(cluster.running[&leader]
+        .submit(cluster.enroll(leader, 10, 3))
+        .await
+        .unwrap()
+        .is_accepted());
+    assert_eq!(recorded(&cluster), Some(forged));
+    cluster.running[&leader].resume_driver();
     cluster.settle(&[1, 2, 3], &[1, 2, 3]).await;
     let leader = cluster.leader().await;
     let recorded = cluster.running[&leader]

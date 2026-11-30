@@ -250,6 +250,32 @@ impl ControlNode {
         }
     }
 
+    /// Pauses the background membership driver for deterministic test setup.
+    #[cfg(test)]
+    pub(crate) async fn pause_driver(&self) {
+        let _ = self.stop.send(true);
+        let driver = self.driver.lock().ok().and_then(|mut driver| driver.take());
+        if let Some(driver) = driver {
+            let _ = driver.await;
+        }
+    }
+
+    /// Resumes a paused background membership driver.
+    #[cfg(test)]
+    pub(crate) fn resume_driver(&self) {
+        let _ = self.stop.send(false);
+        let stopped = self.stop.subscribe();
+        let driver = tokio::spawn(drive(
+            self.raft.clone(),
+            self.state.clone(),
+            self.write_timeout,
+            stopped,
+        ));
+        if let Ok(mut slot) = self.driver.lock() {
+            *slot = Some(driver);
+        }
+    }
+
     /// Stops the node. Its database keeps everything needed to restart.
     pub async fn shutdown(&self) {
         let _ = self.stop.send(true);

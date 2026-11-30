@@ -924,13 +924,21 @@ async fn a_device_known_by_its_home_address_alone_is_reached_away_at_one_it_name
         .endpoint
         .set_own_addresses(Some(vec![b_named.clone()]));
 
-    // At home: they sync, and each says where else it listens.
+    // At home: they sync, and each says where else it listens. A's Raft
+    // heartbeat may also reach B directly once A learns B's new port,
+    // putting `elsewhere` first, so check membership and restore `home` as
+    // the first address to try before cutting `home` off.
     sync(&mut b, &mut a).await;
+    let known = b.host.addresses.all(a_id);
+    assert_eq!(known.len(), 2, "{known:?}");
+    assert!(known.contains(&home), "{known:?}");
+    assert!(known.contains(&elsewhere), "{known:?}");
+    assert!(a.host.addresses.all(b.host.id).contains(&b_named));
+    b.host.addresses.observe(a_id, &home);
     assert_eq!(
         b.host.addresses.all(a_id),
         [home.clone(), elsewhere.clone()]
     );
-    assert!(a.host.addresses.all(b.host.id).contains(&b_named));
 
     // Away: the home address leads nowhere, and B reaches A all the same.
     network.abort();

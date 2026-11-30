@@ -2182,14 +2182,35 @@ fn a_keystore_that_does_not_answer_is_named_where_device_management_cannot_start
 }
 
 /// Removes a device's control database, as whoever can write its folder can.
+/// Retries on Windows while a store that was just stopped finishes closing.
 fn take_control_database_away(dir: &Path) {
+    const IN_USE: [i32; 2] = [32, 5];
     for name in [
-        "control.sqlite3",
         "control.sqlite3-wal",
         "control.sqlite3-shm",
+        "control.sqlite3",
     ] {
-        let _ = std::fs::remove_file(dir.join(name));
+        let path = dir.join(name);
+        let mut tries = 0;
+        loop {
+            match std::fs::remove_file(&path) {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error)
+                    if cfg!(windows)
+                        && tries < 50
+                        && error
+                            .raw_os_error()
+                            .is_some_and(|code| IN_USE.contains(&code)) =>
+                {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("removing {}: {error}", path.display()),
+            }
+        }
     }
+    assert!(!dir.join("control.sqlite3").exists());
 }
 
 /// A device of a vault with other devices whose control database is gone
@@ -2228,7 +2249,8 @@ fn a_device_whose_control_database_is_gone_takes_nothing_in_and_can_start_over()
             vault.as_ref().unwrap().staged_revision_ids().unwrap().len()
         };
         assert!(staged > 0);
-        network::shutdown(&b).await;
+        network::close_all(&b).await;
+        drop(b);
         drop(b_app);
 
         // Its control database is taken away, the vault's note that its
@@ -2316,7 +2338,8 @@ fn a_vault_of_one_device_whose_control_database_is_gone_sets_it_up_again() {
             .await
             .unwrap();
         until_devices(&handle, "ready", |info| info.setup == "ready").await;
-        network::shutdown(&handle).await;
+        network::close_all(&handle).await;
+        drop(handle);
         drop(app);
         take_control_database_away(&path);
         let app = shell(&path);
@@ -2365,7 +2388,8 @@ fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device
         crate::lock_vault(b.state()).await.unwrap();
         put(&a, "While B was locked").await;
         network::sync_now(a.clone()).await.unwrap();
-        network::shutdown(&b).await;
+        network::close_all(&b).await;
+        drop(b);
         drop(b_app);
 
         // B's control database is replaced by one with B alone and no
@@ -2375,7 +2399,8 @@ fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device
         let b = b_app.handle().clone();
         unlock_quietly(&b).await;
         network::found_without_genesis(&b).await;
-        network::shutdown(&b).await;
+        network::close_all(&b).await;
+        drop(b);
         drop(b_app);
         let b_app = shell(&b_path);
         let b = b_app.handle().clone();
@@ -2404,14 +2429,16 @@ fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device
         crate::create_vault(PASSWORD.into(), c.state(), c.clone())
             .await
             .unwrap();
-        network::shutdown(&c).await;
+        network::close_all(&c).await;
+        drop(c);
         drop(c_app);
         take_control_database_away(&c_path);
         let c_app = shell(&c_path);
         let c = c_app.handle().clone();
         unlock_quietly(&c).await;
         network::found_without_genesis(&c).await;
-        network::shutdown(&c).await;
+        network::close_all(&c).await;
+        drop(c);
         drop(c_app);
         let c_app = shell(&c_path);
         let c = c_app.handle().clone();

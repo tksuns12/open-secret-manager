@@ -75,6 +75,21 @@ pub(crate) fn arm_backstop<R: Runtime>(app: &AppHandle<R>) {
     waiting.1 = Some(spawn_lock_timer(app, after));
 }
 
+/// Stops any pending idle timer.
+#[cfg(test)]
+pub(crate) fn disarm<R: Runtime>(app: &AppHandle<R>) {
+    let Some(idle) = app.try_state::<IdleLock>() else {
+        return;
+    };
+    let mut waiting = idle
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(lock) = waiting.1.take() {
+        lock.abort();
+    }
+}
+
 pub(crate) fn hand_over<R: Runtime>(app: &AppHandle<R>, after: Option<Duration>, turn: u64) {
     let idle = app.state::<IdleLock>();
     let cap = max_wait(app);
@@ -221,7 +236,13 @@ mod tests {
                 cmd: "lock_when_idle".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
                 body: tauri::ipc::InvokeBody::Json(
                     serde_json::json!({ "milliseconds": 150.5, "turn": 1 }),
                 ),
