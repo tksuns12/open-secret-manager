@@ -34,7 +34,7 @@ computer, a browser, and a phone sharing one vault.
 
 | Where | How |
 | --- | --- |
-| macOS 14 or later, Apple Silicon | The disk image from [Releases](https://github.com/tksuns12/open-secret-manager/releases). It is not notarized, so macOS refuses to open it the first time; choose **Open Anyway** in System Settings › Privacy & Security. [Check the download](docs/release.md#how-to-verify-a-download) first. |
+| macOS 14 or later, Apple Silicon | `brew install --cask tksuns12/tap/open-secret-manager` (update with `brew upgrade --cask open-secret-manager`), or the disk image from [Releases](https://github.com/tksuns12/open-secret-manager/releases). It is not notarized, so macOS refuses to open it the first time; choose **Open Anyway** in System Settings › Privacy & Security. [Check the download](docs/release.md#how-to-verify-a-download) first. |
 | Linux, x86_64 | The `.deb` from Releases. Built in a container, not yet tried on a Linux desktop. |
 | Android 9 or later, 64-bit ARM | [F-Droid](https://f-droid.org/packages/org.opensecretmanager.app/) once it is accepted there, or the APK from Releases. Both are the same APK, signed with the project's key ([its certificate](docs/release.md#supported-configurations)): F-Droid builds the app from source itself and publishes the signed APK only if its build is the same, file for file. |
 | iOS 17 or later | No download: build it with Xcode and sign it with an Apple developer team of your own ([how](docs/phone-trial.md#getting-the-app-onto-the-phone)). |
