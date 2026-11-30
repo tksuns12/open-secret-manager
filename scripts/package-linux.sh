@@ -32,6 +32,10 @@ trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 git archive --format=tar "$commit" | docker cp - "$container:/src"
 docker start --attach "$container"
 docker cp "$container:/src/apps/desktop/src-tauri/target/release/bundle/deb/." - | tar -x -C "$out"
+if [ -d "$out/deb" ]; then
+    mv "$out/deb"/*.deb "$out/"
+    rm -rf "$out/deb"
+fi
 
 (cd "$out" && shasum -a 256 -- *.deb > SHA256SUMS)
 printf 'commit %s\nplatform %s\nbuilt %s\n' "$commit" "$platform" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$out/build-info.txt"
