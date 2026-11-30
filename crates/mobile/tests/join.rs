@@ -80,7 +80,9 @@ impl Desktop {
         .await
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        endpoint.set_listen_port(listener.local_addr().unwrap().port());
+        let address = listener.local_addr().unwrap();
+        endpoint.set_listen_port(address.port());
+        endpoint.set_own_addresses(Some(vec![address.to_string()]));
         control::found(&vault, &mut peers, &node).await.unwrap();
         let (sync, mut incoming) = tokio::sync::mpsc::channel(4);
         let server = tokio::spawn(serve_members(

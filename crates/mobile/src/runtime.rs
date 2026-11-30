@@ -1064,12 +1064,16 @@ impl Runtime {
         }
     }
 
-    pub(crate) async fn go_online(self: &Arc<Self>) -> Result<(), MobileError> {
+    /// Starts the control plane if offline and reconciles committed state,
+    /// without starting an extra background sync task. Returns `Some(control)`
+    /// when this call brought the device online, or `None` if it was already
+    /// online.
+    async fn bring_online(self: &Arc<Self>) -> Result<Option<Arc<Control>>, MobileError> {
         if self.removed.load(Ordering::SeqCst) {
             return Err(MobileError::Removed);
         }
         if self.control.lock().await.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let identity = {
             let vault = self.vault.lock().await;
@@ -1089,7 +1093,13 @@ impl Runtime {
             .await?;
         self.update_status(|status| status.state = SyncState::Idle);
         self.maintain(&control).await;
-        self.sync_once(&control);
+        Ok(Some(control))
+    }
+
+    pub(crate) async fn go_online(self: &Arc<Self>) -> Result<(), MobileError> {
+        if let Some(control) = self.bring_online().await? {
+            self.sync_once(&control);
+        }
         Ok(())
     }
 
@@ -1124,25 +1134,20 @@ impl Runtime {
     }
 
     pub(crate) async fn sync_now(self: &Arc<Self>) -> Result<SyncStatus, MobileError> {
-        if self.control.lock().await.is_none() {
-            self.go_online().await?;
-        }
+        self.bring_online().await?;
+        self.no_sync_under_way().await;
         self.sync_with_members().await?;
         Ok(self.status())
     }
 
     pub(crate) async fn sync_in_background(self: &Arc<Self>) -> Result<SyncStatus, MobileError> {
-        let was_online = self.control.lock().await.is_some();
-        if !was_online {
-            // Going online starts a sync of its own.
-            self.go_online().await?;
-        }
-        // A sync of its own once none is under way (one under way would make
-        // it a no-op), and none under way when it goes offline again.
+        let started = self.bring_online().await?.is_some();
+        // Wait for any already-running foreground sync before running our own,
+        // and ensure none is under way before going offline again.
         self.no_sync_under_way().await;
         let result = self.sync_with_members().await;
-        self.no_sync_under_way().await;
-        if !was_online {
+        if started {
+            self.no_sync_under_way().await;
             self.go_offline().await;
         }
         result.map(|()| self.status())
