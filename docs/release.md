@@ -24,8 +24,15 @@ wants the app builds it with an Apple developer team of their own
 Android app is published on GitHub and through F-Droid, which builds it from
 this repository ([F-Droid](#f-droid)).
 
-There is no updater in the app. An update is a new package, downloaded and
-installed over the old one. Vaults written by this release (vault format 7,
+There is no automatic updater in the app. In Settings, **Check for updates**
+makes a single HTTPS request to GitHub's releases API only when you press it,
+compares the latest published `desktop-vX.Y.Z` tag against this build's
+version, and shows the release page link if a newer build exists; nothing is
+downloaded or installed automatically. Package-manager definitions for
+Homebrew (`packaging/homebrew/open-secret-manager.rb`) and WinGet
+(`packaging/winget/`, updated with `scripts/update-package-manifests.sh`) let
+owners update through `brew upgrade` or `winget upgrade` without adding an
+in-app self-updater. Vaults written by this release (vault format 7,
 backup format 4) are read by every later release; older formats from
 before the release are upgraded when opened.
 

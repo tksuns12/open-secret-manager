@@ -138,6 +138,15 @@ export type BackupAge = {
   device: string | null;
 };
 
+/** Result of a manual check for a newer desktop release on GitHub. */
+export type UpdateCheck = {
+  current: string;
+  latest: string;
+  available: boolean;
+  releaseUrl: string;
+  publishedAt: string | null;
+};
+
 /** What the owner sets on this device. */
 export type Settings = {
   /** Minutes without activity before the window locks the vault: 1, 5, 15, 60, or 240. */
@@ -555,6 +564,12 @@ export type DesktopBridge = {
   settings: () => Promise<Settings>;
   setAutoLock: (minutes: number) => Promise<Settings>;
   setGenerator: (choice: GeneratorChoice) => Promise<Settings>;
+  /** This build's own desktop version (`X.Y.Z`), without touching the network. */
+  appVersion: () => Promise<string>;
+  /** Contacts GitHub once, only when the owner asks, to check for a newer desktop release. */
+  checkForUpdates: () => Promise<UpdateCheck>;
+  /** Copies a validated desktop release URL to the clipboard. */
+  copyReleaseUrl: (url: string) => Promise<void>;
   /** Subscribes to a shell event; resolves to an unsubscribe function. */
   listen: <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;
 };

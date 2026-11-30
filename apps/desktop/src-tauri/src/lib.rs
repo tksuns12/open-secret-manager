@@ -24,6 +24,7 @@ mod rows_seen_tests;
 mod settings;
 #[cfg(test)]
 mod side_files_tests;
+mod update;
 
 use std::{
     path::{Path, PathBuf},
@@ -1367,7 +1368,10 @@ pub fn run() {
             import::cancel_import,
             settings::settings,
             settings::set_auto_lock,
-            settings::set_generator
+            settings::set_generator,
+            update::app_version,
+            update::check_for_updates,
+            update::copy_release_url
         ])
         .build(context)
         .expect("error while building Open Secret Manager")

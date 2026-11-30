@@ -445,6 +445,24 @@ test("the settings change this device's password, given the current one", async 
   assert.deepEqual(errors, []);
 });
 
+test("the settings check for a newer desktop release only when asked", async () => {
+  const { page, errors } = await window.open();
+  await page.getByRole("button", { name: /Settings/ }).click();
+  await page.getByText("Updates · version 0.1.4").waitFor();
+  assert.equal(await page.getByText("Up to date").count(), 0);
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await page.getByText("Up to date (0.1.4).").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Copy release link" }).count(), 0);
+  assert.deepEqual(errors, []);
+
+  const newer = await window.open("?update-available");
+  await newer.page.getByRole("button", { name: /Settings/ }).click();
+  await newer.page.getByRole("button", { name: "Check for updates" }).click();
+  await newer.page.getByText("Desktop 0.1.5 is available (2026-12-01):").waitFor();
+  await newer.page.getByRole("button", { name: "Copy release link" }).waitFor();
+  assert.deepEqual(newer.errors, []);
+});
+
 test("a vault without a recent backup says so in one quiet line", async () => {
   const { page, errors } = await window.open("?backup-due", SMALLEST_SIZE);
   const line = page.locator(".backup-reminder");

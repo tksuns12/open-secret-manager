@@ -3,7 +3,7 @@ import { Archive, ArrowDownToLine, ChevronRight, HardDriveDownload, CircleAlert,
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
-import type { ArchivedItem, ArchiveInfo, BackupAge, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, VaultEntry, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, BackupAge, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
 
 const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
@@ -1727,7 +1727,57 @@ function SettingsPanel({ minutes, locked, onChange, onNotice }: { minutes: numbe
     <label>Lock the vault after<select aria-label="Lock the vault after" value={minutes} disabled={locked} onChange={(event) => onChange(Number(event.target.value))}>{AUTO_LOCK_CHOICES.map((choice) => <option key={choice} value={choice}>{minutesText(choice)} without activity</option>)}</select></label>
     <p className="review-hint">Hiding or covering the window leaves the vault unlocked for this long too. The computer going to sleep and the screen locking lock it at once, whatever this says. This setting stays on this computer; your other devices keep their own.</p>
     {locked ? <p className="review-hint">Unlock the vault to change this device's password.</p> : <ChangePassword onNotice={onNotice} />}
+    <UpdateCheckSection onNotice={onNotice} />
   </div>;
+}
+
+/** Manual check for a newer desktop release on GitHub: never runs on its own. */
+function UpdateCheckSection({ onNotice }: { onNotice: (text: string) => void }) {
+  const [version, setVersion] = useState<string>("");
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<UpdateCheck | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void bridge.appVersion().then((found) => { if (active) setVersion(found); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  async function check() {
+    setChecking(true);
+    setProblem(null);
+    try {
+      setResult(await bridge.checkForUpdates());
+    } catch (error) {
+      setResult(null);
+      setProblem(commandMessage(error, "Could not check for updates"));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function copyLink(url: string) {
+    try {
+      await bridge.copyReleaseUrl(url);
+      onNotice("Release link copied");
+    } catch (error) {
+      onNotice(commandMessage(error, "Could not copy the release link"));
+    }
+  }
+
+  return <>
+    <h3 className="settings-heading">Updates{version ? ` · version ${version}` : ""}</h3>
+    <p className="review-hint">This app never checks for updates on its own. Checking asks GitHub once for the latest desktop release number; nothing is downloaded or installed automatically.</p>
+    <div className="form-actions">
+      <button className="secondary" disabled={checking} onClick={() => void check()}>{checking ? "Checking…" : "Check for updates"}</button>
+      {result?.available && <button className="generate-button" onClick={() => void copyLink(result.releaseUrl)}>Copy release link</button>}
+    </div>
+    {result && (result.available
+      ? <p className="review-hint">Desktop {result.latest} is available{result.publishedAt ? ` (${result.publishedAt})` : ""}: <code>{result.releaseUrl}</code></p>
+      : <p className="review-hint">Up to date ({result.current}).</p>)}
+    {problem && <p className="field-hint">{problem}</p>}
+  </>;
 }
 
 /** This device's password changed, given the current one. */

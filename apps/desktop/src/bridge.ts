@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -605,6 +605,23 @@ export const bridge: DesktopBridge = {
     if (invoke) return (await invoke("set_generator", { choice })) as Settings;
     previewSettings = { ...previewSettings, generator: choice };
     return previewSettings;
+  },
+  async appVersion() {
+    const invoke = native();
+    return invoke ? String(await invoke("app_version")) : "0.1.4";
+  },
+  async checkForUpdates() {
+    const invoke = native();
+    if (invoke) return (await invoke("check_for_updates")) as UpdateCheck;
+    if (previewAsks("update-available")) {
+      return { current: "0.1.4", latest: "0.1.5", available: true, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.5", publishedAt: "2026-12-01" };
+    }
+    return { current: "0.1.4", latest: "0.1.4", available: false, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.4", publishedAt: "2026-11-30" };
+  },
+  async copyReleaseUrl(url) {
+    const invoke = native();
+    if (invoke) { await invoke("copy_release_url", { url }); return; }
+    await navigator.clipboard?.writeText(url);
   },
   async listen(event, handler) {
     if (isTauri()) return tauriListen(event, (message) => handler(message.payload as never));

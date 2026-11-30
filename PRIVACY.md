@@ -2,7 +2,8 @@
 
 Open Secret Manager collects nothing about you. There is no account, no
 server of the project's, no analytics, no crash reporting, and nothing the
-apps or the browser extension send to the project or to anyone else.
+apps or the browser extension send on their own to the project or to anyone
+else.
 
 ## What stays where
 
@@ -13,6 +14,10 @@ apps or the browser extension send to the project or to anyone else.
   device's certificate pinned, on your network, over your own VPN, or
   through a relay you run yourself. A relay passes the encrypted connection
   along and can read nothing of it.
+- **Manual update check.** The desktop app never checks for updates on its
+  own. Only if you press **Check for updates** in Settings does it send a
+  single HTTPS request to GitHub's releases API to read the latest desktop
+  version number; nothing is downloaded or run automatically.
 - **Nothing is logged** to a file, and nothing is sent anywhere for
   diagnosis.
 
