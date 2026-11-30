@@ -1,3 +1,4 @@
+import notify
 import XCTest
 
 let fixturePassword = "fixture password, not a secret"
@@ -103,12 +104,53 @@ func askToInsert(file: StaticString = #filePath, line: UInt = #line) -> XCUIAppl
     // A tap on the field that has the focus shows its menu.
     field.settledTap(file: file, line: line) { autofill.exists }
     capture("insert-1-menu")
-    autofill.tap()
     // The menu's entries are known by their images: Passwords by its key.
     let passwords = fixture.cells.containing(.image, identifier: "key.dots").firstMatch
-    passwords.waitAndTap(file: file, line: line)
-    let ours = springboard.buttons["Open Secret Manager"]
-    fixture.buttons["Passwords"].settledTap(file: file, line: line) { ours.exists }
+    autofill.settledTap(file: file, line: line) { passwords.exists }
+    passwords.settledTap(file: file, line: line) { !passwords.exists }
+    let oursInSpringboard = springboard.buttons["Open Secret Manager"].firstMatch
+    let oursInFixture = fixture.buttons["Open Secret Manager"].firstMatch
+    let providerButton = fixture.buttons["Passwords"].firstMatch
+    let authUI = springboard.otherElements["authentication_ui"].firstMatch
+    // When Face ID is enrolled, tapping AutoFill -> Passwords can bring up
+    // the system's own Face ID gate (`authentication_ui`) before the provider
+    // chooser appears; match it so the chooser can open. Give the sheet a
+    // moment to appear before falling back to tapping the keyboard's
+    // Passwords button, so we do not tap a disappearing keyboard bar.
+    let pickerDeadline = Date().addingTimeInterval(45)
+    var allowProviderFallbackAt = Date().addingTimeInterval(3)
+    var chosen: XCUIElement?
+    while Date() < pickerDeadline {
+        if oursInSpringboard.exists { chosen = oursInSpringboard; break }
+        if oursInFixture.exists { chosen = oursInFixture; break }
+        if authUI.exists {
+            notify_post("com.apple.BiometricKit_Sim.pearl.match")
+            allowProviderFallbackAt = Date().addingTimeInterval(3)
+            Thread.sleep(forTimeInterval: 1.0)
+            continue
+        }
+        let tip = fixture.buttons["Continue"]
+        if tip.exists {
+            tip.tap()
+            allowProviderFallbackAt = Date().addingTimeInterval(2)
+            Thread.sleep(forTimeInterval: 0.5)
+            continue
+        }
+        if Date() >= allowProviderFallbackAt && providerButton.exists && providerButton.isHittable {
+            Thread.sleep(forTimeInterval: 0.4)
+            if !oursInSpringboard.exists && !oursInFixture.exists && !authUI.exists && providerButton.exists {
+                providerButton.tap()
+                allowProviderFallbackAt = Date().addingTimeInterval(3)
+            }
+            Thread.sleep(forTimeInterval: 1.0)
+            continue
+        }
+        Thread.sleep(forTimeInterval: 0.4)
+    }
+    guard let ours = chosen else {
+        XCTFail("no Open Secret Manager provider offered for insert text", file: file, line: line)
+        return fixture
+    }
     capture("insert-2-providers")
     ours.settledTap(file: file, line: line) { !ours.exists }
     let deadline = Date().addingTimeInterval(startTimeout)

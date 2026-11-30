@@ -114,4 +114,13 @@ SIMCTL_CHILD_DYLD_LIBRARY_PATH="$platform/usr/lib" \
     >"$work/tests.log" 2>&1 || true
 grep -E "^Test Case .*(passed|failed|skipped)|error: |^[[:space:]]+Executed .* tests?," "$work/tests.log" | sed 's/^[[:space:]]*//' | uniq
 # "All tests", or "Selected tests" when some were named.
-grep -Eq "^Test Suite '(All|Selected) tests' passed" "$work/tests.log"
+status=0
+grep -Eq "^Test Suite '(All|Selected) tests' passed" "$work/tests.log" || status=1
+if [ "$status" != 0 ] && [ -n "${OSM_TEST_FAILURES:-}" ]; then
+    mkdir -p "$OSM_TEST_FAILURES"
+    cp "$work/tests.log" "$OSM_TEST_FAILURES/tests.log" 2>/dev/null || true
+    xcrun simctl --set "$set_dir" spawn "$device" log show --last 3m \
+        --predicate 'process IN {"LoginFixture", "AutoFill", "SpringBoard", "AuthenticationServicesAgent", "kbd"} OR subsystem CONTAINS "AuthenticationServices" OR subsystem CONTAINS "AutoFill"' \
+        >"$OSM_TEST_FAILURES/simulator.log" 2>/dev/null || true
+fi
+exit "$status"
