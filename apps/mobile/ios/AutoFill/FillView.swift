@@ -12,6 +12,12 @@ struct FillView: View {
                     if model.inserting {
                         // iOS says nothing of where the text goes.
                         Text("Into the field you chose").font(.headline).accessibilityIdentifier("asker")
+                    } else if let rpId = model.passkeyCreate?.rpId {
+                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
+                    } else if model.passkeyOnly, let rpId = model.passkeySignIn?.rpId {
+                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
+                    } else if let rpId = model.passkeySignIn?.rpId, case .unnamed = model.requester {
+                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
                     } else {
                         Asker(requester: model.requester)
                     }
@@ -23,7 +29,7 @@ struct FillView: View {
             .osmScreen()
             // Locked, Face ID or Touch ID is asked for at once.
             .task(id: model.stage) { if model.stage == .locked { model.askAtOnce() } }
-            .navigationTitle(model.saving != nil ? "Save a login" : model.inserting ? "Insert text" : model.oneTimeCode ? "Fill a one-time code" : "Fill a login")
+            .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -36,36 +42,58 @@ struct FillView: View {
         .overlay(alignment: .bottom) { NoticeBanner(notice: $model.notice) }
     }
 
+    private var navigationTitle: String {
+        if model.passkeyCreate != nil { return "Save a passkey" }
+        if model.passkeySignIn != nil { return model.passkeyOnly ? "Sign in with a passkey" : "Sign in" }
+        if model.saving != nil { return "Save a login" }
+        if model.inserting { return "Insert text" }
+        if model.oneTimeCode { return "Fill a one-time code" }
+        return "Fill a login"
+    }
+
     @ViewBuilder private var content: some View {
-        switch model.stage {
-        case .opening:
-            Text("Opening…")
-        case .locked:
-            UnlockFields(
-                biometric: model.biometric,
+        if let prompt = model.verifyPasswordPrompt {
+            VerifyPasswordView(
+                title: prompt.title,
                 busy: model.busy != nil,
-                onUnlock: model.unlock,
-                onBiometrics: model.unlockWithBiometrics
+                onVerify: model.submitPasswordVerification,
+                onCancel: model.dismissPasswordVerification
             )
-        case .unlocked:
-            if let saving = model.saving {
-                SaveChoices(model: model, saving: saving)
-            } else if model.inserting {
-                InsertChoices(model: model)
-            } else {
-                Logins(model: model)
-            }
-        case .noVault:
-            Explanation(title: "This phone has no vault yet", detail: "Join your vault in Open Secret Manager first.")
-        case .removed:
-            Explanation(title: "This phone was removed from the vault", detail: nil)
-        case let .unreadable(reason):
-            Explanation(title: "The vault on this phone cannot be opened", detail: reason)
-        case .nothingToFill:
-            if model.saving == nil {
-                Explanation(title: "Nothing to fill", detail: "Logins are filled only into pages over https whose address can be read in full.")
-            } else {
-                Explanation(title: "Nothing to save", detail: "Logins are saved only for pages over https whose address can be read in full.")
+        } else {
+            switch model.stage {
+            case .opening:
+                Text("Opening…")
+            case .locked:
+                UnlockFields(
+                    biometric: model.biometric,
+                    busy: model.busy != nil,
+                    onUnlock: model.unlock,
+                    onBiometrics: model.unlockWithBiometrics
+                )
+            case .unlocked:
+                if model.passkeyCreate != nil {
+                    PasskeyCreateChoices(model: model)
+                } else if model.passkeySignIn != nil {
+                    PasskeySignInChoices(model: model)
+                } else if let saving = model.saving {
+                    SaveChoices(model: model, saving: saving)
+                } else if model.inserting {
+                    InsertChoices(model: model)
+                } else {
+                    Logins(model: model)
+                }
+            case .noVault:
+                Explanation(title: "This phone has no vault yet", detail: "Join your vault in Open Secret Manager first.")
+            case .removed:
+                Explanation(title: "This phone was removed from the vault", detail: nil)
+            case let .unreadable(reason):
+                Explanation(title: "The vault on this phone cannot be opened", detail: reason)
+            case .nothingToFill:
+                if model.saving == nil {
+                    Explanation(title: "Nothing to fill", detail: "Logins are filled only into pages over https whose address can be read in full.")
+                } else {
+                    Explanation(title: "Nothing to save", detail: "Logins are saved only for pages over https whose address can be read in full.")
+                }
             }
         }
     }
@@ -294,6 +322,182 @@ private struct Explanation: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline).accessibilityIdentifier("message")
             if let detail { Text(detail).font(.body) }
+        }
+    }
+}
+
+/// Vault-password re-verification for a passkey ceremony when biometrics are
+/// unavailable or declined and the initial unlock is no longer fresh.
+private struct VerifyPasswordView: View {
+    let title: String
+    let busy: Bool
+    let onVerify: (String) -> Void
+    let onCancel: () -> Void
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.headline)
+            Text("Enter this phone's vault password to verify it is you.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            SecureField("This phone's password", text: $password)
+                .osmField()
+                .submitLabel(.go)
+                .onSubmit(submit)
+                .accessibilityIdentifier("verify-password")
+            Button("Verify", action: submit)
+                .buttonStyle(.wide)
+                .disabled(password.isEmpty || busy)
+                .accessibilityIdentifier("verify-password-confirm")
+            Button("Back", action: onCancel)
+                .buttonStyle(.wideQuiet)
+        }
+    }
+
+    private func submit() {
+        guard !password.isEmpty else { return }
+        let typed = password
+        password = ""
+        onVerify(typed)
+    }
+}
+
+/// Where a new passkey goes: a new login for the relying party, or one of its
+/// existing on-site logins.
+private struct PasskeyCreateChoices: View {
+    @ObservedObject var model: FillModel
+    @State private var targetLoginId: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let error = model.passkeyError {
+                Explanation(title: "Passkey request refused", detail: error)
+            } else if let creation = model.passkeyCreation {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(creation.rpId)
+                        .font(.headline)
+                        .accessibilityIdentifier("passkey-site")
+                    let account = [creation.userName, creation.userDisplayName]
+                        .filter { !$0.isEmpty }
+                        .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                        .joined(separator: " · ")
+                    Text(account.isEmpty ? "No account name" : account)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("passkey-account")
+                }
+                Divider()
+                PasskeyTargetRow(
+                    title: "A new login for \(creation.rpId)",
+                    subtitle: nil,
+                    selected: targetLoginId == nil,
+                    identifier: "passkey-target-new"
+                ) { targetLoginId = nil }
+                ForEach(creation.logins, id: \.id) { login in
+                    PasskeyTargetRow(
+                        title: "Add to \(login.title)",
+                        subtitle: login.username.isEmpty ? nil : login.username,
+                        selected: targetLoginId == login.id,
+                        identifier: "passkey-target:\(login.title)"
+                    ) { targetLoginId = login.id }
+                }
+                Button("Save passkey") { model.createPasskey(into: targetLoginId) }
+                    .buttonStyle(.wide)
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("save-passkey")
+            }
+        }
+    }
+}
+
+private struct PasskeyTargetRow: View {
+    let title: String
+    let subtitle: String?
+    let selected: Bool
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? OSM.accent : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        Divider()
+    }
+}
+
+/// Matching passkeys for a sign-in request, plus password logins when opened
+/// from `prepareCredentialList(for:requestParameters:)`.
+private struct PasskeySignInChoices: View {
+    @ObservedObject var model: FillModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let error = model.passkeyError {
+                Explanation(title: "Passkey request refused", detail: error)
+            } else if let signIn = model.passkeyAssertion {
+                if !signIn.passkeys.isEmpty {
+                    Text("Passkeys").font(.headline)
+                    ForEach(signIn.passkeys, id: \.credentialId) { choice in
+                        Button { model.signInWithPasskey(choice) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.badge.key.fill")
+                                    .foregroundStyle(OSM.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(choice.title).font(.body)
+                                    let account = [choice.userName, choice.userDisplayName]
+                                        .filter { !$0.isEmpty }
+                                        .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                                        .joined(separator: " · ")
+                                    if !account.isEmpty {
+                                        Text(account).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("passkey:\(choice.title)")
+                        Divider()
+                    }
+                } else if model.passkeyOnly {
+                    Explanation(
+                        title: "No passkey for \(signIn.rpId)",
+                        detail: "Your vault has no passkey matching this site's request."
+                    )
+                    .accessibilityIdentifier("no-passkeys")
+                }
+            }
+            if !model.passkeyOnly {
+                let hasPasskeys = !(model.passkeyAssertion?.passkeys.isEmpty ?? true)
+                let showLogins: Bool = {
+                    if !hasPasskeys || !model.offered.isEmpty || model.all != nil { return true }
+                    if case .app = model.requester { return true }
+                    return false
+                }()
+                if showLogins {
+                    if hasPasskeys {
+                        Text("Passwords").font(.headline)
+                    }
+                    Logins(model: model)
+                }
+            }
         }
     }
 }

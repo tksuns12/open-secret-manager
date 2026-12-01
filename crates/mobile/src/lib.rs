@@ -471,6 +471,61 @@ impl From<osm_vault_core::passkey::UserVerification> for PasskeyVerification {
     }
 }
 
+impl From<PasskeyVerification> for osm_vault_core::passkey::UserVerification {
+    fn from(verification: PasskeyVerification) -> Self {
+        match verification {
+            PasskeyVerification::Required => Self::Required,
+            PasskeyVerification::Preferred => Self::Preferred,
+            PasskeyVerification::Discouraged => Self::Discouraged,
+        }
+    }
+}
+
+/// A site's request to make a passkey as iOS gives it: fields already parsed
+/// by `AuthenticationServices`, with `client_data_hash` from the system.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IosPasskeyRegistrationRequest {
+    pub rp_id: String,
+    pub user_handle: Vec<u8>,
+    pub user_name: String,
+    pub client_data_hash: Vec<u8>,
+    /// COSE algorithm identifiers the site accepts; empty stands for the
+    /// defaults, of which ES256 (-7) is one.
+    pub algorithms: Vec<i64>,
+    /// Credential IDs the site already holds for this account (iOS 18+).
+    pub exclude_credential_ids: Vec<Vec<u8>>,
+    pub verification: PasskeyVerification,
+}
+
+/// What iOS's `ASPasskeyRegistrationCredential` needs after making a passkey.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IosPasskeyRegistration {
+    pub rp_id: String,
+    pub credential_id: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+}
+
+/// A site's request to sign in with a passkey as iOS gives it: fields already
+/// parsed by `AuthenticationServices`, with `client_data_hash` from the system.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IosPasskeyAssertionRequest {
+    pub rp_id: String,
+    pub client_data_hash: Vec<u8>,
+    /// Credential IDs the site accepts; empty means any discoverable passkey for `rp_id`.
+    pub allowed_credential_ids: Vec<Vec<u8>>,
+    pub verification: PasskeyVerification,
+}
+
+/// What iOS's `ASPasskeyAssertionCredential` needs after signing an assertion.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IosPasskeyAssertion {
+    pub rp_id: String,
+    pub credential_id: Vec<u8>,
+    pub user_handle: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
 /// A site's request to make a passkey, as the owner is asked about it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PasskeyCreation {
@@ -1159,6 +1214,61 @@ impl Device {
         self.tokio.block_on(self.inner.sign_in_with_passkey(
             &options,
             &caller,
+            &item_id,
+            &credential_id,
+            verified,
+        ))
+    }
+
+    /// Reads and checks an iOS `ASPasskeyCredentialRequest` to make a passkey,
+    /// and says what the owner is to be asked. Refused with
+    /// [`MobileError::PasskeyRefused`] if it is not one this app answers.
+    pub fn ios_passkey_creation(
+        &self,
+        request: IosPasskeyRegistrationRequest,
+    ) -> Result<PasskeyCreation, MobileError> {
+        self.tokio
+            .block_on(self.inner.ios_passkey_creation(request))
+    }
+
+    /// Makes the passkey an iOS request asked for, once the owner chose to
+    /// save it: on the login `into`, or else on a new login for the site.
+    /// `verified` says the owner was verified in this request. Refused with
+    /// [`MobileError::PasskeyExists`] if the vault holds an excluded credential
+    /// and with [`MobileError::NotVerified`] if the site requires verification
+    /// and the owner was not.
+    pub fn ios_create_passkey(
+        &self,
+        request: IosPasskeyRegistrationRequest,
+        verified: bool,
+        into: Option<String>,
+    ) -> Result<IosPasskeyRegistration, MobileError> {
+        self.tokio.block_on(
+            self.inner
+                .ios_create_passkey(request, verified, into.as_deref()),
+        )
+    }
+
+    /// Reads and checks an iOS passkey assertion request, and names the
+    /// passkeys the vault holds for the site.
+    pub fn ios_passkey_sign_in(
+        &self,
+        request: IosPasskeyAssertionRequest,
+    ) -> Result<PasskeySignIn, MobileError> {
+        self.tokio.block_on(self.inner.ios_passkey_sign_in(request))
+    }
+
+    /// Signs an iOS passkey assertion over `request.client_data_hash` using
+    /// the passkey `credential_id` of login `item_id` chosen by the owner.
+    pub fn ios_sign_in_with_passkey(
+        &self,
+        request: IosPasskeyAssertionRequest,
+        item_id: String,
+        credential_id: String,
+        verified: bool,
+    ) -> Result<IosPasskeyAssertion, MobileError> {
+        self.tokio.block_on(self.inner.ios_sign_in_with_passkey(
+            request,
             &item_id,
             &credential_id,
             verified,

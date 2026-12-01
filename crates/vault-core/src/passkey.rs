@@ -599,6 +599,20 @@ fn rp_id_of(
     }
 }
 
+/// Checks raw credential ID descriptors already decoded by the OS.
+fn check_raw_descriptors(listed: Vec<Vec<u8>>) -> std::result::Result<Vec<Vec<u8>>, Refusal> {
+    if listed.len() > MAX_DESCRIPTORS {
+        return Err(Refusal::Malformed("the request names too many credentials"));
+    }
+    if listed
+        .iter()
+        .any(|id| id.is_empty() || id.len() > MAX_CREDENTIAL_ID)
+    {
+        return Err(Refusal::Malformed("a credential ID"));
+    }
+    Ok(listed)
+}
+
 /// The credential IDs a request names, of the one type there is.
 fn descriptors(listed: &[DescriptorJson]) -> std::result::Result<Vec<Vec<u8>>, Refusal> {
     if listed.len() > MAX_DESCRIPTORS {
@@ -671,6 +685,39 @@ impl Registering {
             user_verification: UserVerification::named(
                 options.authenticator_selection.user_verification.as_deref(),
             ),
+        })
+    }
+
+    /// Checks a request to make a passkey whose fields the OS already parsed
+    /// (as iOS's `ASPasskeyCredentialRequest` gives them). `algorithms` is the
+    /// COSE algorithm list the site accepts; empty stands for the defaults, of
+    /// which ES256 is one.
+    pub fn from_parts(
+        rp_id: String,
+        user_handle: Vec<u8>,
+        user_name: &str,
+        algorithms: &[i64],
+        exclude: Vec<Vec<u8>>,
+        user_verification: UserVerification,
+    ) -> std::result::Result<Self, Refusal> {
+        if !rp_id_valid(&rp_id) {
+            return Err(Refusal::RelyingParty);
+        }
+        if !algorithms.is_empty() && !algorithms.contains(&ES256) {
+            return Err(Refusal::Algorithm);
+        }
+        if user_handle.is_empty() || user_handle.len() > MAX_USER_HANDLE {
+            return Err(Refusal::Malformed("the user handle"));
+        }
+        Ok(Self {
+            rp_id,
+            rp_name: String::new(),
+            user_handle,
+            user_name: name_of(user_name),
+            user_display_name: String::new(),
+            challenge: Vec::new(),
+            exclude: check_raw_descriptors(exclude)?,
+            user_verification,
         })
     }
 
@@ -777,6 +824,25 @@ impl Signing {
             challenge: challenge_of(&options.challenge)?,
             allowed: descriptors(&options.allow_credentials)?,
             user_verification: UserVerification::named(options.user_verification.as_deref()),
+        })
+    }
+
+    /// Checks a request to sign in whose fields the OS already parsed (as
+    /// iOS's `ASPasskeyCredentialRequestParameters` or
+    /// `ASPasskeyCredentialRequest` gives them).
+    pub fn from_parts(
+        rp_id: String,
+        allowed: Vec<Vec<u8>>,
+        user_verification: UserVerification,
+    ) -> std::result::Result<Self, Refusal> {
+        if !rp_id_valid(&rp_id) {
+            return Err(Refusal::RelyingParty);
+        }
+        Ok(Self {
+            rp_id,
+            challenge: Vec::new(),
+            allowed: check_raw_descriptors(allowed)?,
+            user_verification,
         })
     }
 }
@@ -1211,5 +1277,116 @@ impl Vault {
             }
         }
         Ok(assertion)
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+
+    #[test]
+    fn registering_and_signing_from_parts_enforce_same_rules_as_json() {
+        let ok = Registering::from_parts(
+            "example.test".into(),
+            vec![1, 2, 3, 4],
+            "alice\u{202e}\n",
+            &[ES256],
+            vec![vec![9; 16]],
+            UserVerification::Required,
+        )
+        .unwrap();
+        assert_eq!(ok.rp_id, "example.test");
+        assert_eq!(ok.user_name, "alice");
+        assert_eq!(ok.exclude, vec![vec![9; 16]]);
+        assert_eq!(ok.user_verification, UserVerification::Required);
+
+        // Empty algorithm list defaults to including ES256.
+        assert!(Registering::from_parts(
+            "example.test".into(),
+            vec![1],
+            "alice",
+            &[],
+            vec![],
+            UserVerification::Preferred,
+        )
+        .is_ok());
+
+        // Public suffixes, unsupported algorithms, bad handles, bad descriptors refused.
+        assert_eq!(
+            Registering::from_parts(
+                "github.io".into(),
+                vec![1],
+                "alice",
+                &[ES256],
+                vec![],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::RelyingParty)
+        );
+        assert_eq!(
+            Registering::from_parts(
+                "example.test".into(),
+                vec![1],
+                "alice",
+                &[-257],
+                vec![],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::Algorithm)
+        );
+        assert_eq!(
+            Registering::from_parts(
+                "example.test".into(),
+                vec![],
+                "alice",
+                &[ES256],
+                vec![],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::Malformed("the user handle"))
+        );
+        assert_eq!(
+            Registering::from_parts(
+                "example.test".into(),
+                vec![1; MAX_USER_HANDLE + 1],
+                "alice",
+                &[ES256],
+                vec![],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::Malformed("the user handle"))
+        );
+        assert_eq!(
+            Registering::from_parts(
+                "example.test".into(),
+                vec![1],
+                "alice",
+                &[ES256],
+                vec![vec![]],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::Malformed("a credential ID"))
+        );
+
+        let sign = Signing::from_parts(
+            "example.test".into(),
+            vec![vec![7; 16]],
+            UserVerification::Discouraged,
+        )
+        .unwrap();
+        assert_eq!(sign.rp_id, "example.test");
+        assert_eq!(sign.allowed, vec![vec![7; 16]]);
+        assert_eq!(
+            Signing::from_parts("com".into(), vec![], UserVerification::Preferred),
+            Err(Refusal::RelyingParty)
+        );
+        assert_eq!(
+            Signing::from_parts(
+                "example.test".into(),
+                vec![vec![1; MAX_CREDENTIAL_ID + 1]],
+                UserVerification::Preferred,
+            ),
+            Err(Refusal::Malformed("a credential ID"))
+        );
     }
 }

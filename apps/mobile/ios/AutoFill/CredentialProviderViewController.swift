@@ -2,15 +2,30 @@ import AuthenticationServices
 import SwiftUI
 
 /// What the system opens when the owner chooses this app to fill a login
-/// form in another app or a page, from iOS 18 to insert the text of an
-/// item's field, or, from iOS 26.2, to save what a login form submitted. It
-/// registers no logins with the system, so the system knows nothing of the
-/// vault, and every fill and save starts here.
+/// form or sign in/register with a passkey in another app or a page, from
+/// iOS 18 to insert the text of an item's field, or, from iOS 26.2, to save
+/// what a login form submitted. It registers no logins or passkeys with the
+/// system, so the system knows nothing of the vault before unlock, and every
+/// fill, passkey, and save starts here.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: FillModel?
 
     private var userCanceled: NSError {
         NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.Code.userCanceled.rawValue)
+    }
+
+    private var failed: NSError {
+        NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.Code.failed.rawValue)
+    }
+
+    private func passkeyVerification(
+        _ preference: ASAuthorizationPublicKeyCredentialUserVerificationPreference
+    ) -> PasskeyVerification {
+        switch preference {
+        case .required: return .required
+        case .discouraged: return .discouraged
+        default: return .preferred
+        }
     }
 
     private func show(_ model: FillModel) {
@@ -31,6 +46,130 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     withSelectedCredential: ASPasswordCredential(user: credentials.username, password: credentials.password),
                     completionHandler: nil
                 )
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                extensionContext.cancelRequest(withError: userCanceled)
+            }
+        ))
+    }
+
+    /// A sign-in screen when a page or app also accepts a passkey (iOS 17+):
+    /// shows matching passkeys for the relying party alongside matching logins
+    /// without pre-registering anything in `ASCredentialIdentityStore`.
+    override func prepareCredentialList(
+        for serviceIdentifiers: [ASCredentialServiceIdentifier],
+        requestParameters: ASPasskeyCredentialRequestParameters
+    ) {
+        let clientDataHash = requestParameters.clientDataHash
+        let request = IosPasskeyAssertionRequest(
+            rpId: requestParameters.relyingPartyIdentifier,
+            clientDataHash: clientDataHash,
+            allowedCredentialIds: requestParameters.allowedCredentials,
+            verification: passkeyVerification(requestParameters.userVerificationPreference)
+        )
+        show(FillModel(
+            requester: FillRequester(serviceIdentifiers),
+            passkeySignIn: request,
+            passkeyOnly: false,
+            onFill: { [weak self] credentials in
+                self?.extensionContext.completeRequest(
+                    withSelectedCredential: ASPasswordCredential(user: credentials.username, password: credentials.password),
+                    completionHandler: nil
+                )
+            },
+            onPasskeyAssertion: { [weak self] assertion in
+                let credential = ASPasskeyAssertionCredential(
+                    userHandle: assertion.userHandle,
+                    relyingParty: assertion.rpId,
+                    signature: assertion.signature,
+                    clientDataHash: clientDataHash,
+                    authenticatorData: assertion.authenticatorData,
+                    credentialID: assertion.credentialId
+                )
+                self?.extensionContext.completeAssertionRequest(using: credential, completionHandler: nil)
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                extensionContext.cancelRequest(withError: userCanceled)
+            }
+        ))
+    }
+
+    /// Creates a new passkey when the owner chooses Open Secret Manager for a
+    /// WebAuthn registration request (iOS 17+).
+    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        guard let request = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
+        else {
+            extensionContext.cancelRequest(withError: failed)
+            return
+        }
+        let excluded: [Data]
+        if #available(iOS 18.0, *) {
+            excluded = request.excludedCredentials?.map(\.credentialID) ?? []
+        } else {
+            excluded = []
+        }
+        let clientDataHash = request.clientDataHash
+        let creation = IosPasskeyRegistrationRequest(
+            rpId: identity.relyingPartyIdentifier,
+            userHandle: identity.userHandle,
+            userName: identity.userName,
+            clientDataHash: clientDataHash,
+            algorithms: request.supportedAlgorithms.map { Int64($0.rawValue) },
+            excludeCredentialIds: excluded,
+            verification: passkeyVerification(request.userVerificationPreference)
+        )
+        show(FillModel(
+            requester: .unnamed,
+            passkeyCreate: creation,
+            passkeyOnly: true,
+            onPasskeyCreated: { [weak self] created in
+                let credential = ASPasskeyRegistrationCredential(
+                    relyingParty: created.rpId,
+                    clientDataHash: clientDataHash,
+                    credentialID: created.credentialId,
+                    attestationObject: created.attestationObject
+                )
+                self?.extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                extensionContext.cancelRequest(withError: userCanceled)
+            }
+        ))
+    }
+
+    /// Direct passkey assertion request after interaction is required.
+    override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        guard let request = credentialRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
+        else {
+            extensionContext.cancelRequest(withError: failed)
+            return
+        }
+        let clientDataHash = request.clientDataHash
+        let assertionRequest = IosPasskeyAssertionRequest(
+            rpId: identity.relyingPartyIdentifier,
+            clientDataHash: clientDataHash,
+            allowedCredentialIds: identity.credentialID.isEmpty ? [] : [identity.credentialID],
+            verification: passkeyVerification(request.userVerificationPreference)
+        )
+        show(FillModel(
+            requester: .unnamed,
+            passkeySignIn: assertionRequest,
+            passkeyOnly: true,
+            onPasskeyAssertion: { [weak self] assertion in
+                let credential = ASPasskeyAssertionCredential(
+                    userHandle: assertion.userHandle,
+                    relyingParty: assertion.rpId,
+                    signature: assertion.signature,
+                    clientDataHash: clientDataHash,
+                    authenticatorData: assertion.authenticatorData,
+                    credentialID: assertion.credentialId
+                )
+                self?.extensionContext.completeAssertionRequest(using: credential, completionHandler: nil)
             },
             onCancel: { [weak self] in
                 guard let self else { return }

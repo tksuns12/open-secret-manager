@@ -34,7 +34,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, ItemDetail,
+    CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IosPasskeyAssertion,
+    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
     ItemDraft, ItemSummary, MobileError, PasskeyCaller, PasskeyChoice, PasskeyCreation,
     PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword, SaveCandidate,
     SyncState, SyncStatus, WeakPassword, Weakness,
@@ -130,6 +131,14 @@ pub(crate) struct Runtime {
     app_choices: AppChoices,
 }
 
+/// Checks that an OS- or browser-supplied `clientDataHash` is a 32-byte SHA-256 digest.
+fn client_data_hash_of(hash: &[u8]) -> Result<[u8; 32], MobileError> {
+    <[u8; 32]>::try_from(hash).map_err(|_| MobileError::PasskeyRefused {
+        refusal: PasskeyRefusal::Malformed,
+        reason: "the client data hash is not 32 bytes".into(),
+    })
+}
+
 /// Who asks for a passkey, read: the page whose domains it may use, the
 /// origin its client data names, and the hash of the client data a browser
 /// made, if it did.
@@ -149,12 +158,7 @@ impl Asking {
                 let page = Origin::of_url(origin).ok_or(MobileError::InvalidOrigin)?;
                 let client_data_hash = client_data_hash
                     .as_deref()
-                    .map(|hash| {
-                        <[u8; 32]>::try_from(hash).map_err(|_| MobileError::PasskeyRefused {
-                            refusal: PasskeyRefusal::Malformed,
-                            reason: "the browser's client data hash is not one".into(),
-                        })
-                    })
+                    .map(client_data_hash_of)
                     .transpose()?;
                 Ok(Self {
                     origin: page.to_string(),
@@ -670,6 +674,29 @@ impl Runtime {
     ) -> Result<PasskeyCreation, MobileError> {
         let asking = Asking::of(caller)?;
         let request = Registering::from_options(options, asking.page.as_ref())?;
+        self.describe_passkey_creation(&request).await
+    }
+
+    pub(crate) async fn ios_passkey_creation(
+        &self,
+        request: IosPasskeyRegistrationRequest,
+    ) -> Result<PasskeyCreation, MobileError> {
+        let _ = client_data_hash_of(&request.client_data_hash)?;
+        let request = Registering::from_parts(
+            request.rp_id,
+            request.user_handle,
+            &request.user_name,
+            &request.algorithms,
+            request.exclude_credential_ids,
+            request.verification.into(),
+        )?;
+        self.describe_passkey_creation(&request).await
+    }
+
+    async fn describe_passkey_creation(
+        &self,
+        request: &Registering,
+    ) -> Result<PasskeyCreation, MobileError> {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         let logins = vault
@@ -696,10 +723,48 @@ impl Runtime {
     ) -> Result<String, MobileError> {
         let asking = Asking::of(caller)?;
         let request = Registering::from_options(options, asking.page.as_ref())?;
+        let registration = self
+            .create_passkey_checked(&request, verified, into)
+            .await?;
+        let (client_data, _) = asking.client_data(Ceremony::Create, &request.challenge);
+        Ok(registration.response_json(&client_data))
+    }
+
+    pub(crate) async fn ios_create_passkey(
+        self: &Arc<Self>,
+        request: IosPasskeyRegistrationRequest,
+        verified: bool,
+        into: Option<&str>,
+    ) -> Result<IosPasskeyRegistration, MobileError> {
+        let _ = client_data_hash_of(&request.client_data_hash)?;
+        let request = Registering::from_parts(
+            request.rp_id,
+            request.user_handle,
+            &request.user_name,
+            &request.algorithms,
+            request.exclude_credential_ids,
+            request.verification.into(),
+        )?;
+        let registration = self
+            .create_passkey_checked(&request, verified, into)
+            .await?;
+        Ok(IosPasskeyRegistration {
+            rp_id: request.rp_id,
+            credential_id: registration.credential_id,
+            attestation_object: registration.attestation_object,
+        })
+    }
+
+    async fn create_passkey_checked(
+        self: &Arc<Self>,
+        request: &Registering,
+        verified: bool,
+        into: Option<&str>,
+    ) -> Result<passkey::Registration, MobileError> {
         if request.user_verification == UserVerification::Required && !verified {
             return Err(MobileError::NotVerified);
         }
-        let response = {
+        let registration = {
             let mut vault = self.vault.lock().await;
             let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
             // Asked only now that the owner chose to save, so that a site
@@ -726,8 +791,6 @@ impl Runtime {
                 None => None,
             };
             let created = request.create(verified, now())?;
-            let (client_data, _) = asking.client_data(Ceremony::Create, &request.challenge);
-            let response = created.registration.response_json(&client_data);
             match (into, target_revision) {
                 (Some(id), Some(revision)) => {
                     vault.add_passkey(id, &revision, created.passkey)?;
@@ -736,10 +799,10 @@ impl Runtime {
                     vault.save_passkey_as_login(created.passkey, &request.rp_id)?;
                 }
             }
-            response
+            created.registration
         };
         self.sync_soon().await;
-        Ok(response)
+        Ok(registration)
     }
 
     pub(crate) async fn passkey_sign_in(
@@ -749,6 +812,26 @@ impl Runtime {
     ) -> Result<PasskeySignIn, MobileError> {
         let asking = Asking::of(caller)?;
         let request = Signing::from_options(options, asking.page.as_ref())?;
+        self.describe_passkey_sign_in(&request).await
+    }
+
+    pub(crate) async fn ios_passkey_sign_in(
+        &self,
+        request: IosPasskeyAssertionRequest,
+    ) -> Result<PasskeySignIn, MobileError> {
+        let _ = client_data_hash_of(&request.client_data_hash)?;
+        let request = Signing::from_parts(
+            request.rp_id,
+            request.allowed_credential_ids,
+            request.verification.into(),
+        )?;
+        self.describe_passkey_sign_in(&request).await
+    }
+
+    async fn describe_passkey_sign_in(
+        &self,
+        request: &Signing,
+    ) -> Result<PasskeySignIn, MobileError> {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         let passkeys = vault
@@ -763,7 +846,7 @@ impl Runtime {
             })
             .collect();
         Ok(PasskeySignIn {
-            rp_id: request.rp_id,
+            rp_id: request.rp_id.clone(),
             verification: request.user_verification.into(),
             passkeys,
         })
@@ -779,6 +862,46 @@ impl Runtime {
     ) -> Result<String, MobileError> {
         let asking = Asking::of(caller)?;
         let request = Signing::from_options(options, asking.page.as_ref())?;
+        let (client_data, hash) = asking.client_data(Ceremony::Get, &request.challenge);
+        let assertion = self
+            .sign_in_checked(&request, &hash, item_id, credential_id, verified)
+            .await?;
+        Ok(assertion.response_json(&client_data))
+    }
+
+    pub(crate) async fn ios_sign_in_with_passkey(
+        &self,
+        request: IosPasskeyAssertionRequest,
+        item_id: &str,
+        credential_id: &str,
+        verified: bool,
+    ) -> Result<IosPasskeyAssertion, MobileError> {
+        let hash = client_data_hash_of(&request.client_data_hash)?;
+        let request = Signing::from_parts(
+            request.rp_id,
+            request.allowed_credential_ids,
+            request.verification.into(),
+        )?;
+        let assertion = self
+            .sign_in_checked(&request, &hash, item_id, credential_id, verified)
+            .await?;
+        Ok(IosPasskeyAssertion {
+            rp_id: request.rp_id,
+            credential_id: assertion.credential_id,
+            user_handle: assertion.user_handle,
+            authenticator_data: assertion.authenticator_data,
+            signature: assertion.signature,
+        })
+    }
+
+    async fn sign_in_checked(
+        &self,
+        request: &Signing,
+        hash: &[u8; 32],
+        item_id: &str,
+        credential_id: &str,
+        verified: bool,
+    ) -> Result<passkey::Assertion, MobileError> {
         if request.user_verification == UserVerification::Required && !verified {
             return Err(MobileError::NotVerified);
         }
@@ -792,17 +915,15 @@ impl Runtime {
         {
             return Err(MobileError::NotFound);
         }
-        let (client_data, hash) = asking.client_data(Ceremony::Get, &request.challenge);
-        let assertion = vault.sign_with_passkey(
+        Ok(vault.sign_with_passkey(
             item_id,
             credential_id,
             &request.rp_id,
-            &hash,
+            hash,
             request.user_verification,
             verified,
             now(),
-        )?;
-        Ok(assertion.response_json(&client_data))
+        )?)
     }
 
     pub(crate) async fn offer(

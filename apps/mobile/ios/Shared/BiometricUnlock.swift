@@ -104,6 +104,48 @@ struct BiometricUnlock {
         return .password(password)
     }
 
+    /// What verifying the owner directly with Face ID or Touch ID came to
+    /// (for passkey user verification, independent of whether a password is
+    /// kept for unlock).
+    enum VerificationOutcome {
+        case verified
+        case cancelled
+        case fallback
+        case unavailable
+        case failed(String)
+    }
+
+    /// Verifies the owner with Face ID or Touch ID only (never the device
+    /// passcode). Blocks while the system asks: call it off the main thread.
+    func verify(reason: String) -> VerificationOutcome {
+        let context = LAContext()
+        context.localizedFallbackTitle = "Use vault password"
+        var canError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canError) else {
+            switch (canError as? LAError)?.code {
+            case .biometryLockout?: return .failed("\(name) is locked after too many tries · use the vault password")
+            default: return .unavailable
+            }
+        }
+        let checked = DispatchSemaphore(value: 0)
+        var failure: Error?
+        var passed = false
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, error in
+            passed = success
+            failure = error
+            checked.signal()
+        }
+        checked.wait()
+        if passed { return .verified }
+        switch (failure as? LAError)?.code {
+        case .userFallback?: return .fallback
+        case .userCancel?, .appCancel?, .systemCancel?, .notInteractive?: return .cancelled
+        case .biometryLockout?: return .failed("\(name) is locked after too many tries · use the vault password")
+        case .biometryNotEnrolled?, .biometryNotAvailable?: return .unavailable
+        default: return .failed(failure?.localizedDescription ?? "\(name) did not verify")
+        }
+    }
+
     func disable() {
         SecItemDelete(query as CFDictionary)
     }

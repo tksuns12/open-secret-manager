@@ -1275,6 +1275,303 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
 }
 
 #[test]
+fn ios_passkey_creation_and_assertion_verify_end_to_end() {
+    use osm_mobile::{
+        IosPasskeyAssertionRequest, IosPasskeyRegistrationRequest, PasskeyRefusal,
+        PasskeyVerification,
+    };
+    use p256::ecdsa::{signature::Verifier, DerSignature, VerifyingKey};
+
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    let hash = vec![0x3c_u8; 32];
+    let reg_req =
+        |rp_id: &str, algs: Vec<i64>, exclude: Vec<Vec<u8>>, verification: PasskeyVerification| {
+            IosPasskeyRegistrationRequest {
+                rp_id: rp_id.into(),
+                user_handle: vec![1, 2, 3, 4],
+                user_name: "alice@example.test".into(),
+                client_data_hash: hash.clone(),
+                algorithms: algs,
+                exclude_credential_ids: exclude,
+                verification,
+            }
+        };
+
+    // Locked vault is refused.
+    assert!(matches!(
+        device.ios_passkey_creation(reg_req(
+            "example.test",
+            vec![-7],
+            vec![],
+            PasskeyVerification::Preferred
+        )),
+        Err(MobileError::Locked)
+    ));
+    device.unlock(PASSWORD.into()).unwrap();
+
+    // Bad clientDataHash length, public suffixes, and unsupported algorithms are refused.
+    let mut bad_hash = reg_req(
+        "example.test",
+        vec![-7],
+        vec![],
+        PasskeyVerification::Preferred,
+    );
+    bad_hash.client_data_hash = vec![0x3c; 31];
+    assert!(matches!(
+        device.ios_passkey_creation(bad_hash),
+        Err(MobileError::PasskeyRefused {
+            refusal: PasskeyRefusal::Malformed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        device.ios_passkey_creation(reg_req(
+            "github.io",
+            vec![-7],
+            vec![],
+            PasskeyVerification::Preferred
+        )),
+        Err(MobileError::PasskeyRefused {
+            refusal: PasskeyRefusal::Site,
+            ..
+        })
+    ));
+    assert!(matches!(
+        device.ios_passkey_creation(reg_req(
+            "example.test",
+            vec![-257],
+            vec![],
+            PasskeyVerification::Preferred
+        )),
+        Err(MobileError::PasskeyRefused {
+            refusal: PasskeyRefusal::Algorithm,
+            ..
+        })
+    ));
+
+    // User verification Required without verified=true is refused.
+    assert!(matches!(
+        device.ios_create_passkey(
+            reg_req(
+                "example.test",
+                vec![-7],
+                vec![],
+                PasskeyVerification::Required
+            ),
+            false,
+            None,
+        ),
+        Err(MobileError::NotVerified)
+    ));
+
+    // Create a new passkey as a new login for example.test.
+    let info = device
+        .ios_passkey_creation(reg_req(
+            "example.test",
+            vec![-7],
+            vec![],
+            PasskeyVerification::Required,
+        ))
+        .unwrap();
+    assert_eq!(info.rp_id, "example.test");
+    assert_eq!(info.user_name, "alice@example.test");
+    assert!(info.logins.iter().any(|login| login.id == "fixture-bank"));
+
+    let created = device
+        .ios_create_passkey(
+            reg_req(
+                "example.test",
+                vec![-7],
+                vec![],
+                PasskeyVerification::Required,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(created.rp_id, "example.test");
+    assert_eq!(created.credential_id.len(), 16);
+    assert!(!created.attestation_object.is_empty());
+
+    // Extract authData & COSE EC2 P-256 public key (x, y) from canonical CBOR attestationObject:
+    // {"fmt": "none", "attStmt": {}, "authData": <bytes>}
+    let marker = b"authData";
+    let pos = created
+        .attestation_object
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("authData in attestationObject")
+        + marker.len();
+    let (auth_data_len, hdr) = match created.attestation_object[pos] {
+        0x58 => (created.attestation_object[pos + 1] as usize, 2),
+        0x59 => (
+            u16::from_be_bytes([
+                created.attestation_object[pos + 1],
+                created.attestation_object[pos + 2],
+            ]) as usize,
+            3,
+        ),
+        other => panic!("unexpected CBOR byte string head {other:#x}"),
+    };
+    let auth_data = &created.attestation_object[pos + hdr..pos + hdr + auth_data_len];
+    // UP | UV | BE | BS | AT = 0x01 | 0x04 | 0x08 | 0x10 | 0x40 = 0x5d
+    assert_eq!(auth_data[32], 0x5d);
+    let cred_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
+    assert_eq!(
+        &auth_data[55..55 + cred_len],
+        created.credential_id.as_slice()
+    );
+    let cose = &auth_data[55 + cred_len..];
+    // Canonical COSE key ends with: 0x21 (-2), 0x58 0x20 <32-byte x>, 0x22 (-3), 0x58 0x20 <32-byte y>
+    let x_pos = cose
+        .windows(3)
+        .position(|w| w == [0x21, 0x58, 0x20])
+        .unwrap()
+        + 3;
+    let y_pos = cose
+        .windows(3)
+        .position(|w| w == [0x22, 0x58, 0x20])
+        .unwrap()
+        + 3;
+    let mut sec1 = [0_u8; 65];
+    sec1[0] = 0x04;
+    sec1[1..33].copy_from_slice(&cose[x_pos..x_pos + 32]);
+    sec1[33..65].copy_from_slice(&cose[y_pos..y_pos + 32]);
+    let verifying_key = VerifyingKey::from_sec1_bytes(&sec1).unwrap();
+
+    // Excluding the existing credential is refused with PasskeyExists.
+    assert!(matches!(
+        device.ios_create_passkey(
+            reg_req(
+                "example.test",
+                vec![-7],
+                vec![created.credential_id.clone()],
+                PasskeyVerification::Preferred,
+            ),
+            true,
+            None,
+        ),
+        Err(MobileError::PasskeyExists)
+    ));
+
+    // Attaching a passkey to an existing off-site login is refused, while on-site succeeds.
+    let other_login = device
+        .create_item(ItemDraft {
+            title: "Other".into(),
+            kind: ItemKind::Login,
+            username: "u".into(),
+            url: "https://other.test".into(),
+            notes: String::new(),
+            favorite: false,
+            password: Some("pw".into()),
+            one_time_code_secret: None,
+            card: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        device.ios_create_passkey(
+            reg_req(
+                "example.test",
+                vec![],
+                vec![],
+                PasskeyVerification::Preferred
+            ),
+            true,
+            Some(other_login),
+        ),
+        Err(MobileError::NotForThisPage)
+    ));
+
+    // Sign-in lists the created passkey, filters by allowed_credential_ids, and verifies ECDSA signature.
+    let sign_req = IosPasskeyAssertionRequest {
+        rp_id: "example.test".into(),
+        client_data_hash: hash.clone(),
+        allowed_credential_ids: vec![],
+        verification: PasskeyVerification::Required,
+    };
+    let offered = device.ios_passkey_sign_in(sign_req.clone()).unwrap();
+    assert_eq!(offered.passkeys.len(), 1);
+    let choice = &offered.passkeys[0];
+    assert_eq!(choice.user_name, "alice@example.test");
+
+    // Unverified assertion refused when Required.
+    assert!(matches!(
+        device.ios_sign_in_with_passkey(
+            sign_req.clone(),
+            choice.item_id.clone(),
+            choice.credential_id.clone(),
+            false,
+        ),
+        Err(MobileError::NotVerified)
+    ));
+
+    // Unlisted credential ID refused when allowed_credential_ids excludes it.
+    let restricted = IosPasskeyAssertionRequest {
+        rp_id: "example.test".into(),
+        client_data_hash: hash.clone(),
+        allowed_credential_ids: vec![vec![0xaa; 16]],
+        verification: PasskeyVerification::Preferred,
+    };
+    assert!(device
+        .ios_passkey_sign_in(restricted.clone())
+        .unwrap()
+        .passkeys
+        .is_empty());
+    assert!(matches!(
+        device.ios_sign_in_with_passkey(
+            restricted,
+            choice.item_id.clone(),
+            choice.credential_id.clone(),
+            true,
+        ),
+        Err(MobileError::NotFound)
+    ));
+
+    // Valid assertion with UV=1 verifies cryptographically against the registered public key.
+    let assertion = device
+        .ios_sign_in_with_passkey(
+            sign_req,
+            choice.item_id.clone(),
+            choice.credential_id.clone(),
+            true,
+        )
+        .unwrap();
+    assert_eq!(assertion.rp_id, "example.test");
+    assert_eq!(assertion.credential_id, created.credential_id);
+    assert_eq!(assertion.user_handle, vec![1, 2, 3, 4]);
+    // UP | UV | BE | BS = 0x1d
+    assert_eq!(assertion.authenticator_data[32], 0x1d);
+    let mut signed_bytes = assertion.authenticator_data.clone();
+    signed_bytes.extend_from_slice(&hash);
+    let sig = DerSignature::from_bytes(&assertion.signature).unwrap();
+    verifying_key.verify(&signed_bytes, &sig).unwrap();
+
+    // Assertion with Discouraged and verified=false clears UV bit (0x19) and still verifies.
+    let unverified_req = IosPasskeyAssertionRequest {
+        rp_id: "example.test".into(),
+        client_data_hash: hash.clone(),
+        allowed_credential_ids: vec![created.credential_id.clone()],
+        verification: PasskeyVerification::Discouraged,
+    };
+    let assertion_no_uv = device
+        .ios_sign_in_with_passkey(
+            unverified_req,
+            choice.item_id.clone(),
+            choice.credential_id.clone(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(assertion_no_uv.authenticator_data[32], 0x19);
+    let mut signed_bytes_no_uv = assertion_no_uv.authenticator_data.clone();
+    signed_bytes_no_uv.extend_from_slice(&hash);
+    let sig_no_uv = DerSignature::from_bytes(&assertion_no_uv.signature).unwrap();
+    verifying_key
+        .verify(&signed_bytes_no_uv, &sig_no_uv)
+        .unwrap();
+}
+
+#[test]
 fn the_password_changes_given_the_current_one_and_a_long_enough_new_one() {
     let (_dir, folder) = copy_of_the_frozen_vault();
     let device = Device::open_listening_on(folder.clone(), 0).unwrap();

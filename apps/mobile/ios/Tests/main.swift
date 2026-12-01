@@ -158,6 +158,80 @@ do {
     check(health.weak.contains { $0.id == weakOne && $0.reasons == [.oneKind] }, "a weak password is named with its reason")
     check(health.reused.contains { Set($0.ids) == Set([sharedOne, sharedTwo]) }, "two logins sharing a password are named together")
     check(!"\(health)".contains("kjhdsfpq"), "no password is in what it says")
+    // iOS passkey registration and assertion through the generated bindings.
+    let clientHash = Data(repeating: 0x42, count: 32)
+    let passkeyReq = IosPasskeyRegistrationRequest(
+        rpId: "passkey.example",
+        userHandle: Data([1, 2, 3, 4]),
+        userName: "alice@passkey.example",
+        clientDataHash: clientHash,
+        algorithms: [-7],
+        excludeCredentialIds: [],
+        verification: .required
+    )
+    check(fails({
+        try device.iosPasskeyCreation(request: IosPasskeyRegistrationRequest(
+            rpId: "github.io",
+            userHandle: Data([1, 2, 3, 4]),
+            userName: "alice",
+            clientDataHash: clientHash,
+            algorithms: [-7],
+            excludeCredentialIds: [],
+            verification: .preferred
+        ))
+    }) { if case .PasskeyRefused(.site, _) = $0 { true } else { false } }, "a public suffix passkey RP ID is refused")
+    check(fails({
+        try device.iosCreatePasskey(request: passkeyReq, verified: false, into: nil)
+    }) { if case .NotVerified = $0 { true } else { false } }, "a passkey requiring verification is refused without it")
+    let creationInfo = try device.iosPasskeyCreation(request: passkeyReq)
+    check(creationInfo.rpId == "passkey.example" && creationInfo.userName == "alice@passkey.example", "iOS passkey creation request reads intact")
+    let createdPasskey = try device.iosCreatePasskey(request: passkeyReq, verified: true, into: nil)
+    check(createdPasskey.rpId == "passkey.example" && createdPasskey.credentialId.count == 16 && !createdPasskey.attestationObject.isEmpty, "iOS passkey registration produces credential ID and attestation object")
+    check(fails({
+        try device.iosCreatePasskey(
+            request: IosPasskeyRegistrationRequest(
+                rpId: "passkey.example",
+                userHandle: Data([1, 2, 3, 4]),
+                userName: "alice@passkey.example",
+                clientDataHash: clientHash,
+                algorithms: [-7],
+                excludeCredentialIds: [createdPasskey.credentialId],
+                verification: .preferred
+            ),
+            verified: true,
+            into: nil
+        )
+    }) { if case .PasskeyExists = $0 { true } else { false } }, "excluding an existing passkey returns PasskeyExists")
+    let signInReq = IosPasskeyAssertionRequest(
+        rpId: "passkey.example",
+        clientDataHash: clientHash,
+        allowedCredentialIds: [createdPasskey.credentialId],
+        verification: .required
+    )
+    let signInOffered = try device.iosPasskeySignIn(request: signInReq)
+    check(signInOffered.passkeys.count == 1 && signInOffered.passkeys[0].userName == "alice@passkey.example", "iOS passkey sign-in lists the created passkey")
+    let chosenPasskey = signInOffered.passkeys[0]
+    check(fails({
+        try device.iosSignInWithPasskey(request: signInReq, itemId: chosenPasskey.itemId, credentialId: chosenPasskey.credentialId, verified: false)
+    }) { if case .NotVerified = $0 { true } else { false } }, "iOS passkey assertion requiring verification is refused without it")
+    let assertion = try device.iosSignInWithPasskey(request: signInReq, itemId: chosenPasskey.itemId, credentialId: chosenPasskey.credentialId, verified: true)
+    check(
+        assertion.rpId == "passkey.example"
+            && assertion.credentialId == createdPasskey.credentialId
+            && assertion.userHandle == Data([1, 2, 3, 4])
+            && assertion.authenticatorData.count >= 37
+            && (assertion.authenticatorData[32] & 0x05) == 0x05
+            && !assertion.signature.isEmpty,
+        "iOS passkey assertion returns UV=1 authenticatorData and DER signature"
+    )
+    let otherSiteSignIn = try device.iosPasskeySignIn(request: IosPasskeyAssertionRequest(
+        rpId: "other.example",
+        clientDataHash: clientHash,
+        allowedCredentialIds: [],
+        verification: .preferred
+    ))
+    check(otherSiteSignIn.passkeys.isEmpty, "another site sees no passkeys from passkey.example")
+
     // The password changes, given the current one.
     let newPassword = "a new password for this phone"
     check(fails({ try device.changePassword(currentPassword: "not the password", newPassword: newPassword) }) { if case .InvalidCredentials = $0 { true } else { false } }, "a wrong current password changes nothing")

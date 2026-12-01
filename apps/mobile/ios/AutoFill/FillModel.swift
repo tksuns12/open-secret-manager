@@ -8,14 +8,26 @@ struct Saving {
     let title: String?
 }
 
-/// The fill or save screen's state: the device opened on the vault the app
-/// shares, never online, unlocked for this one fill or save and dropped when
-/// it ends. A fill is of a login's username and password or, for a field
-/// that asks for one, of its current one-time code; for text to insert, of
-/// one field of any item.
+/// A pending vault-password re-verification for a passkey operation whose
+/// initial unlock is no longer fresh and where biometrics were unavailable
+/// or declined.
+struct PendingPasswordVerification {
+    let title: String
+    let onVerified: () async -> Void
+}
+
+/// The fill, passkey, or save screen's state: the device opened on the vault
+/// the app shares, never online, unlocked for this one request and dropped
+/// when it ends. A fill is of a login's username and password, a passkey
+/// assertion or registration, a one-time code, or the text of one field of
+/// any item.
 @MainActor
 final class FillModel: ObservableObject {
     enum Stage: Equatable { case opening, locked, unlocked, noVault, removed, unreadable(String), nothingToFill }
+
+    /// Maximum age (seconds) of an unlock completed inside this request that
+    /// satisfies passkey user verification once without a second prompt.
+    private static let freshUnlockTTL: TimeInterval = 60
 
     let requester: FillRequester
     /// Set when the screen saves rather than fills.
@@ -24,6 +36,12 @@ final class FillModel: ObservableObject {
     let oneTimeCode: Bool
     /// Set when the screen gives the text of one field of any item.
     let inserting: Bool
+    /// Set when the system asks to register a new passkey.
+    let passkeyCreate: IosPasskeyRegistrationRequest?
+    /// Set when the system asks to sign in with a passkey (alone or alongside passwords).
+    let passkeySignIn: IosPasskeyAssertionRequest?
+    /// True when only a passkey ceremony is active (no password login list).
+    let passkeyOnly: Bool
     /// For text to insert: the item chosen, and what of it can be inserted.
     @Published private(set) var insertingFrom: (item: ItemSummary, fields: [InsertField])?
     @Published private(set) var stage: Stage = .opening
@@ -33,6 +51,14 @@ final class FillModel: ObservableObject {
     @Published private(set) var all: [ItemSummary]?
     /// For a save: the logins the form could be filled with, under its username.
     @Published private(set) var candidates: [SaveCandidate] = []
+    /// For passkey registration: what the owner is asked and which on-site logins it may attach to.
+    @Published private(set) var passkeyCreation: PasskeyCreation?
+    /// For passkey sign-in: the passkeys the vault holds for the relying party.
+    @Published private(set) var passkeyAssertion: PasskeySignIn?
+    /// If the passkey request itself was refused by core validation.
+    @Published private(set) var passkeyError: String?
+    /// Set when a passkey ceremony needs explicit vault-password re-verification.
+    @Published private(set) var verifyPasswordPrompt: PendingPasswordVerification?
     @Published private(set) var busy: String?
     @Published var notice: String?
     let biometric = BiometricUnlock()
@@ -45,10 +71,14 @@ final class FillModel: ObservableObject {
     private var askedAtOnce = false
     /// A face or a finger is being asked for: a second ask would cancel it.
     private var asking = false
+    /// Monotonic uptime when the owner explicitly unlocked inside this request.
+    private var unlockedInRequestAt: TimeInterval?
     private let onFill: (FillCredentials) -> Void
     private let onCode: (String) -> Void
     private let onSaved: () -> Void
     private let onText: (String) -> Void
+    private let onPasskeyCreated: (IosPasskeyRegistration) -> Void
+    private let onPasskeyAssertion: (IosPasskeyAssertion) -> Void
     private let onCancel: () -> Void
 
     init(
@@ -56,20 +86,30 @@ final class FillModel: ObservableObject {
         saving: Saving? = nil,
         oneTimeCode: Bool = false,
         inserting: Bool = false,
+        passkeyCreate: IosPasskeyRegistrationRequest? = nil,
+        passkeySignIn: IosPasskeyAssertionRequest? = nil,
+        passkeyOnly: Bool = false,
         onFill: @escaping (FillCredentials) -> Void = { _ in },
         onCode: @escaping (String) -> Void = { _ in },
         onSaved: @escaping () -> Void = {},
         onText: @escaping (String) -> Void = { _ in },
+        onPasskeyCreated: @escaping (IosPasskeyRegistration) -> Void = { _ in },
+        onPasskeyAssertion: @escaping (IosPasskeyAssertion) -> Void = { _ in },
         onCancel: @escaping () -> Void
     ) {
         self.requester = requester
         self.saving = saving
         self.oneTimeCode = oneTimeCode
         self.inserting = inserting
+        self.passkeyCreate = passkeyCreate
+        self.passkeySignIn = passkeySignIn
+        self.passkeyOnly = passkeyOnly
         self.onFill = onFill
         self.onCode = onCode
         self.onSaved = onSaved
         self.onText = onText
+        self.onPasskeyCreated = onPasskeyCreated
+        self.onPasskeyAssertion = onPasskeyAssertion
         self.onCancel = onCancel
         if case .refused = requester {
             stage = .nothingToFill
@@ -127,6 +167,7 @@ final class FillModel: ObservableObject {
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
+            unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
             if keepForBiometrics { biometric.keep(password) }
             await listOffered()
         }
@@ -145,7 +186,18 @@ final class FillModel: ObservableObject {
         asking = true
         Task {
             let biometric = biometric
-            let reason = saving != nil ? "Unlock the vault to save a login" : inserting ? "Unlock the vault to insert text" : "Unlock the vault to fill a login"
+            let reason: String
+            if let create = passkeyCreate {
+                reason = "Unlock the vault to save a passkey for \(create.rpId)"
+            } else if let signIn = passkeySignIn {
+                reason = "Unlock the vault to sign in to \(signIn.rpId)"
+            } else if saving != nil {
+                reason = "Unlock the vault to save a login"
+            } else if inserting {
+                reason = "Unlock the vault to insert text"
+            } else {
+                reason = "Unlock the vault to fill a login"
+            }
             let outcome = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
             }
@@ -162,11 +214,42 @@ final class FillModel: ObservableObject {
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
+            unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
             await listOffered()
         }
     }
 
     private func listOffered() async {
+        if let create = passkeyCreate {
+            do {
+                let found: PasskeyCreation = try await runRaw { device in
+                    try device.iosPasskeyCreation(request: create)
+                }
+                passkeyCreation = found
+                passkeyError = nil
+            } catch {
+                passkeyCreation = nil
+                passkeyError = describe(error)
+            }
+            stage = .unlocked
+            return
+        }
+        if let signIn = passkeySignIn {
+            do {
+                let found: PasskeySignIn = try await runRaw { device in
+                    try device.iosPasskeySignIn(request: signIn)
+                }
+                passkeyAssertion = found
+                passkeyError = nil
+            } catch {
+                passkeyAssertion = nil
+                passkeyError = describe(error)
+            }
+            if passkeyOnly {
+                stage = .unlocked
+                return
+            }
+        }
         if inserting {
             // Any item's field, for the field the owner chose; cards in
             // conflict are omitted until settled on a computer.
@@ -192,7 +275,144 @@ final class FillModel: ObservableObject {
             await listCandidates()
         }
         stage = .unlocked
-        if saving == nil, case .unnamed = requester { await chooseAny() }
+        if saving == nil, (passkeyAssertion?.passkeys.isEmpty ?? true), case .unnamed = requester { await chooseAny() }
+    }
+
+    private func runRaw<T>(_ work: @escaping (Device) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [device] in
+                guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
+                continuation.resume(with: Result { try work(device) })
+            }
+        }
+    }
+
+    /// Consumes a fresh unlock completed inside this request once for passkey
+    /// user verification.
+    private func consumeFreshUnlock() -> Bool {
+        guard let at = unlockedInRequestAt else { return false }
+        unlockedInRequestAt = nil
+        return ProcessInfo.processInfo.systemUptime - at <= Self.freshUnlockTTL
+    }
+
+    /// Verifies the owner for a passkey ceremony:
+    /// - A fresh explicit unlock in this exact request (<=60s) satisfies UV once.
+    /// - Otherwise `.discouraged` proceeds with `verified = false`.
+    /// - Otherwise Face ID / Touch ID (biometrics only, never device passcode)
+    ///   is asked, falling back to explicit vault-password re-verification when
+    ///   required or requested.
+    private func verifyOwner(
+        for verification: PasskeyVerification,
+        title: String,
+        onReady: @escaping (Bool) async -> Void
+    ) {
+        if consumeFreshUnlock() {
+            Task { await onReady(true) }
+            return
+        }
+        if verification == .discouraged {
+            Task { await onReady(false) }
+            return
+        }
+        guard !asking else { return }
+        asking = true
+        Task {
+            let biometric = biometric
+            let outcome = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async { continuation.resume(returning: biometric.verify(reason: title)) }
+            }
+            asking = false
+            switch outcome {
+            case .verified:
+                await onReady(true)
+            case .cancelled:
+                return
+            case .fallback:
+                verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                    await onReady(true)
+                }
+            case .unavailable:
+                if verification == .required {
+                    verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                        await onReady(true)
+                    }
+                } else {
+                    await onReady(false)
+                }
+            case let .failed(reason):
+                notice = reason
+                if verification == .required {
+                    verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                        await onReady(true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-verifies this phone's vault password for passkey UV by locking and
+    /// immediately re-unlocking the device; a wrong password fails closed and
+    /// returns the screen to `.locked`.
+    func submitPasswordVerification(_ password: String) {
+        guard let pending = verifyPasswordPrompt else { return }
+        Task {
+            busy = "Verifying…"
+            do {
+                try await runRaw { device -> Void in
+                    if device.state() == .unlocked { device.lock() }
+                    try device.unlock(password: password)
+                }
+                busy = nil
+                verifyPasswordPrompt = nil
+                await pending.onVerified()
+            } catch MobileError.InvalidCredentials {
+                busy = nil
+                verifyPasswordPrompt = nil
+                unlockedInRequestAt = nil
+                stage = .locked
+                notice = describe(MobileError.InvalidCredentials)
+            } catch {
+                busy = nil
+                notice = describe(error)
+            }
+        }
+    }
+
+    func dismissPasswordVerification() {
+        verifyPasswordPrompt = nil
+    }
+
+    /// Creates and saves the requested passkey (into `into` login or a new
+    /// login) after verifying the owner as the site asked.
+    func createPasskey(into loginId: String?) {
+        guard let request = passkeyCreate, let creation = passkeyCreation else { return }
+        verifyOwner(for: creation.verification, title: "Save a passkey for \(creation.rpId)") { [weak self] verified in
+            guard let self else { return }
+            guard let created: IosPasskeyRegistration = await self.call("Saving passkey…", { device -> IosPasskeyRegistration in
+                try device.iosCreatePasskey(request: request, verified: verified, into: loginId)
+            }) else { return }
+            self.close()
+            self.onPasskeyCreated(created)
+        }
+    }
+
+    /// Signs in with the chosen passkey after verifying the owner as the site
+    /// asked.
+    func signInWithPasskey(_ choice: PasskeyChoice) {
+        guard let request = passkeySignIn, let signIn = passkeyAssertion else { return }
+        verifyOwner(for: signIn.verification, title: "Sign in to \(signIn.rpId)") { [weak self] verified in
+            guard let self else { return }
+            guard let assertion: IosPasskeyAssertion = await self.call("Signing in…", { device -> IosPasskeyAssertion in
+                try device.iosSignInWithPasskey(
+                    request: request,
+                    itemId: choice.itemId,
+                    credentialId: choice.credentialId,
+                    verified: verified
+                )
+            }) else { return }
+            self.close()
+            self.onPasskeyAssertion(assertion)
+        }
     }
 
     /// Of the logins the form could be filled with, those its save could go into.
@@ -342,6 +562,8 @@ final class FillModel: ObservableObject {
     /// Locks and lets the device go: nothing of the vault stays open.
     func close() {
         closed = true
+        unlockedInRequestAt = nil
+        verifyPasswordPrompt = nil
         let device = device
         self.device = nil
         queue.async { device?.lock() }
