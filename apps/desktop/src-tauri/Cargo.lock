@@ -3675,6 +3675,8 @@ dependencies = [
  "objc2-foundation",
  "objc2-local-authentication",
  "sha2 0.10.9",
+ "windows",
+ "windows-future",
  "windows-sys 0.61.2",
  "zeroize",
 ]

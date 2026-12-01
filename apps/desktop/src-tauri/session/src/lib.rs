@@ -3,16 +3,18 @@
 //! sleeping, the displays sleeping, the screen locking, the screen saver
 //! starting, another user taking the screen), a clipboard entry that
 //! clipboard managers leave alone, and that comes off again, and on macOS
-//! the system's check that the owner is there (Touch ID or the Mac's
-//! password), for a passkey.
+//! (Touch ID or the Mac's password) and Windows (Windows Hello) the system's
+//! check that the owner is there, for a passkey.
 //!
 //! On macOS from the system's notifications, and an entry that also stays on
 //! this Mac. On Linux (since Phase 10) from logind over the system bus: the
 //! computer going to sleep, the session told to lock or its screen locker
 //! saying it locked, and the session leaving the seat to another; and an
 //! entry marked as a password manager's, which this process keeps serving
-//! until it is taken off. Elsewhere [`watch`] watches nothing and
-//! [`copy_secret`] declines, and the app does without.
+//! until it is taken off. On Windows from `WTSRegisterSessionNotification`
+//! and `WM_POWERBROADCAST`, clipboard history/cloud exclusion via `arboard`,
+//! and `UserConsentVerifier` (Windows Hello). Elsewhere [`watch`] watches
+//! nothing and [`copy_secret`] declines, and the app does without.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(
@@ -127,14 +129,18 @@ pub fn watch_system_notification(
 
 /// Whether this system can check that the owner is at the computer, for a
 /// site that asks a passkey to verify its user: on macOS, Touch ID or the
-/// Mac's password, as the system chooses. Elsewhere it cannot, and the app
-/// asks for the vault's password.
+/// Mac's password; on Windows, Windows Hello (`UserConsentVerifier`).
+/// Elsewhere it cannot, and the app asks for the vault's password.
 pub fn can_check_owner() -> bool {
     #[cfg(target_os = "macos")]
     {
         macos::can_check_owner()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::can_check_owner()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         false
     }
@@ -142,20 +148,21 @@ pub fn can_check_owner() -> bool {
 
 /// Handle to an in-flight system owner check. Dropping or cancelling it
 /// invalidates the underlying OS prompt (e.g. `LAContext::invalidate()` on
-/// macOS) if the request ends before the owner finishes verifying.
+/// macOS or `IAsyncOperation::Cancel()` on Windows) if the request ends before
+/// the owner finishes verifying.
 pub struct OwnerCheck {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl OwnerCheck {
     /// Cancels the in-flight owner verification prompt, if still pending.
     pub fn cancel(mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(cancel) = self.cancel.take() {
             cancel();
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = &mut self;
         }
@@ -164,7 +171,7 @@ impl OwnerCheck {
 
 impl Drop for OwnerCheck {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(cancel) = self.cancel.take() {
             cancel();
         }
@@ -182,7 +189,13 @@ pub fn check_owner(reason: &str, done: impl FnOnce(bool) + Send + 'static) -> Ow
             cancel: Some(macos::check_owner(reason, Box::new(done))),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        OwnerCheck {
+            cancel: Some(windows::check_owner(reason, Box::new(done))),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = reason;
         done(false);
@@ -253,4 +266,21 @@ pub fn clear_if_unchanged(copied: Copied) {
     windows::clear(Some(copied.change));
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let _ = copied;
+}
+
+#[cfg(test)]
+mod owner_check_tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn empty_reason_fails_closed_on_every_platform() {
+        for empty in ["", "   "] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let guard = check_owner(empty, move |ok| tx.send(ok).unwrap());
+            assert!(!rx.recv().unwrap());
+            guard.cancel();
+        }
+    }
 }

@@ -215,3 +215,298 @@ pub(crate) fn clear(copy: Option<isize>) {
     }
     served.last = None;
 }
+
+/// RAII guard for COM initialization on a dedicated worker thread so we never
+/// alter the caller's apartment state.
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init_mta() -> Option<Self> {
+        use windows::Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
+            System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
+        };
+        // SAFETY: initializes COM in MTA mode on this freshly spawned worker thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Some(Self(true))
+        } else if hr == RPC_E_CHANGED_MODE {
+            Some(Self(false))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: paired 1:1 with a successful `CoInitializeEx` on this thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+/// Finds a visible top-level window belonging to this process so Windows Hello
+/// attaches its prompt above our window instead of spawning behind it.
+fn find_owner_window() -> Option<usize> {
+    use windows::core::BOOL;
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        System::Threading::GetCurrentProcessId,
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+        },
+    };
+
+    // SAFETY: `GetCurrentProcessId` has no preconditions.
+    let my_pid = unsafe { GetCurrentProcessId() };
+    // SAFETY: `GetForegroundWindow` returns the current foreground HWND or null.
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() {
+        let mut pid = 0u32;
+        // SAFETY: `fg` is a valid window handle and `pid` is a valid out-pointer.
+        unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+        // SAFETY: `fg` is a valid window handle.
+        if pid == my_pid && unsafe { IsWindowVisible(fg) }.as_bool() {
+            return Some(fg.0 as usize);
+        }
+    }
+
+    struct Search {
+        pid: u32,
+        found: usize,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to the live `Search` on `find_owner_window`'s stack.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from `EnumWindows` and `pid` is a valid out-pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        // SAFETY: `hwnd` comes from `EnumWindows`.
+        if pid == search.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            search.found = hwnd.0 as usize;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search {
+        pid: my_pid,
+        found: 0,
+    };
+    // SAFETY: `search` lives for the entire synchronous `EnumWindows` call.
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut search as *mut Search as isize)) };
+    (search.found != 0).then_some(search.found)
+}
+
+/// Whether Windows Hello (`UserConsentVerifier`) is available for the current user.
+pub(crate) fn can_check_owner() -> bool {
+    use windows::Security::Credentials::UI::{
+        UserConsentVerifier, UserConsentVerifierAvailability,
+    };
+
+    let Ok(handle) = std::thread::Builder::new()
+        .name("osm-hello-avail".into())
+        .spawn(|| {
+            let Some(_com) = ComGuard::init_mta() else {
+                return false;
+            };
+            UserConsentVerifier::CheckAvailabilityAsync()
+                .and_then(|op| op.get())
+                .is_ok_and(|avail| avail == UserConsentVerifierAvailability::Available)
+        })
+    else {
+        return false;
+    };
+    handle.join().unwrap_or(false)
+}
+
+enum CancelState {
+    Starting,
+    Running(
+        windows_future::IAsyncOperation<
+            windows::Security::Credentials::UI::UserConsentVerificationResult,
+        >,
+    ),
+    Cancelled,
+    Finished,
+}
+
+/// Asks Windows Hello (`UserConsentVerifier`) to verify the owner with
+/// `reason`; `done` is called once with whether verification passed. Returns a
+/// cancellation closure that cancels the pending `IAsyncOperation` and fails
+/// closed with `false` if the request ends before verification finishes.
+pub(crate) fn check_owner(
+    reason: &str,
+    done: Box<dyn FnOnce(bool) + Send>,
+) -> Box<dyn FnOnce() + Send> {
+    use core::ffi::c_void;
+    use windows::core::HSTRING;
+    use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+    use windows::Win32::{Foundation::HWND, System::WinRT::IUserConsentVerifierInterop};
+    use windows_future::IAsyncOperation;
+
+    if reason.trim().is_empty() {
+        done(false);
+        return Box::new(|| {});
+    }
+
+    let reason = reason.to_owned();
+    let owner_hwnd = find_owner_window();
+    let done = Arc::new(Mutex::new(Some(done)));
+    let cancel_state = Arc::new(Mutex::new(CancelState::Starting));
+
+    let worker_done = done.clone();
+    let worker_cancel = cancel_state.clone();
+    let spawned = std::thread::Builder::new()
+        .name("osm-hello-verify".into())
+        .spawn(move || {
+            let finish = |verified: bool| {
+                if let Some(cb) = worker_done
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    cb(verified);
+                }
+            };
+
+            let Some(_com) = ComGuard::init_mta() else {
+                finish(false);
+                return;
+            };
+
+            if matches!(
+                *worker_cancel.lock().unwrap_or_else(PoisonError::into_inner),
+                CancelState::Cancelled
+            ) {
+                finish(false);
+                return;
+            }
+
+            let message = HSTRING::from(&reason);
+            let started = owner_hwnd
+                .and_then(|raw| {
+                    let interop =
+                        windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>(
+                        )
+                        .ok()?;
+                    // SAFETY: `raw` is a visible top-level HWND owned by this process
+                    // and `message` is a valid HSTRING.
+                    unsafe {
+                        interop.RequestVerificationForWindowAsync::<IAsyncOperation<
+                            UserConsentVerificationResult,
+                        >>(HWND(raw as *mut c_void), &message)
+                    }
+                    .ok()
+                })
+                .or_else(|| UserConsentVerifier::RequestVerificationAsync(&message).ok());
+
+            let Some(op) = started else {
+                *worker_cancel.lock().unwrap_or_else(PoisonError::into_inner) =
+                    CancelState::Finished;
+                finish(false);
+                return;
+            };
+
+            {
+                let mut state = worker_cancel.lock().unwrap_or_else(PoisonError::into_inner);
+                if matches!(*state, CancelState::Cancelled) {
+                    drop(state);
+                    let _ = op.Cancel();
+                    finish(false);
+                    return;
+                }
+                *state = CancelState::Running(op.clone());
+            }
+
+            let result = op.get();
+            let was_cancelled = {
+                let mut state = worker_cancel.lock().unwrap_or_else(PoisonError::into_inner);
+                let cancelled = matches!(*state, CancelState::Cancelled);
+                if !cancelled {
+                    *state = CancelState::Finished;
+                }
+                cancelled
+            };
+
+            let verified =
+                !was_cancelled && matches!(result, Ok(UserConsentVerificationResult::Verified));
+            finish(verified);
+        });
+
+    if spawned.is_err() {
+        if let Some(cb) = done.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            cb(false);
+        }
+        return Box::new(|| {});
+    }
+
+    Box::new(move || {
+        let op = {
+            let mut state = cancel_state.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::replace(&mut *state, CancelState::Cancelled) {
+                CancelState::Running(op) => Some(op),
+                CancelState::Finished => {
+                    *state = CancelState::Finished;
+                    None
+                }
+                CancelState::Starting | CancelState::Cancelled => None,
+            }
+        };
+        if let Some(op) = op {
+            let _ = op.Cancel();
+        }
+        if let Some(cb) = done.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            cb(false);
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn empty_reason_fails_closed_without_prompting() {
+        for empty in ["", "   "] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let cancel = check_owner(empty, Box::new(move |ok| tx.send(ok).unwrap()));
+            assert!(!rx.recv().unwrap());
+            cancel();
+        }
+    }
+
+    #[test]
+    fn can_check_owner_answers_without_panicking() {
+        let _available: bool = can_check_owner();
+    }
+
+    #[test]
+    fn find_owner_window_does_not_panic_without_windows() {
+        let _hwnd = find_owner_window();
+    }
+
+    #[test]
+    fn immediate_cancel_fails_closed_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(AtomicBool::new(true));
+        let calls_cb = calls.clone();
+        let seen_cb = seen.clone();
+        let cancel = check_owner(
+            "test cancellation",
+            Box::new(move |ok| {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+                seen_cb.store(ok, Ordering::SeqCst);
+            }),
+        );
+        cancel();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!seen.load(Ordering::SeqCst));
+    }
+}

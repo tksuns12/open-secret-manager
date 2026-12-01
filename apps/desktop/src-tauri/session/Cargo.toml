@@ -33,11 +33,14 @@ sha2 = "0.10.9"
 zeroize = "1.8.2"
 
 # On Windows, exclude copied secrets from clipboard monitoring, local history,
-# and cloud sync, and clear them by keyed digest on timeout or lock.
+# and cloud sync, clear them by keyed digest on timeout or lock, and ask
+# Windows Hello (`UserConsentVerifier`) to verify the owner for passkeys.
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = "3.6.1"
 getrandom = "0.3.4"
 sha2 = "0.10.9"
+windows = { version = "0.61", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
+windows-future = "0.2.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 zeroize = "1.8.2"
 

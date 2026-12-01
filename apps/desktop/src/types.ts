@@ -379,7 +379,7 @@ export type PasskeyAsked = {
   passkeys: FillPasskey[];
   /** For a new passkey: the logins of the site it may go on instead of a new login. */
   logins: FillLogin[];
-  /** This computer can check the owner itself (on macOS, Touch ID or the Mac's password). */
+  /** This computer can check the owner itself (macOS Touch ID/password or Windows Hello). */
   ownerCheck: boolean;
 };
 
@@ -392,7 +392,7 @@ export type PasskeyChoice = {
   credentialId?: string;
   /** This device's password, when the owner is verified by it. */
   password?: string;
-  /** The system's check of the owner instead (Touch ID or the Mac's password). */
+  /** The system's check of the owner instead (macOS Touch ID/password or Windows Hello). */
   ownerCheck?: boolean;
 };
 

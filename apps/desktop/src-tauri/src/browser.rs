@@ -707,8 +707,8 @@ pub struct PasskeyAsked {
     pub(crate) passkeys: Vec<FillPasskey>,
     /// For a new passkey: the logins of the site it may go on.
     pub(crate) logins: Vec<FillLogin>,
-    /// This computer can check the owner itself (on macOS, Touch ID or the
-    /// Mac's password); otherwise the vault's password does.
+    /// This computer can check the owner itself (macOS Touch ID/password or
+    /// Windows Hello); otherwise the vault's password does.
     owner_check: bool,
 }
 
@@ -935,8 +935,8 @@ pub async fn approve_card<R: Runtime>(
 /// one, `into` names a login of the site, or none for a new login; to sign
 /// in, `item_id` and `credential_id` name the passkey. When the site asks
 /// to verify the owner, the owner is verified now: by the system when
-/// `owner_check` (Touch ID or the Mac's password), or by this device's
-/// `password`; neither is kept. `session` as for [`approve_fill`].
+/// `owner_check` (macOS Touch ID/password or Windows Hello), or by this
+/// device's `password`; neither is kept. `session` as for [`approve_fill`].
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn approve_passkey<R: Runtime>(

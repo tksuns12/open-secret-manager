@@ -79,16 +79,17 @@ evidence in the delivery matrix and the threat model.
   On Linux without a Secret Service, and on the phones, a file set back is
   not found.
 - The vault locks after five minutes without input (the owner can choose
-  from a minute to 4 hours), hidden or not; on macOS and Linux also on
-  sleep, screen lock, and user switch.
+  from a minute to 4 hours), hidden or not; on macOS, Linux, and Windows
+  also on sleep, screen lock, and user switch.
   Those last locks were checked through the code (on Linux also in a
-  container with a stand-in for logind), not with a real sleep or lock. A
-  computer can go to sleep before a vault operation in progress finishes,
-  and the vault then locks on waking.
+  container with a stand-in for logind), not with a real sleep or lock on
+  Linux or Windows. A computer can go to sleep before a vault operation
+  in progress finishes, and the vault then locks on waking.
 - A copied one-time code stays on the clipboard for up to 30 seconds. On
-  macOS and Linux it is marked for clipboard history apps to leave out,
-  which only apps that honor the mark do: on Linux, KDE's Klipper does, and
-  CopyQ 6, the version Ubuntu 22.04 ships, keeps it.
+  macOS, Linux, and Windows it is marked for clipboard history apps (and
+  Windows Cloud Clipboard) to leave out, which only apps that honor the
+  mark do: on Linux, KDE's Klipper does, and CopyQ 6, the version Ubuntu
+  22.04 ships, keeps it.
 
 **Between devices**
 - A device that was lost keeps everything it had. Removing it, starting

@@ -1195,7 +1195,7 @@ function PasskeyPanel({ asked, passkey, onSend, onUseBrowser, onDeny }: { asked:
       {passkey.passkeys.length === 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>No passkey for {passkey.rpId} is in your vault</strong><span>Use the browser's own passkeys, or deny.</span></div></div>}
     </>}
     {verifying && <div className="passkey-verify">
-      <p className="review-hint">The site asks to verify it is you. {passkey.ownerCheck ? "This Mac checks it with Touch ID or its password when you go on, or type this device's password here instead." : "Type this device's password."}</p>
+      <p className="review-hint">The site asks to verify it is you. {passkey.ownerCheck ? (navigator.userAgent.includes("Windows") ? "Windows Hello checks it when you go on, or type this device's password here instead." : "This Mac checks it with Touch ID or its password when you go on, or type this device's password here instead.") : "Type this device's password."}</p>
       <input aria-label="This device's password" type="password" placeholder="This device's password" value={password} autoComplete="off" onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") send(); }} />
     </div>}
     <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
