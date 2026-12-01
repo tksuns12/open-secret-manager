@@ -1,10 +1,13 @@
 use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, seq::SliceRandom};
+use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 use sha1::Sha1;
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Error, PasswordPolicy, Result};
+use crate::{wordlist::PASSPHRASE_WORDS, Error, PassphrasePolicy, PasswordPolicy, Result};
+
+/// Allowed word separators for [`generate_passphrase`].
+pub const PASSPHRASE_SEPARATORS: [&str; 5] = ["-", ".", "_", " ", ""];
 
 /// The characters of each kind a generated password takes, before the
 /// look-alikes are left out. The desktop window's preview mirrors them
@@ -74,6 +77,51 @@ pub fn generate_password(policy: &PasswordPolicy) -> Result<String> {
         }
     }
     String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| Error::Crypto)
+}
+
+/// Generates a random multi-word passphrase from [`PASSPHRASE_WORDS`] (1,024
+/// words = 10 bits of entropy per word) using `OsRng`.
+/// Refused when `words` is outside `3..=12` or `separator` is not one of
+/// [`PASSPHRASE_SEPARATORS`].
+pub fn generate_passphrase(policy: &PassphrasePolicy) -> Result<String> {
+    if !(3..=12).contains(&policy.words) {
+        return Err(Error::InvalidItem(
+            "passphrase word count must be between 3 and 12".into(),
+        ));
+    }
+    if !PASSPHRASE_SEPARATORS.contains(&policy.separator.as_str()) {
+        return Err(Error::InvalidItem(
+            "passphrase separator is not allowed".into(),
+        ));
+    }
+    let digit_slot = policy
+        .include_number
+        .then(|| OsRng.gen_range(0..policy.words));
+    let digit = policy.include_number.then(|| OsRng.gen_range(0_u8..10));
+    let mut out = Zeroizing::new(String::new());
+    for index in 0..policy.words {
+        if index > 0 {
+            out.push_str(&policy.separator);
+        }
+        let word = *PASSPHRASE_WORDS.choose(&mut OsRng).ok_or(Error::Crypto)?;
+        if policy.capitalize {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                for upper in first.to_uppercase() {
+                    out.push(upper);
+                }
+                out.push_str(chars.as_str());
+            }
+        } else {
+            out.push_str(word);
+        }
+        if digit_slot == Some(index) {
+            if let Some(d) = digit {
+                out.push(char::from(b'0' + d));
+            }
+        }
+    }
+    Ok(std::mem::take(&mut *out))
 }
 
 pub fn totp_code(secret_or_uri: &str, unix_time: u64) -> Result<String> {

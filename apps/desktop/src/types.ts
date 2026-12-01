@@ -152,9 +152,11 @@ export type Settings = {
   /** Minutes without activity before the window locks the vault: 1, 5, 15, 60, or 240. */
   autoLockMinutes: number;
   generator: GeneratorChoice;
+  /** Copy a login's current one-time (TOTP) code to the clipboard for 30s right after filling it in a browser. */
+  copyTotpOnFill: boolean;
 };
 
-/** What the generator makes: 8 to 64 characters, of at least one kind. */
+/** What the generator makes: random characters (8–64) or a multi-word passphrase (3–12 words). */
 export type GeneratorChoice = {
   length: number;
   lowercase: boolean;
@@ -163,6 +165,16 @@ export type GeneratorChoice = {
   symbols: boolean;
   /** Leaves out l, I, 1, O, and 0, from letters, and from digits when letters are chosen too. */
   avoidLookAlike: boolean;
+  /** When true, generate a multi-word passphrase instead of random characters. */
+  passphrase: boolean;
+  /** Word count for passphrase mode (3 to 12). */
+  words: number;
+  /** Word separator for passphrase mode (`-`, `.`, `_`, ` `, or `""`). */
+  separator: string;
+  /** Capitalize each word in passphrase mode. */
+  capitalize: boolean;
+  /** Append a random digit to one word in passphrase mode. */
+  includeNumber: boolean;
 };
 
 /** `password` and `totpSecret` are omitted to keep the stored value; an empty `totpSecret` removes it. */
@@ -342,6 +354,8 @@ export type FillLogin = {
   url: string;
   /** The item has conflicting versions; the one the vault shows is sent. */
   conflict: boolean;
+  /** Whether the login has a configured one-time (TOTP) code. */
+  hasTotp?: boolean;
 };
 
 /** A login that is not offered although its address names the same host. */
@@ -545,10 +559,10 @@ export type DesktopBridge = {
   cancelJoin: () => Promise<void>;
   /** The request from a browser that waits for the owner, if any. */
   fillRequest: () => Promise<FillAsked | null>;
-  /** Sends the chosen login's user name and password to the page that asked. `session` is the one the request was shown with. */
-  approveFill: (requestId: string, itemId: string, session: string) => Promise<void>;
-  /** Sends an explicitly chosen login whose address differs from the page's exact origin, after a warning. */
-  approveFillOther: (requestId: string, itemId: string, session: string) => Promise<void>;
+  /** Sends the chosen login's user name and password to the page that asked. Resolves true if its TOTP code was copied. */
+  approveFill: (requestId: string, itemId: string, session: string) => Promise<boolean>;
+  /** Sends an explicitly chosen login whose address differs from the page's exact origin, after a warning. Resolves true if its TOTP code was copied. */
+  approveFillOther: (requestId: string, itemId: string, session: string) => Promise<boolean>;
   /** Saves a brand-new login for the waiting page's exact origin and sends its credentials to the page. */
   approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string) => Promise<string>;
   approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
@@ -576,6 +590,7 @@ export type DesktopBridge = {
   settings: () => Promise<Settings>;
   setAutoLock: (minutes: number) => Promise<Settings>;
   setGenerator: (choice: GeneratorChoice) => Promise<Settings>;
+  setCopyTotpOnFill: (enabled: boolean) => Promise<Settings>;
   /** This build's own desktop version (`X.Y.Z`), without touching the network. */
   appVersion: () => Promise<string>;
   /** Contacts GitHub once, only when the owner asks, to check for a newer desktop release. */

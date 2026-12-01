@@ -125,7 +125,78 @@ let previewRecoveryConfirmed = false;
 /** What the preview's import would add: sample data, no secret. */
 const previewImport: ImportSummary = { file: "sample-export.csv", items: 2, logins: 2, notes: 0, cards: 0, identities: 0, already: 1, warnings: [{ row: 4, message: "entry has no password" }] };
 let previewImportChosen = false;
-let previewSettings: Settings = { autoLockMinutes: 5, generator: { length: 20, lowercase: true, uppercase: true, digits: true, symbols: true, avoidLookAlike: true } };
+let previewSettings: Settings = {
+  autoLockMinutes: 5,
+  copyTotpOnFill: true,
+  generator: {
+    length: 20,
+    lowercase: true,
+    uppercase: true,
+    digits: true,
+    symbols: true,
+    avoidLookAlike: true,
+    passphrase: false,
+    words: 5,
+    separator: "-",
+    capitalize: false,
+    includeNumber: false,
+  },
+};
+
+const PREVIEW_WORDS = [
+  "acorn", "amber", "anchor", "apple", "arbor", "aspen", "atlas", "badge",
+  "baker", "basil", "beach", "berry", "birch", "bison", "bloom", "board",
+  "bread", "briar", "brook", "cabin", "cacao", "camel", "canoe", "cedar",
+  "chair", "charm", "chess", "chili", "chime", "cider", "coral", "corgi",
+  "craft", "crane", "creek", "crest", "crown", "daisy", "dance", "delta",
+  "denim", "diner", "dolphin", "dozen", "drake", "dream", "drift", "eagle",
+  "earth", "easel", "ember", "fable", "fairy", "feast", "fern", "field",
+  "finch", "flame", "flare", "flint", "float", "flora", "flute", "focus",
+  "forge", "fount", "frost", "fruit", "glade", "glass", "gleam", "glide",
+  "globe", "glory", "grain", "grand", "grape", "graph", "grass", "grove",
+  "guava", "haven", "hazel", "heart", "heath", "helix", "heron", "honey",
+  "honor", "horse", "ivory", "jewel", "jolly", "karma", "kayak", "label",
+  "lance", "latte", "lemon", "light", "lilac", "linen", "lotus", "lunar",
+  "lyric", "magic", "maple", "medal", "melon", "merry", "metal", "mint",
+  "music", "noble", "north", "novel", "oaken", "ocean", "olive", "omega",
+  "onion", "opera", "orbit", "otter", "ozone", "paint", "panel", "paper",
+  "parka", "pasta", "patch", "patio", "peace", "peach", "pearl", "pecan",
+  "pedal", "penny", "perch", "pesto", "petal", "phase", "piano", "pilot",
+  "pixel", "pizza", "plain", "plane", "plank", "plant", "plate", "plaza",
+  "point", "polar", "porch", "power", "press", "price", "pride", "prime",
+  "print", "prism", "prize", "proof", "proud", "quail", "queen", "query",
+  "quest", "queue", "quick", "quiet", "quill", "quilt", "radar", "radio",
+  "rainy", "raise", "rally", "ramen", "ranch", "range", "rapid", "raven",
+  "razor", "reach", "ready", "realm", "relay", "renew", "rhyme", "rider",
+  "ridge", "river", "robin", "robot", "rocky", "round", "route", "royal",
+  "ruler", "rural", "saint", "salad", "salon", "salsa", "satin", "scale",
+  "scarf", "scene", "scent", "scoop", "scope", "score", "scout", "sense",
+  "shade", "shape", "share", "sharp", "sheep", "sheet", "shelf", "shell",
+  "shift", "shine", "shirt", "shore", "short", "sight", "since", "skate",
+  "skill", "slate", "sleep", "slice", "slide", "slope", "smart", "smile",
+  "smith", "snack", "solar", "solid", "solve", "sonar", "sonic", "sound",
+  "south", "space", "spark", "speak", "speck", "speed", "spell", "spice",
+  "spire", "spoon", "sport", "spray", "stack", "staff", "stage", "stair",
+  "stand", "start", "state", "steam", "steel", "steep", "steer", "stone",
+  "stool", "store", "storm", "story", "stove", "strap", "straw", "study",
+  "style", "sugar", "suite", "sunny", "super", "surge", "sweep", "sweet",
+  "swift", "swing", "swirl", "syrup", "table", "tango", "taste", "teach",
+  "tempo", "thank", "theme", "thick", "thing", "think", "thorn", "three",
+  "tidal", "tiger", "tight", "timer", "titan", "title", "toast", "today",
+  "token", "tonic", "topaz", "topic", "torch", "total", "touch", "towel",
+  "tower", "trace", "track", "trade", "trail", "train", "trait", "treat",
+  "trend", "trial", "tribe", "troop", "trout", "truck", "truly", "trunk",
+  "trust", "truth", "tulip", "turbo", "tutor", "twice", "ultra", "uncle",
+  "under", "unify", "union", "unite", "unity", "until", "upper", "urban",
+  "usage", "usher", "usual", "valid", "valor", "value", "valve", "vapor",
+  "vault", "vegan", "venue", "verse", "video", "vigil", "vigor", "villa",
+  "vinyl", "visit", "vista", "vital", "vivid", "vocal", "vogue", "voice",
+  "voter", "vowel", "wafer", "wagon", "waist", "watch", "water", "waver",
+  "weave", "weigh", "whale", "wheat", "wheel", "where", "which", "while",
+  "whirl", "whisk", "white", "whole", "widen", "width", "wield", "winch",
+  "windy", "wiser", "world", "worth", "write", "yacht", "yearn", "yeast",
+  "yield", "young", "youth", "zebra",
+];
 
 /**
  * The characters of each kind a password takes, and the look-alikes, as the
@@ -146,8 +217,21 @@ function randomBelow(bound: number): number {
   return value[0] % bound;
 }
 
-/** The preview's generator, made as the shared code's: one character of each kind chosen, the rest of any, shuffled. */
+/** The preview's generator, made as the shared code's: random characters or a multi-word passphrase. */
 function previewPassword(choice: GeneratorChoice): string {
+  if (choice.passphrase) {
+    if (choice.words < 3 || choice.words > 12) throw new Error("invalid_item");
+    const digitSlot = choice.includeNumber ? randomBelow(choice.words) : -1;
+    const digit = choice.includeNumber ? String(randomBelow(10)) : "";
+    const parts: string[] = [];
+    for (let index = 0; index < choice.words; index++) {
+      let word = PREVIEW_WORDS[randomBelow(PREVIEW_WORDS.length)];
+      if (choice.capitalize) word = word[0].toUpperCase() + word.slice(1);
+      if (index === digitSlot) word += digit;
+      parts.push(word);
+    }
+    return parts.join(choice.separator);
+  }
   const letters = choice.lowercase || choice.uppercase;
   const sets = ([[choice.lowercase, LOWERCASE, true], [choice.uppercase, UPPERCASE, true], [choice.digits, DIGITS, letters], [choice.symbols, SYMBOLS, true]] as const)
     .filter(([chosen]) => chosen)
@@ -499,15 +583,19 @@ export const bridge: DesktopBridge = {
   },
   async approveFill(requestId, itemId, session) {
     const invoke = native();
-    if (invoke) { await invoke("approve_fill", { requestId, itemId, session }); return; }
+    if (invoke) return Boolean(await invoke("approve_fill", { requestId, itemId, session }));
     if (!previewLoginFill) throw new Error("preview");
+    const chosen = previewLoginFill.logins.find((candidate) => candidate.id === itemId);
     previewLoginFill = null;
+    return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
   async approveFillOther(requestId, itemId, session) {
     const invoke = native();
-    if (invoke) { await invoke("approve_fill_other", { requestId, itemId, session }); return; }
+    if (invoke) return Boolean(await invoke("approve_fill_other", { requestId, itemId, session }));
     if (!previewLoginFill) throw new Error("preview");
+    const chosen = previewLoginFill.otherLogins?.find((candidate) => candidate.id === itemId);
     previewLoginFill = null;
+    return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
   async approveNewLogin(requestId, session, title, username, password) {
     const invoke = native();
@@ -631,6 +719,12 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) return (await invoke("set_generator", { choice })) as Settings;
     previewSettings = { ...previewSettings, generator: choice };
+    return previewSettings;
+  },
+  async setCopyTotpOnFill(enabled) {
+    const invoke = native();
+    if (invoke) return (await invoke("set_copy_totp_on_fill", { enabled })) as Settings;
+    previewSettings = { ...previewSettings, copyTotpOnFill: enabled };
     return previewSettings;
   },
   async appVersion() {

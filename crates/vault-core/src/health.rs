@@ -341,17 +341,46 @@ fn holds_own_name(item: &Item) -> bool {
         .any(|word| password.contains(word.as_str()))
 }
 
+/// Substitutes common leetspeak characters (`@` -> `a`, `0` -> `o`, `3` -> `e`,
+/// `$`/`5` -> `s`, `4` -> `a`, `7` -> `t`, `1`/`!` -> `i`) for common-word checks.
+fn deleet(input: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(input.len()));
+    for ch in input.chars() {
+        out.push(match ch {
+            '@' | '4' => 'a',
+            '3' => 'e',
+            '1' | '!' => 'i',
+            '0' => 'o',
+            '$' | '5' => 's',
+            '7' => 't',
+            other => other,
+        });
+    }
+    out
+}
+
 /// Whether the password is on the list or is a run, as it is, or without the
-/// symbols after it, or without the digits and symbols after it: `Password1!`
-/// is `password`, `Trustno1!` is `trustno1`, `12345678!` is `12345678`.
+/// symbols/digits around it, or after leetspeak folding: `Password1!` is
+/// `password`, `W3lc0me2026!` is `welcome`, `Trustno1!` is `trustno1`,
+/// `12345678!` is `12345678`.
 fn is_common(password: &str) -> bool {
     let lowered = Zeroizing::new(password.to_lowercase());
-    let without_symbols = lowered.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let without_digits = lowered.trim_end_matches(|c: char| !c.is_alphabetic());
-    let found = [lowered.as_str(), without_symbols, without_digits]
-        .into_iter()
-        .filter(|candidate| !candidate.is_empty())
-        .any(|candidate| COMMON.contains(&candidate) || is_run(candidate));
+    let without_symbols = lowered.trim_matches(|c: char| !c.is_alphanumeric());
+    let without_digits = lowered.trim_matches(|c: char| !c.is_alphabetic());
+    let without_edge_digits = without_symbols.trim_matches(|c: char| c.is_ascii_digit());
+    let deleeted = deleet(without_symbols);
+    let deleeted_core = deleet(without_edge_digits);
+    let found = [
+        lowered.as_str(),
+        without_symbols,
+        without_digits,
+        without_edge_digits,
+        deleeted.as_str(),
+        deleeted_core.as_str(),
+    ]
+    .into_iter()
+    .filter(|candidate| !candidate.is_empty())
+    .any(|candidate| COMMON.contains(&candidate) || is_run(candidate));
     found
 }
 
@@ -405,23 +434,43 @@ const COMMON: &[&str] = &[
     "p@ssw0rd",
     "p@ssword",
     "pa$$word",
+    "passwd",
+    "passphrase",
     "123456",
     "1234567",
     "12345678",
     "123456789",
     "1234567890",
+    "0123456789",
+    "987654321",
     "qwerty",
     "qwertyuiop",
     "qwerty123",
+    "qwerty12345",
+    "qazwsx",
+    "qazwsxedc",
+    "1qaz2wsx",
+    "1q2w3e4r",
+    "1q2w3e4r5t",
+    "zaq12wsx",
+    "asdfgh",
+    "asdfghjkl",
+    "zxcvbn",
+    "zxcvbnm",
     "abc123",
     "111111",
     "000000",
     "123123",
     "654321",
+    "666666",
+    "7777777",
+    "88888888",
     "iloveyou",
     "admin",
     "administrator",
+    "admin123",
     "welcome",
+    "welcome1",
     "login",
     "letmein",
     "monkey",
@@ -431,11 +480,15 @@ const COMMON: &[&str] = &[
     "princess",
     "football",
     "baseball",
+    "basketball",
     "shadow",
     "superman",
     "batman",
+    "spiderman",
     "trustno1",
     "starwars",
+    "pokemon",
+    "naruto",
     "hello",
     "freedom",
     "whatever",
@@ -448,9 +501,74 @@ const COMMON: &[&str] = &[
     "root",
     "toor",
     "access",
+    "system",
+    "service",
+    "support",
+    "manager",
+    "oracle",
+    "postgres",
+    "ubuntu",
+    "debian",
+    "windows",
+    "apple",
+    "google",
+    "samsung",
+    "naver",
+    "kakao",
+    "spring",
+    "summer",
+    "autumn",
+    "winter",
+    "january",
+    "february",
+    "december",
+    "monday",
+    "friday",
+    "saturday",
+    "sunday",
+    "forever",
+    "computer",
+    "internet",
+    "network",
+    "security",
+    "private",
+    "personal",
+    "company",
+    "office",
+    "school",
+    "college",
+    "student",
+    "teacher",
+    "family",
+    "friends",
+    "happy",
+    "smile",
+    "angel",
+    "flower",
+    "coffee",
+    "chocolate",
+    "banana",
+    "cookie",
+    "pepper",
+    "ginger",
+    "shadow",
+    "thunder",
+    "phoenix",
+    "matrix",
+    "falcon",
+    "eagle",
+    "tiger",
+    "panther",
     "michael",
     "jordan",
     "jennifer",
+    "jessica",
+    "daniel",
+    "david",
+    "thomas",
+    "robert",
+    "matthew",
+    "joshua",
     "hunter",
     "ranger",
     "buster",
@@ -462,8 +580,19 @@ const COMMON: &[&str] = &[
     "andrew",
     "ashley",
     "mustang",
-    "summer",
+    "ferrari",
+    "porsche",
+    "corvette",
+    "harley",
     "love",
+    "lovely",
+    "babygirl",
+    "sweetheart",
+    // Common Korean QWERTY-layout weak passwords (비밀번호, 안녕하세요, 사랑해, 이름).
+    "qlalfqjsgh",
+    "dkssudgktpdy",
+    "tkfkdgo",
+    "dlfma",
 ];
 
 #[cfg(test)]
@@ -810,5 +939,87 @@ mod tests {
         let long_username = format!("{}@example.test", "b".repeat(MAX_OWN_NAME_CHARS));
         let item_long_user = login("c", "Shop", &long_username, "", "Zq7!example-x9");
         assert!(password_health([&item_long_user]).weak.is_empty());
+    }
+
+    #[test]
+    fn common_checks_catch_leetspeak_years_keyboard_walks_and_korean_qwerty() {
+        for weak in [
+            "W3lc0me2026!",
+            "2025Password!",
+            "1q2w3e4r!",
+            "Qlalfqjsgh1!",
+            "D@t@b@s3", /* not common */
+        ] {
+            let found = reasons_of_the_password_alone(weak);
+            if weak == "D@t@b@s3" {
+                assert!(!found.contains(&Weakness::Common), "{weak}: {found:?}");
+            } else {
+                assert!(found.contains(&Weakness::Common), "{weak}: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn generated_passphrases_are_valid_and_never_flagged_short_or_one_kind() {
+        use crate::{generate_passphrase, PassphrasePolicy, PASSPHRASE_WORDS};
+        // Wordlist invariants: 1,024 sorted unique lowercase ASCII words.
+        assert_eq!(PASSPHRASE_WORDS.len(), 1024);
+        for window in PASSPHRASE_WORDS.windows(2) {
+            assert!(window[0] < window[1], "not strictly sorted: {window:?}");
+        }
+        for word in PASSPHRASE_WORDS {
+            assert!(
+                (4..=7).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase()),
+                "bad word: {word}"
+            );
+        }
+
+        // Default 5-word hyphenated passphrase.
+        for _ in 0..100 {
+            let phrase = generate_passphrase(&PassphrasePolicy::default()).unwrap();
+            let parts: Vec<&str> = phrase.split('-').collect();
+            assert_eq!(parts.len(), 5);
+            for part in parts {
+                assert!(PASSPHRASE_WORDS.binary_search(&part).is_ok(), "{part}");
+            }
+            let found = reasons_of_the_password_alone(&phrase);
+            assert!(
+                !found.contains(&Weakness::TooShort) && !found.contains(&Weakness::OneKind),
+                "{phrase}: {found:?}"
+            );
+        }
+
+        // Capitalized + number + custom separator.
+        let phrase = generate_passphrase(&PassphrasePolicy {
+            words: 6,
+            separator: ".".into(),
+            capitalize: true,
+            include_number: true,
+        })
+        .unwrap();
+        let parts: Vec<&str> = phrase.split('.').collect();
+        assert_eq!(parts.len(), 6);
+        assert!(parts
+            .iter()
+            .all(|p| p.chars().next().unwrap().is_uppercase()));
+        assert_eq!(phrase.chars().filter(|c| c.is_ascii_digit()).count(), 1);
+
+        // Bounds refused.
+        for bad in [
+            PassphrasePolicy {
+                words: 2,
+                ..Default::default()
+            },
+            PassphrasePolicy {
+                words: 13,
+                ..Default::default()
+            },
+            PassphrasePolicy {
+                separator: "/".into(),
+                ..Default::default()
+            },
+        ] {
+            assert!(generate_passphrase(&bad).is_err());
+        }
     }
 }

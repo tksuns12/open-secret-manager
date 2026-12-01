@@ -683,3 +683,36 @@ test("input in a window in view starts the native idle backstop again, every few
   assert.equal(await page.evaluate(() => globalThis.osmHandedOver), null);
   assert.deepEqual(errors, []);
 });
+
+test("the generator switches to passphrase mode and respects separator, capitalization, and number options", async () => {
+  const { page, errors } = await window.open();
+  await page.getByRole("button", { name: /Generator/ }).click();
+  await page.getByRole("button", { name: "Passphrase" }).click();
+  const output = page.locator(".generated-value code");
+  await output.waitFor();
+  const initial = (await output.textContent()).trim();
+  assert.equal(initial.split("-").length, 5, initial);
+
+  await page.getByLabel("Separator").selectOption(".");
+  await page.getByLabel("Capitalize").check();
+  await page.getByLabel("Include a number").check();
+  const updated = (await output.textContent()).trim();
+  const parts = updated.split(".");
+  assert.equal(parts.length, 5, updated);
+  assert.ok(parts.every((word) => /^[A-Z][a-z]+[0-9]?$/.test(word)), updated);
+  assert.equal((updated.match(/[0-9]/g) ?? []).length, 1, updated);
+  assert.deepEqual(errors, []);
+});
+
+test("settings can toggle copying one-time codes after filling a login", async () => {
+  const { page, errors } = await window.open();
+  await page.getByRole("button", { name: /Settings/ }).click();
+  const toggle = page.getByLabel("Copy one-time code after filling a login");
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.uncheck();
+  assert.equal(await toggle.isChecked(), false);
+  await toggle.check();
+  assert.equal(await toggle.isChecked(), true);
+  assert.deepEqual(errors, []);
+});

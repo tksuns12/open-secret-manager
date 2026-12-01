@@ -63,10 +63,19 @@ struct AppState {
     health_budget: std::sync::Mutex<HealthBudget>,
 }
 
-/// Token bucket limiting how fast the window can query `password_health`.
+struct HealthCache {
+    session: osm_vault_core::UnlockSession,
+    revisions: Vec<(String, String)>,
+    health: PasswordHealth,
+}
+
+/// Token bucket limiting how fast the window can query `password_health`, plus
+/// a session-scoped cache keyed by the vault's unlock session and live login
+/// revisions so unchanged reloads or non-login edits skip full vault rescans.
 struct HealthBudget {
     tokens: u32,
     last_refill: std::time::Instant,
+    cached: Option<HealthCache>,
 }
 
 impl HealthBudget {
@@ -77,7 +86,36 @@ impl HealthBudget {
         Self {
             tokens: Self::CAPACITY,
             last_refill: std::time::Instant::now(),
+            cached: None,
         }
+    }
+
+    fn clear_cache(&mut self) {
+        self.cached = None;
+    }
+
+    fn cached_for(
+        &self,
+        session: osm_vault_core::UnlockSession,
+        revisions: &[(String, String)],
+    ) -> Option<PasswordHealth> {
+        self.cached.as_ref().and_then(|entry| {
+            (entry.session == session && entry.revisions.as_slice() == revisions)
+                .then(|| entry.health.clone())
+        })
+    }
+
+    fn store_cache(
+        &mut self,
+        session: osm_vault_core::UnlockSession,
+        revisions: Vec<(String, String)>,
+        health: PasswordHealth,
+    ) {
+        self.cached = Some(HealthCache {
+            session,
+            revisions,
+            health,
+        });
     }
 
     fn take_at(&mut self, now: std::time::Instant) -> bool {
@@ -248,6 +286,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// pending pairing. Says whether either was open.
 async fn lock_everything(state: &AppState) -> bool {
     osm_desktop_session::clear_last_secret();
+    if let Ok(mut budget) = state.health_budget.lock() {
+        budget.clear_cache();
+    }
     let was_open = {
         let mut vault = state.vault.lock().await;
         let unlocked = vault.as_ref().is_some_and(Vault::is_unlocked);
@@ -300,17 +341,29 @@ async fn list_entries(state: tauri::State<'_, AppState>) -> Result<Vec<ItemSumma
 }
 
 /// What the vault's logins say of their passwords: ids and reasons only,
-/// made when asked for and kept by no one (see `osm_vault_core::health`).
-#[derive(Serialize)]
+/// cached only for the current unlock session and login revision snapshot,
+/// and cleared on lock (see `osm_vault_core::health`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct PasswordHealth {
     weak: Vec<WeakPassword>,
     reused: Vec<Vec<String>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct WeakPassword {
     id: String,
     reasons: Vec<&'static str>,
+}
+
+fn login_revisions(vault: &Vault) -> Result<Vec<(String, String)>, osm_vault_core::Error> {
+    let mut revisions: Vec<(String, String)> = vault
+        .list()?
+        .into_iter()
+        .filter(|item| item.kind == ItemKind::Login)
+        .map(|item| (item.id, item.revision))
+        .collect();
+    revisions.sort();
+    Ok(revisions)
 }
 
 #[tauri::command]
@@ -323,11 +376,17 @@ async fn password_health(
         code: "locked",
         message: "vault is locked".into(),
     })?;
-    if !vault.is_unlocked() {
+    let Some(session) = vault.unlock_session() else {
         return Err(CommandError {
             code: "locked",
             message: "vault is locked".into(),
         });
+    };
+    let revisions = login_revisions(vault)?;
+    if let Ok(budget) = state.health_budget.lock() {
+        if let Some(hit) = budget.cached_for(session, &revisions) {
+            return Ok(hit);
+        }
     }
     let allowed = state
         .health_budget
@@ -341,7 +400,7 @@ async fn password_health(
         });
     }
     let health = vault.password_health()?;
-    Ok(PasswordHealth {
+    let result = PasswordHealth {
         weak: health
             .weak
             .into_iter()
@@ -360,14 +419,18 @@ async fn password_health(
             })
             .collect(),
         reused: health.reused,
-    })
+    };
+    if let Ok(mut budget) = state.health_budget.lock() {
+        budget.store_cache(session, revisions, result.clone());
+    }
+    Ok(result)
 }
 
-/// A new password as `choice` asks, which is the owner's choice in the
-/// window, kept or not.
+/// A new password or passphrase as `choice` asks, which is the owner's choice
+/// in the window, kept or not.
 #[tauri::command]
 fn generate_password(choice: settings::GeneratorChoice) -> Result<String, CommandError> {
-    osm_vault_core::generate_password(&choice.policy()).map_err(Into::into)
+    choice.generate().map_err(Into::into)
 }
 
 /// Copies a password the generator made, for 30 seconds, as an item's are.
@@ -1371,6 +1434,7 @@ pub fn run() {
             settings::settings,
             settings::set_auto_lock,
             settings::set_generator,
+            settings::set_copy_totp_on_fill,
             update::app_version,
             update::check_for_updates,
             update::copy_release_url
@@ -1650,6 +1714,50 @@ mod tests {
         assert!(!budget.take_at(start + std::time::Duration::from_secs(4)));
         assert!(budget.take_at(start + HealthBudget::REFILL_EVERY));
         assert!(!budget.take_at(start + HealthBudget::REFILL_EVERY));
+    }
+
+    #[test]
+    fn health_cache_hits_on_unchanged_logins_and_clears_on_change_or_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.sqlite3");
+        let (mut vault, _recovery) =
+            Vault::create(&vault_path, "correct horse battery staple").unwrap();
+        let mut login = Item::new("Shop");
+        login.username = "me@shop.test".into();
+        login.password = "password123!".into();
+        login.url = "https://shop.test".into();
+        let created_login = vault.put(login.clone()).unwrap();
+
+        let session = vault.unlock_session().unwrap();
+        let revs = login_revisions(&vault).unwrap();
+        let mut budget = HealthBudget::new();
+        let sample = PasswordHealth {
+            weak: vec![WeakPassword {
+                id: login.id.clone(),
+                reasons: vec!["common"],
+            }],
+            reused: Vec::new(),
+        };
+        budget.store_cache(session, revs.clone(), sample.clone());
+        assert_eq!(budget.cached_for(session, &revs), Some(sample.clone()));
+
+        // Adding a non-login (secure note) leaves login revisions unchanged -> cache still hits!
+        let mut note = Item::new("Note");
+        note.kind = ItemKind::SecureNote;
+        note.notes = "hello".into();
+        vault.put(note).unwrap();
+        let revs_after_note = login_revisions(&vault).unwrap();
+        assert_eq!(budget.cached_for(session, &revs_after_note), Some(sample));
+
+        // Editing the login changes its revision -> cache misses.
+        login.password = "rT9#vLm2qXa!72".into();
+        vault.update(login, &created_login.revision).unwrap();
+        let revs_after_login = login_revisions(&vault).unwrap();
+        assert_eq!(budget.cached_for(session, &revs_after_login), None);
+
+        // Locking clears cache completely.
+        budget.clear_cache();
+        assert_eq!(budget.cached_for(session, &revs), None);
     }
 
     #[cfg(unix)]

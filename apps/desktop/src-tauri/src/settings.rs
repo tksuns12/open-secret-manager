@@ -7,7 +7,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use osm_vault_core::PasswordPolicy;
+use osm_vault_core::{PassphrasePolicy, PasswordPolicy, PASSPHRASE_SEPARATORS};
 use serde::{Deserialize, Serialize};
 
 use crate::{AppState, CommandError};
@@ -18,6 +18,34 @@ const DEFAULT_AUTO_LOCK: u32 = 5;
 
 /// The lengths the generator offers.
 pub const GENERATOR_LENGTHS: RangeInclusive<u32> = 8..=64;
+/// The word counts the passphrase generator offers.
+pub const PASSPHRASE_WORD_COUNTS: RangeInclusive<u32> = 3..=12;
+const DEFAULT_PASSPHRASE_WORDS: u32 = 5;
+const DEFAULT_PASSPHRASE_SEPARATOR: &str = "-";
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn default_words() -> u32 {
+    DEFAULT_PASSPHRASE_WORDS
+}
+
+fn is_default_words(value: &u32) -> bool {
+    *value == DEFAULT_PASSPHRASE_WORDS
+}
+
+fn default_separator() -> String {
+    DEFAULT_PASSPHRASE_SEPARATOR.into()
+}
+
+fn is_default_separator(value: &str) -> bool {
+    value == DEFAULT_PASSPHRASE_SEPARATOR
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +55,11 @@ pub struct Settings {
     /// device that never changed it is as an earlier build wrote it.
     #[serde(skip_serializing_if = "GeneratorChoice::is_default")]
     pub generator: GeneratorChoice,
+    /// Copy a login's current one-time (TOTP) code to the clipboard for 30s
+    /// right after filling that login in a browser. Default `true`; written
+    /// only when turned off so existing frozen settings files stay unchanged.
+    #[serde(skip_serializing_if = "is_true")]
+    pub copy_totp_on_fill: bool,
 }
 
 impl Default for Settings {
@@ -34,12 +67,14 @@ impl Default for Settings {
         Self {
             auto_lock_minutes: DEFAULT_AUTO_LOCK,
             generator: GeneratorChoice::default(),
+            copy_totp_on_fill: true,
         }
     }
 }
 
-/// What the generator makes: a length in [`GENERATOR_LENGTHS`], and at
-/// least one kind of character.
+/// What the generator makes: either a random-character password of
+/// [`GENERATOR_LENGTHS`] with at least one kind of character, or a multi-word
+/// passphrase of [`PASSPHRASE_WORD_COUNTS`] words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratorChoice {
@@ -49,6 +84,19 @@ pub struct GeneratorChoice {
     pub digits: bool,
     pub symbols: bool,
     pub avoid_look_alike: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub passphrase: bool,
+    #[serde(default = "default_words", skip_serializing_if = "is_default_words")]
+    pub words: u32,
+    #[serde(
+        default = "default_separator",
+        skip_serializing_if = "is_default_separator"
+    )]
+    pub separator: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub capitalize: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub include_number: bool,
 }
 
 impl Default for GeneratorChoice {
@@ -61,6 +109,11 @@ impl Default for GeneratorChoice {
             digits: policy.digits,
             symbols: policy.symbols,
             avoid_look_alike: policy.avoid_look_alike,
+            passphrase: false,
+            words: DEFAULT_PASSPHRASE_WORDS,
+            separator: DEFAULT_PASSPHRASE_SEPARATOR.into(),
+            capitalize: false,
+            include_number: false,
         }
     }
 }
@@ -73,6 +126,8 @@ impl GeneratorChoice {
     fn allowed(&self) -> bool {
         GENERATOR_LENGTHS.contains(&self.length)
             && (self.lowercase || self.uppercase || self.digits || self.symbols)
+            && PASSPHRASE_WORD_COUNTS.contains(&self.words)
+            && PASSPHRASE_SEPARATORS.contains(&self.separator.as_str())
     }
 
     pub fn policy(&self) -> PasswordPolicy {
@@ -83,6 +138,23 @@ impl GeneratorChoice {
             digits: self.digits,
             symbols: self.symbols,
             avoid_look_alike: self.avoid_look_alike,
+        }
+    }
+
+    pub fn passphrase_policy(&self) -> PassphrasePolicy {
+        PassphrasePolicy {
+            words: self.words as usize,
+            separator: self.separator.clone(),
+            capitalize: self.capitalize,
+            include_number: self.include_number,
+        }
+    }
+
+    pub fn generate(&self) -> osm_vault_core::Result<String> {
+        if self.passphrase {
+            osm_vault_core::generate_passphrase(&self.passphrase_policy())
+        } else {
+            osm_vault_core::generate_password(&self.policy())
         }
     }
 }
@@ -108,6 +180,9 @@ pub fn read(vault: &Path) -> Settings {
             .and_then(|choice| serde_json::from_value::<GeneratorChoice>(choice).ok())
             .filter(GeneratorChoice::allowed)
             .unwrap_or_default(),
+        copy_totp_on_fill: part("copyTotpOnFill")
+            .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
+            .unwrap_or(true),
     }
 }
 
@@ -211,6 +286,41 @@ pub(crate) fn set_generator_at(
     Ok(settings)
 }
 
+/// Sets whether a login's current one-time (TOTP) code is automatically copied
+/// to the clipboard for 30 seconds after filling that login in a browser.
+/// Requires the vault to be unlocked.
+#[tauri::command]
+pub async fn set_copy_totp_on_fill(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<Settings, CommandError> {
+    if !state
+        .vault
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(osm_vault_core::Vault::is_unlocked)
+    {
+        return Err(CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        });
+    }
+    set_copy_totp_on_fill_at(&state.path, enabled)
+}
+
+pub(crate) fn set_copy_totp_on_fill_at(
+    vault: &Path,
+    enabled: bool,
+) -> Result<Settings, CommandError> {
+    let settings = Settings {
+        copy_totp_on_fill: enabled,
+        ..read(vault)
+    };
+    write(vault, &settings)?;
+    Ok(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,13 +371,36 @@ mod tests {
             set_generator_at(&vault, digits.clone()).unwrap(),
             Settings {
                 auto_lock_minutes: 15,
-                generator: digits.clone()
+                generator: digits.clone(),
+                copy_totp_on_fill: true,
             }
         );
         // Each setter keeps what the other set.
         set_auto_lock_at(&vault, 60).unwrap();
         assert_eq!(read(&vault).generator, digits);
         assert_eq!(read(&vault).auto_lock_minutes, 60);
+        set_copy_totp_on_fill_at(&vault, false).unwrap();
+        assert!(!read(&vault).copy_totp_on_fill);
+        assert_eq!(read(&vault).generator, digits);
+        assert_eq!(read(&vault).auto_lock_minutes, 60);
+
+        // Passphrase settings persist and reject invalid bounds.
+        let phrase = GeneratorChoice {
+            passphrase: true,
+            words: 6,
+            separator: ".".into(),
+            capitalize: true,
+            include_number: true,
+            ..GeneratorChoice::default()
+        };
+        assert_eq!(
+            set_generator_at(&vault, phrase.clone()).unwrap().generator,
+            phrase
+        );
+        assert_eq!(read(&vault).generator, phrase);
+        assert!(read(&vault).generator.generate().unwrap().contains('.'));
+        set_generator_at(&vault, digits.clone()).unwrap();
+        set_copy_totp_on_fill_at(&vault, true).unwrap();
 
         // Neither a length out of range nor no kind at all is kept.
         for refused in [
@@ -282,6 +415,21 @@ mod tests {
             GeneratorChoice {
                 digits: false,
                 ..digits.clone()
+            },
+            GeneratorChoice {
+                passphrase: true,
+                words: 2,
+                ..GeneratorChoice::default()
+            },
+            GeneratorChoice {
+                passphrase: true,
+                words: 13,
+                ..GeneratorChoice::default()
+            },
+            GeneratorChoice {
+                passphrase: true,
+                separator: "/".into(),
+                ..GeneratorChoice::default()
             },
         ] {
             assert_eq!(
@@ -302,7 +450,8 @@ mod tests {
             read(&vault),
             Settings {
                 auto_lock_minutes: 15,
-                generator: GeneratorChoice::default()
+                generator: GeneratorChoice::default(),
+                copy_totp_on_fill: true,
             }
         );
     }

@@ -79,6 +79,7 @@ fn the_generator_choice_is_written_and_read_as_frozen() {
         digits: true,
         symbols: false,
         avoid_look_alike: true,
+        ..GeneratorChoice::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault.sqlite3");

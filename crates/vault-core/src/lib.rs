@@ -9,6 +9,7 @@ mod model;
 pub mod passkey;
 mod storage;
 mod util;
+mod wordlist;
 
 pub use crypto::{epoch_key_check, RecoveryKey};
 pub use error::{Error, Result};
@@ -16,7 +17,8 @@ pub use import::preview_import;
 pub use model::{
     BackupCheck, DeletedItem, FillCredentials, ForkReport, HistoryVersion, ImportFormat,
     ImportPreview, ImportWarning, IngressReport, Item, ItemKind, ItemSummary, ItemVersion,
-    PasswordPolicy, QuarantinedRevision, RevisionInfo, StageOutcome, UnlockSession, VaultItem,
+    PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo, StageOutcome,
+    UnlockSession, VaultItem,
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
@@ -25,9 +27,10 @@ pub use storage::{
     BACKUPS_ID, CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
 };
 pub use util::{
-    generate_password, totp_code, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,
-    PASSWORD_SYMBOLS, PASSWORD_UPPERCASE,
+    generate_passphrase, generate_password, totp_code, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS,
+    PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE, PASSWORD_SYMBOLS, PASSWORD_UPPERCASE,
 };
+pub use wordlist::PASSPHRASE_WORDS;
 
 impl Vault {
     /// Generates the current TOTP code for an unlocked vault item.

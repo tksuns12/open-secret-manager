@@ -634,6 +634,8 @@ pub struct FillLogin {
     url: String,
     /// The item has conflicting versions; the one the app shows is filled.
     conflict: bool,
+    /// The login has a TOTP (one-time code) secret.
+    pub(crate) has_totp: bool,
 }
 
 /// A login that is not offered although its address names the same host,
@@ -724,6 +726,8 @@ pub struct OtherLogin {
     pub(crate) conflict: bool,
     /// Shares the page's registrable domain (e.g. `www.example.com` vs `auth.example.com`).
     pub(crate) same_site: bool,
+    /// The login has a TOTP (one-time code) secret.
+    pub(crate) has_totp: bool,
 }
 
 /// What the owner is asked.
@@ -805,6 +809,7 @@ fn other_logins(
                 url: item.url,
                 conflict: item.conflict,
                 same_site,
+                has_totp: item.has_totp,
             }
         })
         .collect();
@@ -865,6 +870,7 @@ pub async fn fill_request(
         username: login.username.clone(),
         url: login.url.clone(),
         conflict: login.conflict,
+        has_totp: login.has_totp,
     };
     let passkey = choices.passkey.map(|asked| PasskeyAsked {
         ceremony: asked.ceremony,
@@ -893,17 +899,7 @@ pub async fn fill_request(
     });
     Ok(Some(FillAsked {
         session: choices.session.map(|session| session.to_string()),
-        logins: choices
-            .logins
-            .iter()
-            .map(|login| FillLogin {
-                id: login.id.clone(),
-                title: login.title.clone(),
-                username: login.username.clone(),
-                url: login.url.clone(),
-                conflict: login.conflict,
-            })
-            .collect(),
+        logins: choices.logins.iter().map(fill_login).collect(),
         other_logins,
         not_offered,
         card,
@@ -915,8 +911,42 @@ pub async fn fill_request(
     }))
 }
 
+/// Computes the current TOTP code for `item_id` when auto-copy-on-fill is
+/// enabled on this device and the item holds a valid TOTP secret.
+fn totp_for_fill(vault: &Vault, item_id: &str, vault_path: &Path) -> Option<Zeroizing<String>> {
+    if !crate::settings::read(vault_path).copy_totp_on_fill {
+        return None;
+    }
+    let unix_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    vault
+        .item_totp_code(item_id, unix_time)
+        .ok()
+        .map(Zeroizing::new)
+}
+
+/// Copies a login's current one-time code to the concealed 30-second clipboard
+/// if auto-copy is enabled and the item has one. Never fails the login fill.
+fn maybe_copy_totp(vault: &Vault, item_id: &str, vault_path: &Path) -> bool {
+    let Some(code) = totp_for_fill(vault, item_id, vault_path) else {
+        return false;
+    };
+    #[cfg(test)]
+    {
+        let _ = code;
+        true
+    }
+    #[cfg(not(test))]
+    {
+        crate::copy_for_a_while(&code).is_ok()
+    }
+}
+
 /// The owner chose a login for the waiting request. `session` is the one
 /// the choices came with: a vault that locked since releases nothing.
+/// Returns `true` if the login's current TOTP code was copied for 30 seconds.
 #[tauri::command]
 pub async fn approve_fill<R: Runtime>(
     request_id: String,
@@ -924,13 +954,13 @@ pub async fn approve_fill<R: Runtime>(
     session: String,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     state.browser.check_cooldown(&request_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
-    {
+    let totp_copied = {
         let vault = state.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
@@ -948,13 +978,15 @@ pub async fn approve_fill<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-    }
+        maybe_copy_totp(vault, &item_id, &state.path)
+    };
     step_back(&app, &request_id);
-    Ok(())
+    Ok(totp_copied)
 }
 
 /// The owner explicitly chose a login whose stored address does not match the
 /// waiting page's exact origin, after seeing the mismatch warning.
+/// Returns `true` if the login's current TOTP code was copied for 30 seconds.
 #[tauri::command]
 pub async fn approve_fill_other<R: Runtime>(
     request_id: String,
@@ -962,13 +994,13 @@ pub async fn approve_fill_other<R: Runtime>(
     session: String,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     state.browser.check_cooldown(&request_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
-    {
+    let totp_copied = {
         let vault = state.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
@@ -985,9 +1017,10 @@ pub async fn approve_fill_other<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-    }
+        maybe_copy_totp(vault, &item_id, &state.path)
+    };
     step_back(&app, &request_id);
-    Ok(())
+    Ok(totp_copied)
 }
 
 /// The owner created a brand-new login for the waiting page's exact origin,

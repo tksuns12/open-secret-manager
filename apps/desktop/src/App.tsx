@@ -128,6 +128,8 @@ function App() {
   const [autoLockMinutes, setAutoLockMinutes] = useState(5);
   /** The generator's choice kept on this device, once read. */
   const [generator, setGenerator] = useState<GeneratorChoice | null>(null);
+  /** Copy a login's current TOTP code for 30s right after filling it in a browser. */
+  const [copyTotpOnFill, setCopyTotpOnFill] = useState(true);
   const autoLockRef = useRef(autoLockMinutes);
   const unlocking = useRef(false);
   // When the vault locks for want of activity. Tracks both monotonic
@@ -264,7 +266,11 @@ function App() {
     return remainingIdleMs() <= 0 ? lockQuietly() : null;
   }
   useEffect(() => {
-    void bridge.settings().then((settings) => { setAutoLockMinutes(settings.autoLockMinutes); setGenerator(settings.generator); }).catch(() => {});
+    void bridge.settings().then((settings) => {
+      setAutoLockMinutes(settings.autoLockMinutes);
+      setGenerator(settings.generator);
+      setCopyTotpOnFill(settings.copyTotpOnFill);
+    }).catch(() => {});
   }, []);
   useEffect(() => {
     autoLockRef.current = autoLockMinutes;
@@ -338,13 +344,17 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Asked for again whenever the items change, and dropped with them at a lock: which logins share a password is not kept.
+  // Asked for again only when live login revisions change, and dropped at a lock: which logins share a password is not kept.
+  const loginRevisionKey = useMemo(
+    () => entries.filter((entry) => entry.kind === "login").map((entry) => `${entry.id}:${entry.revision ?? ""}`).sort().join("|"),
+    [entries],
+  );
   useEffect(() => {
-    if (locked || entries.length === 0) { setHealth(null); return; }
+    if (locked || !loginRevisionKey) { setHealth(null); return; }
     let current = true;
     void bridge.passwordHealth().then((found) => { if (current) setHealth(found); }).catch(() => { if (current) setHealth(null); });
     return () => { current = false; };
-  }, [entries, locked]);
+  }, [loginRevisionKey, locked]);
   const attention = useMemo(() => attentionOf(health), [health]);
   const visible = useMemo(() => entries.filter((entry) => {
     const matchesQuery = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""}`.toLowerCase().includes(query.toLowerCase());
@@ -413,6 +423,15 @@ function App() {
       setGenerator((await bridge.setGenerator(choice)).generator);
     } catch (error) {
       setNotice(commandMessage(error, "The generator's choice was not saved"));
+    }
+  }
+
+  async function changeCopyTotpOnFill(enabled: boolean) {
+    setCopyTotpOnFill(enabled);
+    try {
+      setCopyTotpOnFill((await bridge.setCopyTotpOnFill(enabled)).copyTotpOnFill);
+    } catch (error) {
+      setNotice(commandMessage(error, "The setting was not saved"));
     }
   }
 
@@ -684,10 +703,15 @@ function App() {
     if (!fill?.session) return;
     fillDecided.current = fill.requestId;
     try {
-      if (other) await bridge.approveFillOther(fill.requestId, login.id, fill.session);
-      else await bridge.approveFill(fill.requestId, login.id, fill.session);
+      const totpCopied = other
+        ? await bridge.approveFillOther(fill.requestId, login.id, fill.session)
+        : await bridge.approveFill(fill.requestId, login.id, fill.session);
       setFill(null);
-      setNotice(`${login.title} was sent to the page · the form was not submitted`);
+      setNotice(
+        totpCopied
+          ? `${login.title} was sent to the page · one-time code copied for 30 seconds`
+          : `${login.title} was sent to the page · the form was not submitted`,
+      );
     } catch (error) {
       fillDecided.current = null;
       const code = (error as { code?: string } | null)?.code;
@@ -867,7 +891,7 @@ function App() {
       {browserOpen && <div className="modal-backdrop" onClick={() => setBrowserOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">BROWSER</p><h2>Filling into a browser</h2></div><button className="icon-button" aria-label="Close" onClick={() => setBrowserOpen(false)}><X size={18} /></button></div><BrowserPanel locked={locked} onNotice={setNotice} /></div></div>}
       {history && !locked && <div className="modal-backdrop" onClick={() => setHistory(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">HISTORY</p><h2>{history.title}</h2></div><button className="icon-button" aria-label="Close" onClick={() => setHistory(null)}><X size={18} /></button></div><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), "Version restored")} /></div></div>}
       {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} /></div></div>}
-      {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onNotice={setNotice} /></div></div>}
+      {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onNotice={setNotice} /></div></div>}
       {importOpen && !locked && <div className="modal-backdrop" onClick={closeImport}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">IMPORT</p><h2>Bring in logins from another app</h2></div><button className="icon-button" aria-label="Close" onClick={closeImport}><X size={18} /></button></div><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></div></div>}
       {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : `Fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onDeny={() => void denyFill()} />}</div></div>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"}><ShieldCheck size={15} />{notice}</div>}
@@ -1182,7 +1206,7 @@ function FillPanel({
       <div className="entry-logo logo-login">{candidate.title.slice(0, 1)}</div>
       <div>
         <strong>{candidate.title}</strong>
-        <span>{[candidate.username || "No user name", candidate.url || "No website"].filter(Boolean).join(" · ")}</span>
+        <span>{[candidate.username || "No user name", candidate.url || "No website", candidate.hasTotp ? "2FA code" : ""].filter(Boolean).join(" · ")}</span>
       </div>
     </button>
   );
@@ -1191,7 +1215,7 @@ function FillPanel({
     <p className="review-hint">You asked for this in the browser. Choose a login, and its user name and password go to that page. The form is not submitted for you.</p>
     {asked.logins.map((candidate) => <button key={candidate.id} className={`peer-row fill-choice ${!chosenIsOther && chosen === candidate.id ? "selected" : ""}`} aria-pressed={!chosenIsOther && chosen === candidate.id} onClick={() => { setChosen(candidate.id); setChosenIsOther(false); }}>
       <div className="entry-logo logo-login">{candidate.title.slice(0, 1)}</div>
-      <div><strong>{candidate.title}</strong><span>{[candidate.username || "No user name", candidate.conflict ? "has conflicting versions · the one your vault shows is sent" : ""].filter(Boolean).join(" · ")}</span></div>
+      <div><strong>{candidate.title}</strong><span>{[candidate.username || "No user name", candidate.hasTotp ? "2FA code" : "", candidate.conflict ? "has conflicting versions · the one your vault shows is sent" : ""].filter(Boolean).join(" · ")}</span></div>
     </button>)}
     {asked.logins.length === 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>No login is stored for this exact address</strong><span>No login is saved for {asked.origin}. You can choose another login below after checking its address, or create a new one for this page.</span></div></div>}
     {asked.notOffered.map((other) => <p key={`${other.title} ${other.url}`} className="review-hint">“{other.title}” has the address {other.url}. {other.reason === "no_scheme" ? "Put https:// in front of that address for it to be offered here." : "That is an http address, and a login is only sent to an https page."}</p>)}
@@ -1848,10 +1872,12 @@ function DeletedPanel({ items, onRestore }: { items: DeletedEntry[]; onRestore: 
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ minutes, locked, onChange, onNotice }: { minutes: number; locked: boolean; onChange: (minutes: number) => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ minutes, copyTotpOnFill, locked, onChange, onCopyTotpOnFill, onNotice }: { minutes: number; copyTotpOnFill: boolean; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onNotice: (text: string) => void }) {
   return <div className="entry-form">
     <label>Lock the vault after<select aria-label="Lock the vault after" value={minutes} disabled={locked} onChange={(event) => onChange(Number(event.target.value))}>{AUTO_LOCK_CHOICES.map((choice) => <option key={choice} value={choice}>{minutesText(choice)} without activity</option>)}</select></label>
     <p className="review-hint">Hiding or covering the window leaves the vault unlocked for this long too. The computer going to sleep and the screen locking lock it at once, whatever this says. This setting stays on this computer; your other devices keep their own.</p>
+    <label className="check-row"><input type="checkbox" checked={copyTotpOnFill} disabled={locked} onChange={(event) => onCopyTotpOnFill(event.target.checked)} /> Copy one-time code after filling a login</label>
+    <p className="review-hint">When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).</p>
     {locked ? <p className="review-hint">Unlock the vault to change this device's password.</p> : <ChangePassword onNotice={onNotice} />}
     <UpdateCheckSection onNotice={onNotice} />
   </div>;
@@ -2160,39 +2186,73 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
  */
 function Generator({ choice, onChoice, onCopy, onUse }: { choice: GeneratorChoice; onChoice: (choice: GeneratorChoice) => void; onCopy?: (value: string) => void; onUse?: (value: string) => void }) {
   const [length, setLength] = useState(choice.length);
+  const [words, setWords] = useState(choice.words);
   const [value, setValue] = useState("");
-  const shown = { ...choice, length };
+  const shown = { ...choice, length, words };
   async function generate() {
     try { setValue(await bridge.generatePassword(shown)); } catch { setValue(""); }
   }
-  useEffect(() => { void generate(); }, [length, choice.lowercase, choice.uppercase, choice.digits, choice.symbols, choice.avoidLookAlike]);
-  // The length is kept once the slider rests, or the generator closes.
-  const latest = useRef({ choice, length, onChoice });
-  latest.current = { choice, length, onChoice };
   useEffect(() => {
-    if (length === choice.length) return;
-    // The kinds as they are when it fires, not as they were when the slider
+    void generate();
+  }, [
+    choice.passphrase,
+    length,
+    choice.lowercase,
+    choice.uppercase,
+    choice.digits,
+    choice.symbols,
+    choice.avoidLookAlike,
+    words,
+    choice.separator,
+    choice.capitalize,
+    choice.includeNumber,
+  ]);
+  // The sliders are kept once they rest, or the generator closes.
+  const latest = useRef({ choice, length, words, onChoice });
+  latest.current = { choice, length, words, onChoice };
+  useEffect(() => {
+    if (length === choice.length && words === choice.words) return;
+    // The options as they are when it fires, not as they were when the slider
     // moved: a box unchecked meanwhile would be put back.
     const timer = setTimeout(() => {
-      const { choice, length, onChoice } = latest.current;
-      onChoice({ ...choice, length });
+      const { choice, length, words, onChoice } = latest.current;
+      onChoice({ ...choice, length, words });
     }, 300);
     return () => clearTimeout(timer);
-  }, [length]);
+  }, [length, words]);
   useEffect(() => () => {
-    const { choice, length, onChoice } = latest.current;
-    if (length !== choice.length) onChoice({ ...choice, length });
+    const { choice, length, words, onChoice } = latest.current;
+    if (length !== choice.length || words !== choice.words) onChoice({ ...choice, length, words });
   }, []);
   const kinds = [["uppercase", "A–Z"], ["lowercase", "a–z"], ["digits", "0–9"], ["symbols", "!@#$"]] as const;
   const chosen = kinds.filter(([kind]) => choice[kind]).length;
+  const separators = [["-", "Hyphen (-)"], [".", "Period (.)"], ["_", "Underscore (_)"], [" ", "Space"], ["", "None"]] as const;
   return <div className="generator">
     <div className="generated-value"><code>{value || "Generate a fresh password"}</code>{onCopy && <button type="button" title="Copy" disabled={!value} onClick={() => onCopy(value)}><Copy size={16} /></button>}</div>
-    <label className="range-label">Length <strong>{length}</strong></label>
-    <input type="range" aria-label="Length" min="8" max="64" value={length} onChange={(event) => setLength(Number(event.target.value))} />
-    {/* The last kind chosen stays: a password needs one. */}
-    <div className="generator-options">{kinds.map(([kind, label]) => <label key={kind} className="check-row"><input type="checkbox" checked={choice[kind]} disabled={choice[kind] && chosen === 1} onChange={(event) => onChoice({ ...shown, [kind]: event.target.checked })} /> {label}</label>)}</div>
-    <label className="check-row generator-look-alike"><input type="checkbox" checked={choice.avoidLookAlike} onChange={(event) => onChoice({ ...shown, avoidLookAlike: event.target.checked })} /> Avoid look-alikes <code>l I 1 O 0</code></label>
-    <div className="generator-actions"><button type="button" className="generate-button" onClick={() => void generate()}><Sparkles size={16} /> Generate new password</button>{onUse && <button type="button" className="generate-button" disabled={!value} onClick={() => onUse(value)}>Use this password</button>}</div>
+    <div className="form-actions" role="group" aria-label="Generator mode">
+      <button type="button" className={choice.passphrase ? "secondary" : "generate-button"} aria-pressed={!choice.passphrase} onClick={() => onChoice({ ...shown, passphrase: false })}>Password</button>
+      <button type="button" className={choice.passphrase ? "generate-button" : "secondary"} aria-pressed={choice.passphrase} onClick={() => onChoice({ ...shown, passphrase: true })}>Passphrase</button>
+    </div>
+    {choice.passphrase ? <>
+      <label className="range-label">Words <strong>{words}</strong></label>
+      <input type="range" aria-label="Words" min="3" max="12" value={words} onChange={(event) => setWords(Number(event.target.value))} />
+      <label>Separator
+        <select aria-label="Separator" value={choice.separator} onChange={(event) => onChoice({ ...shown, separator: event.target.value })}>
+          {separators.map(([sep, label]) => <option key={label} value={sep}>{label}</option>)}
+        </select>
+      </label>
+      <div className="generator-options">
+        <label className="check-row"><input type="checkbox" checked={choice.capitalize} onChange={(event) => onChoice({ ...shown, capitalize: event.target.checked })} /> Capitalize</label>
+        <label className="check-row"><input type="checkbox" checked={choice.includeNumber} onChange={(event) => onChoice({ ...shown, includeNumber: event.target.checked })} /> Include a number</label>
+      </div>
+    </> : <>
+      <label className="range-label">Length <strong>{length}</strong></label>
+      <input type="range" aria-label="Length" min="8" max="64" value={length} onChange={(event) => setLength(Number(event.target.value))} />
+      {/* The last kind chosen stays: a password needs one. */}
+      <div className="generator-options">{kinds.map(([kind, label]) => <label key={kind} className="check-row"><input type="checkbox" checked={choice[kind]} disabled={choice[kind] && chosen === 1} onChange={(event) => onChoice({ ...shown, [kind]: event.target.checked })} /> {label}</label>)}</div>
+      <label className="check-row generator-look-alike"><input type="checkbox" checked={choice.avoidLookAlike} onChange={(event) => onChoice({ ...shown, avoidLookAlike: event.target.checked })} /> Avoid look-alikes <code>l I 1 O 0</code></label>
+    </>}
+    <div className="generator-actions"><button type="button" className="generate-button" onClick={() => void generate()}><Sparkles size={16} /> {choice.passphrase ? "Generate new passphrase" : "Generate new password"}</button>{onUse && <button type="button" className="generate-button" disabled={!value} onClick={() => onUse(value)}>Use this password</button>}</div>
   </div>;
 }
 

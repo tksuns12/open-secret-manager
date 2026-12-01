@@ -471,6 +471,8 @@ pub struct ItemSummary {
     pub brand: Option<String>,
     /// How many passkeys it holds.
     pub passkeys: usize,
+    /// Whether this item has a configured TOTP (one-time code) secret.
+    pub has_totp: bool,
 }
 
 impl fmt::Debug for ItemSummary {
@@ -518,6 +520,10 @@ impl From<VaultItem> for ItemSummary {
                         .map(str::to_owned)
                 }),
             passkeys: item.passkeys.len(),
+            has_totp: item
+                .totp_secret
+                .as_deref()
+                .is_some_and(|secret| !secret.trim().is_empty()),
         }
     }
 }
@@ -648,6 +654,31 @@ impl Default for PasswordPolicy {
             digits: true,
             symbols: true,
             avoid_look_alike: true,
+        }
+    }
+}
+
+/// Policy for generating a random multi-word passphrase from the built-in
+/// 1,024-word English list (10 bits of entropy per word).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassphrasePolicy {
+    /// Number of words to join (allowed range: 3..=12; default 5).
+    pub words: usize,
+    /// Separator placed between words: `-`, `.`, `_`, ` `, or empty.
+    pub separator: String,
+    /// Capitalize the first letter of each word.
+    pub capitalize: bool,
+    /// Append a random digit (0–9) to one randomly chosen word.
+    pub include_number: bool,
+}
+
+impl Default for PassphrasePolicy {
+    fn default() -> Self {
+        Self {
+            words: 5,
+            separator: "-".into(),
+            capitalize: false,
+            include_number: false,
         }
     }
 }

@@ -1187,3 +1187,88 @@ fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
             .unwrap();
     });
 }
+
+#[test]
+fn fill_reports_totp_and_auto_copies_when_enabled() {
+    let dir = folder();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let (mut vault, _) = Vault::create(&vault_path, PASSWORD).unwrap();
+
+    let mut with_totp = Item::new("With 2FA");
+    with_totp.username = "alice".into();
+    with_totp.password = "secret-2fa".into();
+    with_totp.url = "https://2fa.example.com".into();
+    with_totp.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
+    let with_totp_id = with_totp.id.clone();
+    vault.put(with_totp).unwrap();
+
+    let mut without_totp = Item::new("No 2FA");
+    without_totp.username = "bob".into();
+    without_totp.password = "secret-plain".into();
+    without_totp.url = "https://plain.example.com".into();
+    let without_totp_id = without_totp.id.clone();
+    vault.put(without_totp).unwrap();
+    drop(vault);
+
+    let app = shell(dir.path(), dir.path(), None);
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(async move {
+        browser::start(&handle);
+        unlock(&handle).await;
+
+        // Default setting (copy_totp_on_fill = true): login with TOTP reports has_totp and copies code.
+        let mut host = Host::bring(dir.path(), &request("totp-1", "https://2fa.example.com")).await;
+        assert_eq!(host.next().await, waiting("totp-1"));
+        let shown = asked(&handle, "totp-1").await;
+        assert_eq!(shown.logins.len(), 1);
+        assert!(shown.logins[0].has_totp);
+        let copied = browser::approve_fill(
+            "totp-1".into(),
+            with_totp_id.clone(),
+            shown.session.clone().unwrap(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(copied);
+        assert!(matches!(host.answer().await, Some(Response::FillReply(_))));
+
+        // Login without TOTP returns false.
+        let mut host =
+            Host::bring(dir.path(), &request("totp-2", "https://plain.example.com")).await;
+        assert_eq!(host.next().await, waiting("totp-2"));
+        let shown = asked(&handle, "totp-2").await;
+        assert!(!shown.logins[0].has_totp);
+        let copied = browser::approve_fill(
+            "totp-2".into(),
+            without_totp_id,
+            shown.session.clone().unwrap(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!copied);
+        assert!(matches!(host.answer().await, Some(Response::FillReply(_))));
+
+        // Turning off copy_totp_on_fill suppresses auto-copy.
+        crate::settings::set_copy_totp_on_fill_at(&dir.path().join("vault.sqlite3"), false)
+            .unwrap();
+        let mut host = Host::bring(dir.path(), &request("totp-3", "https://2fa.example.com")).await;
+        assert_eq!(host.next().await, waiting("totp-3"));
+        let shown = asked(&handle, "totp-3").await;
+        let copied = browser::approve_fill(
+            "totp-3".into(),
+            with_totp_id,
+            shown.session.clone().unwrap(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!copied);
+        assert!(matches!(host.answer().await, Some(Response::FillReply(_))));
+    });
+}
