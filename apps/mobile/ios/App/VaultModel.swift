@@ -77,14 +77,19 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// Runs `work` with the device, showing `busy` meanwhile and any failure,
-    /// then reads where the device stands.
-    @discardableResult
-    private func call<T>(_ busy: String? = nil, _ work: @escaping (Device) throws -> T) async -> T? {
-        guard let device else { return nil }
-        // What the owner asked for may change a password: the next read checks them again.
+    private func markHealthStale() {
         healthStale = true
         healthAsked += 1
+    }
+
+    /// Runs `work` with the device, showing `busy` meanwhile and any failure,
+    /// then reads where the device stands. Pass `invalidatesHealth: true` only
+    /// for calls that unlock, sync, or write items, so reads and `goOnline` do
+    /// not trigger a full password-health scan.
+    @discardableResult
+    private func call<T>(_ busy: String? = nil, invalidatesHealth: Bool = false, _ work: @escaping (Device) throws -> T) async -> T? {
+        guard let device else { return nil }
+        if invalidatesHealth { markHealthStale() }
         if let busy {
             self.busy = busy
             notice = nil
@@ -93,8 +98,7 @@ final class VaultModel: ObservableObject {
         do {
             let result = try await onQueue { try work(device) }
             // A refresh that ran meanwhile saw the vault as it was.
-            healthStale = true
-            healthAsked += 1
+            if invalidatesHealth { markHealthStale() }
             await refresh()
             return result
         } catch MobileError.UnreadableVault(let reason) {
@@ -102,8 +106,7 @@ final class VaultModel: ObservableObject {
             unreadable = reason
         } catch {
             notice = describe(error)
-            healthStale = true
-            healthAsked += 1
+            if invalidatesHealth { markHealthStale() }
             await refresh()
         }
         return nil
@@ -113,16 +116,21 @@ final class VaultModel: ObservableObject {
     private func refresh() async {
         guard let device else { return }
         let asked = healthAsked
-        let (stale, checkedAt, shown) = (healthStale, healthAt, self.items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
+        let (stale, checkedAt, shown) = (healthStale, healthAt, self.items)
         guard let (state, items, attention, sync, rowsChanged) = try? await onQueue({ () -> (DeviceState, [ItemSummary], [String: [String]]?, SyncStatus, Bool) in
             let state = device.state()
-            let items = state == .unlocked ? ((try? device.items()) ?? []) : []
+            let items = state == .unlocked
+                ? ((try? device.items()) ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                : []
             // Asked for again when owed (see healthStale), as a password edited alone leaves the list as it was; a failed check leaves the marks as they were and is tried again at the next read.
             var attention: [String: [String]]? = nil
             if state != .unlocked {
                 attention = [:]
             } else if stale || checkedAt.map({ ProcessInfo.processInfo.systemUptime - $0 >= 60 }) != false
-                        || items.sorted(by: { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }) != shown {
+                        || items != shown {
+                #if DEBUG
+                TestSupport.noteHealthCheck()
+                #endif
                 attention = (try? device.passwordHealth()).map(attentionOf)
             }
             return (state, items, attention, device.syncStatus(), state == .unlocked && device.rowsChanged())
@@ -135,7 +143,7 @@ final class VaultModel: ObservableObject {
         case .unlocked: .unlocked
         case .removed: .removed
         }
-        self.items = items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        self.items = items
         if let attention {
             self.attention = attention
             // Owed again at the next unlock; checked now otherwise.
@@ -179,7 +187,7 @@ final class VaultModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call("Unlocking…", { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", invalidatesHealth: true, { try $0.unlock(password: password) }) != nil else { return }
             if keepForBiometrics, !biometric.keep(password) {
                 notice = "Set a passcode on this phone to unlock with \(biometric.name)"
             }
@@ -204,7 +212,7 @@ final class VaultModel: ObservableObject {
                 notice = reason
                 return
             }
-            guard await call("Unlocking…", { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", invalidatesHealth: true, { try $0.unlock(password: password) }) != nil else { return }
             await call { try? $0.goOnline() }
         }
     }
@@ -234,7 +242,7 @@ final class VaultModel: ObservableObject {
 
     func joinFinish(_ password: String) {
         Task {
-            if await call("Waiting for your other devices to add this phone…", { try $0.joinFinish(password: password) }) != nil {
+            if await call("Waiting for your other devices to add this phone…", invalidatesHealth: true, { try $0.joinFinish(password: password) }) != nil {
                 joinCode = nil
                 notice = "Joined · the vault arrives as it syncs"
             }
@@ -249,7 +257,7 @@ final class VaultModel: ObservableObject {
     }
 
     func syncNow() {
-        Task { await call("Syncing…") { _ = try $0.syncNow() } }
+        Task { await call("Syncing…", invalidatesHealth: true) { _ = try $0.syncNow() } }
     }
 
     func open(_ id: String) {
@@ -320,8 +328,7 @@ final class VaultModel: ObservableObject {
                 notice = describe(error)
             }
             // A write that does not go through `call` may have changed a password too.
-            healthStale = true
-            healthAsked += 1
+            markHealthStale()
             await refresh()
         }
     }
@@ -329,7 +336,7 @@ final class VaultModel: ObservableObject {
     /// Deletes the item as it was read, on every device.
     func delete(_ item: ItemDetail) {
         Task {
-            if await call(nil, { try $0.deleteItem(id: item.id, revision: item.revision) }) != nil {
+            if await call(nil, invalidatesHealth: true, { try $0.deleteItem(id: item.id, revision: item.revision) }) != nil {
                 detail = nil
                 notice = "Item deleted"
             }
@@ -388,8 +395,7 @@ final class VaultModel: ObservableObject {
                 notice = describe(error)
             }
             // A write that does not go through `call` may have changed a password too.
-            healthStale = true
-            healthAsked += 1
+            markHealthStale()
             await refresh()
         }
     }
@@ -455,7 +461,7 @@ final class VaultModel: ObservableObject {
     /// Brings back a deleted item as it was before it was deleted.
     func restoreDeleted(_ entry: DeletedEntry) {
         Task {
-            guard let now = await call("Restoring…", { device -> ItemDetail in
+            guard let now = await call("Restoring…", invalidatesHealth: true, { device -> ItemDetail in
                 try device.restore(id: entry.id, revision: entry.last, heads: entry.heads)
                 return try device.item(id: entry.id)
             }) else { return }
@@ -533,8 +539,7 @@ final class VaultModel: ObservableObject {
         guard let device else { return }
         self.device = nil
         attention = [:]
-        healthStale = true
-        healthAsked += 1  // a refresh still running must not settle the debt
+        markHealthStale()  // a refresh still running must not settle the debt
         detail = nil
         editor = nil
         history = nil

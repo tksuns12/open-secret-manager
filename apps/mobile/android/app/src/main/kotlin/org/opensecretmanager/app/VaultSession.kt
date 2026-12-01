@@ -135,6 +135,8 @@ class VaultSession(private val context: Context, private val folder: File) {
      */
     private var healthStale = true
     private var healthAt = 0L
+    /** How many times [Device.passwordHealth] ran since the last [reopenForTests]: for tests. */
+    internal val healthChecksForTests = AtomicInteger(0)
     /** Locks the vault once the time it stays unlocked for has run out. */
     private var lockLater: Job? = null
     /**
@@ -235,6 +237,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                             lockEpoch.incrementAndGet()
                         }
                         _state.value = UiState()
+                        healthStale = true
+                        healthAt = 0L
+                        healthChecksForTests.set(0)
                         folder.deleteRecursively()
                         folder.mkdirs()
                         prepare(folder)
@@ -263,12 +268,19 @@ class VaultSession(private val context: Context, private val folder: File) {
         return { release.complete(Unit) }
     }
 
-    /** Runs [work] off the main thread in FIFO order, showing [busy] meanwhile, and any failure. */
-    private fun run(busy: String?, work: suspend () -> Unit): Job =
+    /**
+     * Runs [work] off the main thread in FIFO order, showing [busy] meanwhile, and any failure.
+     * Pass [invalidatesHealth] only for calls that unlock the vault or write items, so reads and
+     * app switches do not trigger a full password-health scan.
+     */
+    private fun run(
+        busy: String?,
+        invalidatesHealth: Boolean = false,
+        work: suspend () -> Unit,
+    ): Job =
         enqueueCall {
             if (busy != null) _state.update { it.copy(busy = busy, notice = null) }
-            // What the owner asked for may change a password: the next read checks them again.
-            healthStale = true
+            if (invalidatesHealth) healthStale = true
             try {
                 work()
             } catch (error: Exception) {
@@ -284,7 +296,12 @@ class VaultSession(private val context: Context, private val folder: File) {
      * for there before, showing [busy] meanwhile, and any failure; then reads
      * where the device stands, among [calls]. Nothing without a device.
      */
-    private fun online(busy: String? = null, work: suspend (Device) -> Unit): Job {
+    private fun online(
+        busy: String? = null,
+        invalidatesHealth: Boolean = false,
+        checkHealth: Boolean = true,
+        work: suspend (Device) -> Unit,
+    ): Job {
         val finished = CompletableDeferred<Unit>()
         network.trySend {
             try {
@@ -297,10 +314,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                     } finally {
                         if (busy != null) _state.update { it.copy(busy = null) }
                     }
-                    // What was fetched may have changed a password: checked again at this read.
                     enqueueCall {
-                        healthStale = true
-                        runCatching { refresh() }
+                        if (invalidatesHealth) healthStale = true
+                        runCatching { refresh(checkHealth = checkHealth) }
                     }.join()
                 }
             } finally {
@@ -340,7 +356,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                 if (inFront || lockEpoch.get() != epoch) return@run
                 synchronized(stateLock) { lockAt = null }
                 this@VaultSession.device?.let(::lockIfUnlocked)
-                refresh()
+                refresh(checkHealth = false)
             }
         }
     }
@@ -355,7 +371,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /** Reads where the device stands, and what an unlocked vault holds. */
-    private fun refresh() {
+    private fun refresh(checkHealth: Boolean = true) {
         lockIfDue()
         val device = device ?: return
         lockIfUnlockedAway(device)
@@ -380,9 +396,13 @@ class VaultSession(private val context: Context, private val folder: File) {
         val now = SystemClock.elapsedRealtime()
         val attention = when {
             screen != Screen.UNLOCKED -> emptyMap<String, List<String>>().also { healthStale = true }
+            !checkHealth -> before.attention
             healthStale || now - healthAt >= HEALTH_EVERY_MS || items != before.items ->
                 // A failed check keeps the marks as they were and is tried again at the next read.
-                runCatching { attentionOf(device.passwordHealth()) }
+                runCatching {
+                    healthChecksForTests.incrementAndGet()
+                    attentionOf(device.passwordHealth())
+                }
                     .onSuccess {
                         healthStale = false
                         healthAt = now
@@ -418,7 +438,7 @@ class VaultSession(private val context: Context, private val folder: File) {
      * Unlocks with [password]; then, on the main thread, [onUnlocked]. It
      * takes part again if it had stopped, in [network]'s turn.
      */
-    fun unlock(password: String, onUnlocked: (() -> Unit)? = null) = run("Unlocking…") {
+    fun unlock(password: String, onUnlocked: (() -> Unit)? = null) = run("Unlocking…", invalidatesHealth = true) {
         device?.unlock(password)
         refresh()
         online { runCatching { it.goOnline() } }
@@ -441,7 +461,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         val verified = try {
             if (dev.state() == DeviceState.UNLOCKED) dev.lock()
             dev.unlock(password)
-            refresh()
+            refresh(checkHealth = false)
             true
         } catch (error: MobileException.InvalidCredentials) {
             synchronized(stateLock) {
@@ -556,7 +576,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(joinCode = code) }
     }
 
-    fun joinFinish(password: String) = online("Waiting for your other devices to add this phone…") { device ->
+    fun joinFinish(password: String) = online("Waiting for your other devices to add this phone…", invalidatesHealth = true) { device ->
         device.joinFinish(password)
         _state.update { it.copy(joinCode = null, notice = "Joined · the vault arrives as it syncs") }
     }
@@ -566,7 +586,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(joinCode = null) }
     }
 
-    fun syncNow(): Job = online("Syncing…") { it.syncNow() }
+    fun syncNow(): Job = online("Syncing…", invalidatesHealth = true) { it.syncNow() }
 
     fun open(id: String) = run(null) {
         val detail = device!!.item(id)
@@ -590,7 +610,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /** Saves the editor's draft: a new item, or an edit of the item as it was read. */
-    fun save(draft: ItemDraft) = run("Saving…") {
+    fun save(draft: ItemDraft) = run("Saving…", invalidatesHealth = true) {
         val device = device!!
         val editing = _state.value.editor?.detail
         try {
@@ -628,7 +648,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /** Deletes the item as it was read, on every device. */
-    fun delete(detail: ItemDetail) = run(null) {
+    fun delete(detail: ItemDetail) = run(null, invalidatesHealth = true) {
         device!!.deleteItem(detail.id, detail.revision)
         _state.update { it.copy(detail = null, notice = "Item deleted") }
         refresh()
@@ -656,7 +676,7 @@ class VaultSession(private val context: Context, private val folder: File) {
      * current versions the history showed. If the item changed since, the
      * history is read again.
      */
-    fun restoreVersion(version: HistoryEntry) = run("Restoring…") {
+    fun restoreVersion(version: HistoryEntry) = run("Restoring…", invalidatesHealth = true) {
         val device = device!!
         val history = _state.value.history ?: return@run
         val heads = history.versions.filter { it.current }.map { it.revision }
@@ -713,7 +733,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /** Brings back a deleted item as it was before it was deleted. */
-    fun restoreDeleted(entry: DeletedEntry) = run("Restoring…") {
+    fun restoreDeleted(entry: DeletedEntry) = run("Restoring…", invalidatesHealth = true) {
         val device = device!!
         device.restore(entry.id, entry.last, entry.heads)
         val now = device.item(entry.id)
@@ -813,7 +833,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     private fun <T> offer(read: (Device) -> T, done: (T?) -> Unit) {
         val currentDevice = device
         val due = lockDue()
-        if (due) run(null) { lockIfDue(); refresh() }
+        if (due) run(null) { lockIfDue(); refresh(checkHealth = false) }
         val epoch = synchronized(stateLock) {
             if (currentDevice == null || !unlockedNow || locksAsked.get() > 0 || due) null else lockEpoch.get()
         }
@@ -884,7 +904,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             val result = runCatching {
                 lockIfDue()
                 work(device ?: throw MobileException.NoVault())
-            }.also { runCatching { refresh() } }
+            }.also { runCatching { refresh(checkHealth = false) } }
             withContext(Dispatchers.Main) { done(result) }
         }
     }
@@ -926,7 +946,7 @@ class VaultSession(private val context: Context, private val folder: File) {
      * page's origin, or for the app, which the vault remembers it for. Then,
      * on the main thread, [done] with its ID.
      */
-    fun saveNew(requester: Requester, title: String, username: String, password: String, done: (String) -> Unit) = run("Saving…") {
+    fun saveNew(requester: Requester, title: String, username: String, password: String, done: (String) -> Unit) = run("Saving…", invalidatesHealth = true) {
         val id = device!!.saveNew(requester, title, username, password)
         withContext(Dispatchers.Main) { done(id) }
     }
@@ -936,7 +956,7 @@ class VaultSession(private val context: Context, private val folder: File) {
      * into the login [candidate], as it was read; then, on the main thread,
      * [done] with whether it did. A login that changed since is left alone.
      */
-    fun updateSaved(requester: Requester, candidate: SaveCandidate, username: String, password: String, done: (Boolean) -> Unit) = run("Saving…") {
+    fun updateSaved(requester: Requester, candidate: SaveCandidate, username: String, password: String, done: (Boolean) -> Unit) = run("Saving…", invalidatesHealth = true) {
         val saved = try {
             device!!.updateSaved(requester, candidate.id, candidate.revision, username, password)
             true
@@ -1024,7 +1044,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                     if (inFront || lockEpoch.get() != bgEpoch) return@run
                     synchronized(stateLock) { lockAt = null }
                     device?.let(::lockIfUnlocked)
-                    refresh()
+                    refresh(checkHealth = false)
                 }
             }
         } else {
@@ -1044,12 +1064,12 @@ class VaultSession(private val context: Context, private val folder: File) {
                     synchronized(stateLock) { lockAt = null }
                     lockVault(device)
                 }
-                refresh()
+                refresh(checkHealth = false)
             } finally {
                 if (atOnce) locksAsked.decrementAndGet()
             }
         }
-        online { device ->
+        online(checkHealth = false) { device ->
             if (device.state() != DeviceState.JOINING) device.goOffline()
         }
     }
@@ -1077,7 +1097,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         run(null) {
             try {
                 device?.let(::lockIfUnlocked)
-                refresh()
+                refresh(checkHealth = false)
             } finally {
                 locksAsked.decrementAndGet()
             }
@@ -1095,7 +1115,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         SecretClipboard.clearIfDue(context)
         if (lockAt == null) return
         showLockedIfDue()
-        run(null) { refresh() }
+        run(null) { refresh(checkHealth = false) }
     }
 
     /**
@@ -1104,7 +1124,7 @@ class VaultSession(private val context: Context, private val folder: File) {
      * while the app is on the screen, which syncs anyway, or without a
      * vault this phone belongs to. In [network]'s turn.
      */
-    fun syncInBackground(): Job = online { device ->
+    fun syncInBackground(): Job = online(invalidatesHealth = true, checkHealth = false) { device ->
         if (inFront) return@online
         val state = device.state()
         if (state != DeviceState.LOCKED && state != DeviceState.UNLOCKED) return@online

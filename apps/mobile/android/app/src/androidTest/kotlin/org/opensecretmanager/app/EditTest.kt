@@ -389,4 +389,59 @@ class EditTest {
         assertEquals("changed here", text("detail-username"))
         assertEquals("changed elsewhere", text("detail-notes"))
     }
+
+    @Test
+    fun passwordHealthIsCheckedOnceAtUnlockAndSkippedOnReadsAppSwitchesAndPasskeyCalls() {
+        StayUnlocked.millisForTests = 60_000L
+        try {
+            unlocked()
+            // Unlock runs passwordHealth once, not a second time when goOnline completes.
+            compose.waitUntil(10_000) { session.healthChecksForTests.get() >= 1 }
+            // Open an item, copy its password, inspect history, and view recently deleted: all pure reads.
+            compose.onNodeWithTag("item:Bank").performClick()
+            waitFor("copy-password")
+            assertCopiedPassword("p@ss \"quoted\" \\ and 🔑")
+            compose.onNodeWithTag("history").performScrollTo().performClick()
+            waitFor("version-0")
+            compose.onNodeWithTag("back").performClick()
+            waitFor("back")
+            compose.onNodeWithTag("back").performClick()
+            waitFor("settings")
+            compose.onNodeWithTag("settings").performClick()
+            waitFor("recently-deleted")
+            compose.onNodeWithTag("recently-deleted").performClick()
+            waitFor("deleted-hint")
+            compose.onNodeWithTag("back").performClick()
+            waitFor("recently-deleted")
+            compose.onNodeWithTag("back").performClick()
+            waitFor("item:Bank")
+
+            // A passkey path call must never trigger passwordHealth.
+            val passkeyDone = java.util.concurrent.CountDownLatch(1)
+            session.forPasskey({ it.state() }) { passkeyDone.countDown() }
+            assertTrue(passkeyDone.await(10, java.util.concurrent.TimeUnit.SECONDS))
+
+            // Switching apps while staying unlocked must not re-run passwordHealth.
+            session.onBackground()
+            session.onForeground()
+            compose.onNodeWithTag("item:Bank").performClick()
+            waitFor("edit")
+            assertEquals(1, session.healthChecksForTests.get())
+
+            // Editing a password invalidates health and runs passwordHealth again.
+            compose.onNodeWithTag("edit").performClick()
+            waitFor("edit-password")
+            compose.onNodeWithTag("edit-password").performTextReplacement("another-Strong#9-pass")
+            save()
+            waitFor("detail-username")
+            compose.waitUntil(10_000) { session.healthChecksForTests.get() >= 2 }
+            assertEquals(2, session.healthChecksForTests.get())
+
+            // Explicit sync invalidates health and re-checks.
+            kotlinx.coroutines.runBlocking { session.syncNow().join() }
+            assertEquals(3, session.healthChecksForTests.get())
+        } finally {
+            StayUnlocked.millisForTests = null
+        }
+    }
 }

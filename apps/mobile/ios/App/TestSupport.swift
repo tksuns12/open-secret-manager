@@ -15,6 +15,20 @@ enum TestSupport {
 
     static var scanned: String? { ProcessInfo.processInfo.environment["OSM_TEST_SCANNED"] }
 
+    /// Records each `device.passwordHealth()` run when `OSM_TEST_HEALTH_LOG` names a file: for UI tests.
+    static func noteHealthCheck() {
+        guard let path = ProcessInfo.processInfo.environment["OSM_TEST_HEALTH_LOG"] else { return }
+        let url = URL(fileURLWithPath: path)
+        let line = Data("1\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: line)
+        } else {
+            try? line.write(to: url)
+        }
+    }
+
     static func prepareOnce(_ folder: URL) {
         guard !prepared else { return }
         prepared = true

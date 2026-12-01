@@ -292,4 +292,49 @@ final class EditTests: UITestCase {
         XCTAssert(app.staticTexts["detail-username"].waitForLabel("changed here"))
         XCTAssert(app.staticTexts["detail-notes"].waitForLabel("changed elsewhere"))
     }
+
+    func testPasswordHealthIsCheckedOnceAtUnlockAndSkippedOnReads() {
+        let logPath = "/tmp/osm-ios-health-\(UUID().uuidString).log"
+        defer { try? FileManager.default.removeItem(atPath: logPath) }
+        func healthChecks() -> Int {
+            guard let text = try? String(contentsOfFile: logPath, encoding: .utf8) else { return 0 }
+            return text.split(separator: "\n").count
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["OSM_TEST_VAULT"] = frozenVault
+        app.launchEnvironment["OSM_TEST_BIOMETRICS"] = "off"
+        app.launchEnvironment["OSM_TEST_HEALTH_LOG"] = logPath
+        app.launch()
+        unlock(in: app)
+        XCTAssert(app.buttons["item:Bank"].waitForExistence(timeout: 30))
+        // Unlock runs passwordHealth once, not a second time when goOnline finishes.
+        XCTAssertEqual(healthChecks(), 1)
+
+        // Opening an item, copying its password, viewing history, and viewing deleted are reads.
+        app.buttons["item:Bank"].tap()
+        app.buttons["copy-password"].waitAndTap()
+        let history = app.buttons["history"]
+        for _ in 0..<6 where !(history.exists && history.isHittable) { app.swipeUp() }
+        history.waitAndTap()
+        XCTAssert(app.staticTexts["said-0"].waitForExistence(timeout: 15))
+        app.buttons["back"].waitAndTap()
+        app.buttons["back"].waitAndTap()
+        app.buttons["settings"].waitAndTap()
+        let deleted = app.buttons["recently-deleted"]
+        for _ in 0..<6 where !(deleted.exists && deleted.isHittable) { app.swipeUp() }
+        deleted.waitAndTap()
+        XCTAssert(app.staticTexts["deleted:A note that was deleted"].waitForExistence(timeout: 15))
+        app.buttons["back"].waitAndTap()
+        app.buttons["back"].waitAndTap()
+        XCTAssertEqual(healthChecks(), 1)
+
+        // Editing a password invalidates health and checks it again once.
+        app.buttons["item:Bank"].waitAndTap()
+        app.buttons["edit"].waitAndTap()
+        replace("edit-password", with: "another-Strong#9-pass", in: app)
+        app.buttons["save"].tap()
+        XCTAssert(app.staticTexts["detail-username"].waitForExistence(timeout: 15))
+        XCTAssertEqual(healthChecks(), 2)
+    }
 }

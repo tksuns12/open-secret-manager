@@ -41,9 +41,18 @@ for vectors in ["crates/vault-core/fixtures/vectors.json", "crates/vault-core/fi
     for index, key in enumerate(sorted(set(__import__("re").findall(r"OSM-RK1-[A-Za-z0-9_-]+", open(vectors).read())))):
         seed("recovery_key", f"{os.path.basename(vectors)}-{index}", key)
 seed("invitation", "frozen", pairing["invitation_text"])
+pairing_relay = json.load(open("crates/vault-peer/fixtures/pairing-relay.json"))
+seed("invitation", "frozen-v2-relay", pairing_relay["invitation_text"])
 for name in ["join_request", "enrollment_grant", "enrollment_grant_with_nothing_optional"]:
     body = bytes.fromhex(pairing[name]["sent"]["body"])
     seed("peer_messages", name, body)
+pairing_2 = json.load(open("crates/vault-peer/fixtures/pairing-2.json"))
+for name in ["join_commit", "enrollment_grant"]:
+    for kind in ["body", "frame"]:
+        seed("peer_messages", f"v2-{name}-{kind}", bytes.fromhex(pairing_2[name]["sent"][kind]))
+for name in ["join_challenge", "join_reveal"]:
+    for kind in ["body", "frame"]:
+        seed("peer_messages", f"v2-{name}-{kind}", bytes.fromhex(pairing_2[name][kind]))
 for prefix, frozen in [("", sync), ("v2-", sync_2)]:
     for name, value in frozen.items():
         if isinstance(value, dict):
