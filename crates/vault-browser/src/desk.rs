@@ -723,6 +723,114 @@ impl Desk {
         self.answer(state, pending.ticket, reply)
     }
 
+    /// The owner explicitly chose a login whose stored address does not match
+    /// the page's exact origin (e.g., a subdomain or another site), after
+    /// seeing the mismatch warning in the desktop app. Only `ItemKind::Login`
+    /// items are allowed, and only while the vault remains in `session`.
+    pub fn approve_other(
+        &self,
+        request_id: &str,
+        item_id: &str,
+        session: UnlockSession,
+        vault: &Vault,
+    ) -> Result<(), Refused> {
+        if vault.unlock_session() != Some(session) {
+            return Err(Refused::Locked);
+        }
+        let now = Instant::now();
+        let mut state = self.state();
+        let is_login = state
+            .broker
+            .pending(now)
+            .filter(|pending| pending.asked.request_id() == request_id)
+            .map(|pending| matches!(pending.asked, Asked::Login(_)))
+            .ok_or(Refused::NotPending)?;
+        if !is_login {
+            return Err(Refused::NotForThisPage);
+        }
+        let found = vault.get(item_id).map_err(|error| match error {
+            osm_vault_core::Error::Locked => Refused::Locked,
+            osm_vault_core::Error::NotFound => Refused::NotForThisPage,
+            other => Refused::Vault(other),
+        })?;
+        if found.item.kind != ItemKind::Login {
+            return Err(Refused::NotForThisPage);
+        }
+        let pending = state
+            .broker
+            .take(request_id, now)
+            .ok_or(Refused::NotPending)?;
+        let Asked::Login(request) = &pending.asked else {
+            return Err(Refused::NotPending);
+        };
+        let reply = Response::FillReply(FillReply {
+            request_id: request.request_id.clone(),
+            tab_id: request.tab_id,
+            frame_id: request.frame_id,
+            document_id: request.document_id.clone(),
+            origin: request.origin.clone(),
+            username: found.item.username.clone(),
+            password: found.item.password.clone(),
+        });
+        self.answer(state, pending.ticket, reply)
+    }
+
+    /// The owner created a brand-new login for the waiting page's exact
+    /// origin in the desktop app. The login is persisted to `vault` before its
+    /// credentials are sent to the page, and only while `vault` remains in
+    /// `session`. Returns the newly created item's ID.
+    pub fn approve_new_login(
+        &self,
+        request_id: &str,
+        session: UnlockSession,
+        vault: &mut Vault,
+        title: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<String, Refused> {
+        if vault.unlock_session() != Some(session) {
+            return Err(Refused::Locked);
+        }
+        let now = Instant::now();
+        let mut state = self.state();
+        let origin = state
+            .broker
+            .pending(now)
+            .filter(|pending| pending.asked.request_id() == request_id)
+            .map(|pending| match pending.asked {
+                Asked::Login(_) => Ok(pending.origin.clone()),
+                Asked::Card(_) | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+            })
+            .ok_or(Refused::NotPending)??;
+        let mut item = osm_vault_core::Item::new(title.trim());
+        item.username = username.to_owned();
+        item.password = password.to_owned();
+        item.url = origin.to_string();
+        let id = item.id.clone();
+        vault.put(item).map_err(|error| match error {
+            osm_vault_core::Error::Locked => Refused::Locked,
+            other => Refused::Vault(other),
+        })?;
+        let pending = state
+            .broker
+            .take(request_id, now)
+            .ok_or(Refused::NotPending)?;
+        let Asked::Login(request) = &pending.asked else {
+            return Err(Refused::NotPending);
+        };
+        let reply = Response::FillReply(FillReply {
+            request_id: request.request_id.clone(),
+            tab_id: request.tab_id,
+            frame_id: request.frame_id,
+            document_id: request.document_id.clone(),
+            origin: request.origin.clone(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+        });
+        self.answer(state, pending.ticket, reply)?;
+        Ok(id)
+    }
+
     /// The owner chose a card for the waiting card's request, under
     /// `session`. If the vault is still in that unlock and the item is a
     /// card no two devices changed at once, its fields go as the answer:

@@ -25,7 +25,8 @@
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"
     },
-    "default_title": "Fill a login from Open Secret Manager"
+    "default_title": "Fill a login from Open Secret Manager",
+    "default_popup": "popup.html"
   },
   "commands": {
     "_execute_action": {

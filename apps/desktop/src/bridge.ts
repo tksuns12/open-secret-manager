@@ -68,16 +68,29 @@ const previewConflict: VersionSummary[] = [
   { revision: "preview-conflict-there", deleted: false, title: "GitHub", username: "northstar-ops", url: "github.com", device: "3f9a1c2e", thisDevice: false, differs: ["username", "password", "passkeys"] },
 ];
 
-/** With `?login-fill`: a sign-in page asking for the login saved for its address. */
-let previewLoginFill: FillAsked | null = previewAsks("login-fill") ? {
+/** With `?login-fill`: a sign-in page asking for the login saved for its address.
+ * With `?login-fill-none`: a subdomain sign-in page with no exact-origin match, offering same-site/other logins and new-login creation. */
+let previewLoginFill: FillAsked | null = previewAsks("login-fill-none") ? {
+  requestId: "preview-login-fill-none", origin: "https://auth.github.com", browser: "Firefox", secondsLeft: 120, session: "preview",
+  logins: [],
+  otherLogins: [
+    { id: "2", title: "GitHub", username: "northstar-labs", url: "https://github.com", conflict: false, sameSite: true },
+    { id: "1", title: "Cloudflare", username: "ops@northstar.test", url: "https://dash.cloudflare.com", conflict: false, sameSite: false },
+  ],
+  notOffered: [],
+} : previewAsks("login-fill") ? {
   requestId: "preview-login-fill", origin: "https://github.com", browser: "Chromium", secondsLeft: 120, session: "preview",
-  logins: [{ id: "2", title: "GitHub", username: "northstar-labs", url: "https://github.com", conflict: false }], notOffered: [],
+  logins: [{ id: "2", title: "GitHub", username: "northstar-labs", url: "https://github.com", conflict: false }],
+  otherLogins: [
+    { id: "1", title: "Cloudflare", username: "ops@northstar.test", url: "https://dash.cloudflare.com", conflict: false, sameSite: false },
+  ],
+  notOffered: [],
 } : null;
 
 /** With `?card-fill`: a checkout page asking for a card, its number and code in a payment provider's frame. */
 let previewCardFill: FillAsked | null = previewAsks("card-fill") ? {
   requestId: "preview-card-fill", origin: "https://shop.example", browser: "Chromium", secondsLeft: 120, session: "preview",
-  logins: [], notOffered: [],
+  logins: [], otherLogins: [], notOffered: [],
   card: {
     documents: [
       { origin: "https://shop.example", page: true, fields: ["cardholder", "expiry_month", "expiry_year"] },
@@ -90,7 +103,7 @@ let previewCardFill: FillAsked | null = previewAsks("card-fill") ? {
 /** With `?passkey-create` or `?passkey-get`: a page's request for a passkey for example.com. */
 let previewPasskey: FillAsked | null = previewAsks("passkey-create") || previewAsks("passkey-get") ? {
   requestId: "preview-passkey", origin: "https://login.example.com", browser: "Chromium", secondsLeft: 120, session: "preview",
-  logins: [], notOffered: [],
+  logins: [], otherLogins: [], notOffered: [],
   passkey: previewAsks("passkey-create") ? {
     ceremony: "create", rpId: "example.com", rpName: "Example", userName: "hello@northstar.dev", userDisplayName: "Northstar", verification: "required",
     passkeys: [], logins: [{ id: "1", title: "Proton Mail", username: "hello@northstar.dev", url: "https://example.com", conflict: false }], ownerCheck: true,
@@ -489,6 +502,20 @@ export const bridge: DesktopBridge = {
     if (invoke) { await invoke("approve_fill", { requestId, itemId, session }); return; }
     if (!previewLoginFill) throw new Error("preview");
     previewLoginFill = null;
+  },
+  async approveFillOther(requestId, itemId, session) {
+    const invoke = native();
+    if (invoke) { await invoke("approve_fill_other", { requestId, itemId, session }); return; }
+    if (!previewLoginFill) throw new Error("preview");
+    previewLoginFill = null;
+  },
+  async approveNewLogin(requestId, session, title, username, password) {
+    const invoke = native();
+    if (invoke) return (await invoke("approve_new_login", { requestId, session, title, username, password })) as string;
+    if (!previewLoginFill) throw new Error("preview");
+    const created = await this.createEntry({ title, kind: "login", username, password, url: previewLoginFill.origin, notes: "", favorite: false });
+    previewLoginFill = null;
+    return created.id;
   },
   async approveCard(requestId, itemId, session) {
     const invoke = native();

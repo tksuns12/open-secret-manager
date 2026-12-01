@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Secret Manager</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  }
+  body {
+    width: 300px;
+    margin: 0;
+    padding: 14px;
+    box-sizing: border-box;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  h1 {
+    font-size: 14px;
+    margin: 0;
+  }
+  #badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(141, 103, 58, 0.16);
+    color: #8d673a;
+  }
+  #badge[data-mark="problem"] {
+    background: rgba(179, 64, 42, 0.16);
+    color: #b3402a;
+  }
+  #badge[data-mark="filled"] {
+    background: rgba(45, 122, 77, 0.16);
+    color: #2d7a4d;
+  }
+  #message {
+    margin: 0 0 12px;
+    padding: 10px;
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.1);
+    word-break: break-word;
+  }
+  #message[data-mark="problem"] {
+    background: rgba(179, 64, 42, 0.12);
+    border: 1px solid rgba(179, 64, 42, 0.35);
+  }
+  .note {
+    margin: 0 0 12px;
+    font-size: 11.5px;
+    color: GrayText;
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 6px;
+    border: 1px solid rgba(127, 127, 127, 0.35);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.primary {
+    background: #8d673a;
+    border-color: #8d673a;
+    color: #fff;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Open Secret Manager</h1>
+  <span id="badge" data-mark="none">Ready</span>
+</header>
+<p id="message" data-mark="none" aria-live="polite">Checking this page…</p>
+<p class="note">Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.</p>
+<div class="actions">
+  <button id="options" type="button">Options</button>
+  <button id="cancel" type="button" hidden>Cancel</button>
+  <button id="retry" type="button" class="primary" hidden>Try again</button>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>

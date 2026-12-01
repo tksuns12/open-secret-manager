@@ -65,6 +65,10 @@ const paused = new Map<string, number>();
 const noPasskeyHits = new Map<string, number[]>();
 /** Reverse-connect handshakes waiting for content scripts to connect back. */
 const pendingFillPorts = new Map<string, PendingFillPort>();
+/** Last toolbar status per tab, mirrored into the status popup. */
+const tabStatus = new Map<number, { mark: Mark; text: string }>();
+/** Open status popup ports per tab, receiving live status updates. */
+const popupPorts = new Map<number, Set<chrome.runtime.Port>>();
 
 function sessionStorageArea(): chrome.storage.StorageArea | undefined {
   return (chrome.storage as { session?: chrome.storage.StorageArea } | undefined)?.session;
@@ -148,12 +152,21 @@ function recordNoPasskeyHit(origin: string, options?: string) {
 
 /** Says on the toolbar button, for one tab, how its request stands. */
 function show(tabId: number, mark: Mark, text: string) {
+  tabStatus.set(tabId, { mark, text });
   const badge = { waiting: "…", filled: "✓", problem: "!", none: "" }[mark];
   const color = mark === "problem" ? "#b3402a" : "#8d673a";
-  // The tab may be gone by now; then there is nobody to tell.
-  void chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
-  void chrome.action.setBadgeText({ tabId, text: badge }).catch(() => {});
-  void chrome.action.setTitle({ tabId, title: text ? `${TITLE}\n${text}` : TITLE }).catch(() => {});
+  // Chain title -> color -> badge text so any caller observing the badge already sees the matching title.
+  void chrome.action.setTitle({ tabId, title: text ? `${TITLE}\n${text}` : TITLE })
+    .catch(() => {})
+    .then(() => chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {}))
+    .then(() => chrome.action.setBadgeText({ tabId, text: badge }).catch(() => {}));
+  const popups = popupPorts.get(tabId);
+  if (popups) {
+    for (const port of [...popups]) {
+      try { port.postMessage({ type: "status", mark, text }); } catch { popups.delete(port); }
+    }
+    if (popups.size === 0) popupPorts.delete(tabId);
+  }
 }
 
 /** "a, b, and c", as a sentence names several things. */
@@ -657,17 +670,86 @@ function tabLeft(tabId: number) {
   for (const [requestId, request] of waiting) {
     if (request.tabId === tabId) end(requestId, "none", "", true);
   }
+  const popups = popupPorts.get(tabId);
+  if (popups) {
+    for (const port of [...popups]) {
+      try { port.postMessage({ type: "close" }); } catch { /* already closed */ }
+    }
+  }
+}
+
+/** Handles the extension's own status/error popup (never exposes any vault list). */
+function servePopup(port: chrome.runtime.Port) {
+  const sender = port.sender;
+  if (
+    sender?.id !== chrome.runtime.id
+    || sender.tab !== undefined
+    || typeof sender.url !== "string"
+    || !sender.url.endsWith("/popup.html")
+  ) {
+    try { port.disconnect(); } catch { /* already closed */ }
+    return;
+  }
+  let boundTab: number | null = null;
+  const unbind = () => {
+    if (boundTab === null) return;
+    const set = popupPorts.get(boundTab);
+    if (set) {
+      set.delete(port);
+      if (set.size === 0) popupPorts.delete(boundTab);
+    }
+    boundTab = null;
+  };
+  port.onDisconnect.addListener(unbind);
+  port.onMessage.addListener((message: unknown) => {
+    if (typeof message !== "object" || message === null) return;
+    const { type, tabId } = message as { type?: unknown; tabId?: unknown };
+    if (typeof tabId !== "number" || !Number.isInteger(tabId)) return;
+    if (boundTab !== tabId) {
+      unbind();
+      boundTab = tabId;
+      let set = popupPorts.get(tabId);
+      if (!set) { set = new Set(); popupPorts.set(tabId, set); }
+      set.add(port);
+    }
+    if (type === "cancel") {
+      for (const [requestId, request] of waiting) {
+        if (request.tabId === tabId) end(requestId, "none", "Request cancelled.", true);
+      }
+      return;
+    }
+    if (type === "open" && [...waiting.values()].some((other) => other.tabId === tabId && other.kind !== "passkey")) {
+      const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: "Waiting for you in Open Secret Manager." };
+      try { port.postMessage({ type: "status", ...current }); } catch { unbind(); }
+      return;
+    }
+    if (type === "open" || type === "ask") {
+      void chrome.tabs.get(tabId).then((tab) => ask(tab), () => {
+        try { port.postMessage({ type: "status", mark: "problem", text: "This tab could not be read." }); } catch { unbind(); }
+      });
+    }
+  });
 }
 
 chrome.action.onClicked.addListener((tab) => { void ask(tab); });
-chrome.tabs.onRemoved.addListener(tabLeft);
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabLeft(tabId);
+  tabStatus.delete(tabId);
+  popupPorts.delete(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "loading" || changeInfo.url !== undefined) tabLeft(tabId);
 });
-chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => tabLeft(removedTabId));
+chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
+  tabLeft(removedTabId);
+  tabStatus.delete(removedTabId);
+  popupPorts.delete(removedTabId);
+});
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "passkey") {
     servePasskey(port);
+  } else if (port.name === "popup") {
+    servePopup(port);
   } else if (port.name.startsWith("fill:")) {
     acceptFillPort(port);
   } else {

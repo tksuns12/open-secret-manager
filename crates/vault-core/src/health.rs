@@ -254,6 +254,15 @@ fn site(address: &str) -> Option<String> {
     site_of(address).map(|(site, _)| site)
 }
 
+/// The registrable domain of `address` (such as `example.co.uk` for
+/// `https://auth.example.co.uk/in`), or `None` for IP addresses, schemes
+/// without a domain name, or unparseable text. Used by the desktop app to
+/// group same-site logins separately from unrelated logins when no exact
+/// origin match exists.
+pub fn registrable_site(address: &str) -> Option<String> {
+    site_of(address).and_then(|(site, is_domain)| is_domain.then_some(site))
+}
+
 fn weaknesses(item: &Item) -> Vec<Weakness> {
     let password = item.password.as_str();
     let length = password.chars().count();

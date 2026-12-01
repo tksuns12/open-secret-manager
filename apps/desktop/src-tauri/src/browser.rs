@@ -712,6 +712,20 @@ pub struct PasskeyAsked {
     owner_check: bool,
 }
 
+/// A login in the vault whose stored address does not match the page's exact
+/// origin, offered only on explicit owner choice with a mismatch warning.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherLogin {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) username: String,
+    pub(crate) url: String,
+    pub(crate) conflict: bool,
+    /// Shares the page's registrable domain (e.g. `www.example.com` vs `auth.example.com`).
+    pub(crate) same_site: bool,
+}
+
 /// What the owner is asked.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -724,6 +738,7 @@ pub struct FillAsked {
     /// vault is locked or missing. Handed back with the owner's choice.
     pub(crate) session: Option<String>,
     pub(crate) logins: Vec<FillLogin>,
+    pub(crate) other_logins: Vec<OtherLogin>,
     pub(crate) not_offered: Vec<NotOffered>,
     /// For a card form instead of a login form.
     pub(crate) card: Option<CardAsked>,
@@ -761,6 +776,47 @@ fn not_offered(vault: &Vault, origin: &str) -> Vec<NotOffered> {
         .collect()
 }
 
+/// Logins in the vault that did not match `origin` exactly, for explicit
+/// owner choice with a mismatch warning. Same-site logins (sharing the
+/// registrable domain, e.g. `www.example.com` vs `auth.example.com`) come
+/// first.
+fn other_logins(
+    vault: &Vault,
+    origin: &str,
+    offered: &[osm_vault_core::ItemSummary],
+) -> Vec<OtherLogin> {
+    let Ok(items) = vault.list() else {
+        return Vec::new();
+    };
+    let page_site = osm_vault_core::health::registrable_site(origin);
+    let offered_ids: std::collections::HashSet<&str> =
+        offered.iter().map(|item| item.id.as_str()).collect();
+    let mut others: Vec<OtherLogin> = items
+        .into_iter()
+        .filter(|item| item.kind == ItemKind::Login && !offered_ids.contains(item.id.as_str()))
+        .map(|item| {
+            let same_site = page_site.as_ref().is_some_and(|site| {
+                osm_vault_core::health::registrable_site(&item.url).as_ref() == Some(site)
+            });
+            OtherLogin {
+                id: item.id,
+                title: item.title,
+                username: item.username,
+                url: item.url,
+                conflict: item.conflict,
+                same_site,
+            }
+        })
+        .collect();
+    others.sort_by(|a, b| {
+        b.same_site
+            .cmp(&a.same_site)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    others
+}
+
 /// The request waiting for the owner, if there is one.
 #[tauri::command]
 pub async fn fill_request(
@@ -771,13 +827,16 @@ pub async fn fill_request(
         return Ok(None);
     };
     state.browser.note_shown(&choices.request_id);
-    let not_offered = match vault.as_ref() {
+    let (other_logins, not_offered) = match vault.as_ref() {
         Some(vault)
             if choices.session.is_some() && choices.card.is_none() && choices.passkey.is_none() =>
         {
-            not_offered(vault, &choices.origin)
+            (
+                other_logins(vault, &choices.origin, &choices.logins),
+                not_offered(vault, &choices.origin),
+            )
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
     let card = choices.card.map(|card| CardAsked {
         documents: card
@@ -845,6 +904,7 @@ pub async fn fill_request(
                 conflict: login.conflict,
             })
             .collect(),
+        other_logins,
         not_offered,
         card,
         passkey,
@@ -891,6 +951,88 @@ pub async fn approve_fill<R: Runtime>(
     }
     step_back(&app, &request_id);
     Ok(())
+}
+
+/// The owner explicitly chose a login whose stored address does not match the
+/// waiting page's exact origin, after seeing the mismatch warning.
+#[tauri::command]
+pub async fn approve_fill_other<R: Runtime>(
+    request_id: String,
+    item_id: String,
+    session: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the login was sent".into(),
+    };
+    {
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        state
+            .browser
+            .desk
+            .approve_other(&request_id, &item_id, session, vault)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_for_this_page",
+                    message: "that item is not a login".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+    }
+    step_back(&app, &request_id);
+    Ok(())
+}
+
+/// The owner created a brand-new login for the waiting page's exact origin,
+/// saving it into the vault before filling the page.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn approve_new_login<R: Runtime>(
+    request_id: String,
+    session: String,
+    title: String,
+    username: String,
+    password: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<String, CommandError> {
+    let password = Zeroizing::new(password);
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the login was saved".into(),
+    };
+    let created_id = {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        let id = state
+            .browser
+            .desk
+            .approve_new_login(&request_id, session, vault, &title, &username, &password)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_for_this_page",
+                    message: "this request is not for a login form".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+        state.rows_seen.keep_up(vault);
+        id
+    };
+    crate::network::schedule_sync(&app);
+    let _ = app.emit("vault-changed", ());
+    step_back(&app, &request_id);
+    Ok(created_id)
 }
 
 /// The owner chose a card for the waiting card's request, as

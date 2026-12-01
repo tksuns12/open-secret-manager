@@ -69,8 +69,7 @@ describe(`a card's fill in ${BROWSER}`, () => {
   test("a card's number in a frame of another site is not reached, and nothing is asked", async () => {
     const page = await browser.open("https://login.test/checkout-elsewhere");
     await browser.press(page);
-    const status = await browser.until(page, "!");
-    assert.match(status.title, /card number is in a frame of another site/);
+    await browser.until(page, "!", { says: /card number is in a frame of another site/ });
     await browser.app.quiet();
     assert.equal((await page.card()).holder, "");
     await page.close();

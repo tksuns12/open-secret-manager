@@ -396,6 +396,12 @@ export type PasskeyChoice = {
   ownerCheck?: boolean;
 };
 
+/** A login whose stored address does not match the page's exact origin, offered on explicit choice with a warning. */
+export type FillOtherLogin = FillLogin & {
+  /** Shares the page's registrable domain (e.g. `www.example.com` vs `auth.example.com`). */
+  sameSite: boolean;
+};
+
 /** A request from a browser extension that waits for the owner. */
 export type FillAsked = {
   requestId: string;
@@ -408,6 +414,8 @@ export type FillAsked = {
   session: string | null;
   /** The logins stored for exactly that origin. */
   logins: FillLogin[];
+  /** Other logins in the vault, same-site first, for explicit cross-origin fill after a warning. */
+  otherLogins: FillOtherLogin[];
   notOffered: FillNotOffered[];
   /** For a card form: where each of the card's fields would go, and every card. */
   card?: { documents: FillCardDocument[]; cards: FillCardChoice[] } | null;
@@ -539,6 +547,10 @@ export type DesktopBridge = {
   fillRequest: () => Promise<FillAsked | null>;
   /** Sends the chosen login's user name and password to the page that asked. `session` is the one the request was shown with. */
   approveFill: (requestId: string, itemId: string, session: string) => Promise<void>;
+  /** Sends an explicitly chosen login whose address differs from the page's exact origin, after a warning. */
+  approveFillOther: (requestId: string, itemId: string, session: string) => Promise<void>;
+  /** Saves a brand-new login for the waiting page's exact origin and sends its credentials to the page. */
+  approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string) => Promise<string>;
   approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
   /** Makes or uses the passkey a page asked for, as the owner chose; the owner is verified on the way when the site asks. */
   approvePasskey: (requestId: string, session: string, choice: PasskeyChoice) => Promise<void>;

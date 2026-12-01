@@ -1063,3 +1063,127 @@ fn the_app_listens_where_the_host_looks() {
         vault.parent().map(endpoint::socket_in).as_deref()
     );
 }
+
+#[test]
+fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
+    let dir = folder();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let (mut vault, _) = Vault::create(&vault_path, PASSWORD).unwrap();
+    let mut same_site = Item::new("Example Main");
+    same_site.username = "alice".into();
+    same_site.password = "same-site-secret".into();
+    same_site.url = "https://www.example.com".into();
+    let same_site_id = same_site.id.clone();
+    vault.put(same_site).unwrap();
+
+    let mut unrelated = Item::new("Alpha Unrelated");
+    unrelated.username = "bob".into();
+    unrelated.password = "other-secret".into();
+    unrelated.url = "https://other.test".into();
+    vault.put(unrelated).unwrap();
+
+    let mut note = Item::new("Private Note");
+    note.kind = ItemKind::SecureNote;
+    note.notes = "not a login".into();
+    let note_id = note.id.clone();
+    vault.put(note).unwrap();
+    drop(vault);
+
+    let app = shell(dir.path(), dir.path(), None);
+    let handle = app.handle().clone();
+    tauri::async_runtime::block_on(async move {
+        browser::start(&handle);
+        unlock(&handle).await;
+
+        let mut host = Host::bring(dir.path(), &request("sub-1", "https://auth.example.com")).await;
+        assert_eq!(host.next().await, waiting("sub-1"));
+        let shown = asked(&handle, "sub-1").await;
+        assert!(shown.logins.is_empty());
+        assert_eq!(shown.other_logins.len(), 2);
+        // Same-site login comes first even though "Alpha" sorts earlier alphabetically.
+        assert_eq!(shown.other_logins[0].id, same_site_id);
+        assert!(shown.other_logins[0].same_site);
+        assert_eq!(shown.other_logins[1].title, "Alpha Unrelated");
+        assert!(!shown.other_logins[1].same_site);
+
+        let session = shown.session.clone().unwrap();
+        // Normal exact-origin approve_fill still refuses mismatched origins.
+        assert_eq!(
+            code(
+                browser::approve_fill(
+                    "sub-1".into(),
+                    same_site_id.clone(),
+                    session.clone(),
+                    handle.state(),
+                    handle.clone(),
+                )
+                .await
+            ),
+            "not_for_this_page"
+        );
+        // Explicit approve_fill_other still refuses non-login items.
+        assert_eq!(
+            code(
+                browser::approve_fill_other(
+                    "sub-1".into(),
+                    note_id,
+                    session.clone(),
+                    handle.state(),
+                    handle.clone(),
+                )
+                .await
+            ),
+            "not_for_this_page"
+        );
+        // Explicit owner confirmation fills the chosen login bound to the page's origin.
+        browser::approve_fill_other(
+            "sub-1".into(),
+            same_site_id,
+            session.clone(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::FillReply(reply)) = host.answer().await else {
+            panic!("expected FillReply");
+        };
+        assert_eq!(reply.origin, "https://auth.example.com");
+        assert_eq!(reply.username, "alice");
+        assert_eq!(reply.password, "same-site-secret");
+
+        // Creating a brand-new login for the waiting page saves it and fills it in one step.
+        let mut host =
+            Host::bring(dir.path(), &request("new-1", "https://signup.example.org")).await;
+        assert_eq!(host.next().await, waiting("new-1"));
+        let shown = asked(&handle, "new-1").await;
+        let created_id = browser::approve_new_login(
+            "new-1".into(),
+            shown.session.clone().unwrap(),
+            "Signup Site".into(),
+            "new@example.org".into(),
+            "FreshStrong#92!Pass".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::FillReply(reply)) = host.answer().await else {
+            panic!("expected FillReply for new login");
+        };
+        assert_eq!(reply.origin, "https://signup.example.org");
+        assert_eq!(reply.username, "new@example.org");
+        assert_eq!(reply.password, "FreshStrong#92!Pass");
+
+        // Next request to that exact origin now offers the saved login directly.
+        let mut host =
+            Host::bring(dir.path(), &request("new-2", "https://signup.example.org")).await;
+        assert_eq!(host.next().await, waiting("new-2"));
+        let shown = asked(&handle, "new-2").await;
+        assert_eq!(shown.logins.len(), 1);
+        assert_eq!(shown.logins[0].id, created_id);
+        browser::deny_fill("new-2".into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+    });
+}

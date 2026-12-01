@@ -1353,6 +1353,8 @@ pub fn run() {
             archive::delete_archive,
             browser::fill_request,
             browser::approve_fill,
+            browser::approve_fill_other,
+            browser::approve_new_login,
             browser::approve_card,
             browser::approve_passkey,
             browser::use_browser_passkey,

@@ -551,6 +551,42 @@ test("a page's request offers the login saved for its address and sends the one 
   assert.deepEqual(errors, []);
 });
 
+test("a page with no exact login lets the owner pick a same-site or searched login after a mismatch warning", async () => {
+  const { page, errors } = await window.open("?login-fill-none");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.getByText("No login is stored for this exact address").waitFor();
+  await dialog.getByText("Same site, different address").waitFor();
+  // Nothing is pre-selected when the address differs.
+  assert.equal(await dialog.getByRole("button", { name: "Choose a login" }).isDisabled(), true);
+  // Picking the same-site login shows the explicit address mismatch warning and requires clicking "Fill ... anyway".
+  await dialog.locator(".fill-choice", { hasText: "GitHub" }).click();
+  await dialog.getByText(/Different address/).waitFor();
+  await dialog.getByText(/saved for https:\/\/github\.com, not https:\/\/auth\.github\.com/).waitFor();
+  await dialog.getByRole("button", { name: "Fill GitHub anyway" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await toast(page).filter({ hasText: "GitHub was sent to the page · the form was not submitted" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("a page with no exact login lets the owner create and fill a new login for its address", async () => {
+  const { page, errors } = await window.open("?login-fill-none");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.getByRole("button", { name: /\+ Create a new login for https:\/\/auth\.github\.com/ }).click();
+  await dialog.getByLabel("Title").waitFor();
+  assert.equal(await dialog.getByLabel("Title").inputValue(), "auth.github.com");
+  await dialog.getByLabel("User name").fill("new@northstar.dev");
+  // Password is pre-generated automatically.
+  await page.waitForFunction(() => {
+    const input = document.querySelector('[role="dialog"] input[aria-label="Password"]');
+    return input && input.value.length >= 8;
+  });
+  await dialog.getByRole("button", { name: "Save & fill" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await toast(page).filter({ hasText: "auth.github.com was saved and sent to the page · the form was not submitted" }).waitFor();
+  await page.locator(".entry-row", { hasText: "auth.github.com" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("a card's fill says where each of its fields goes and sends the card chosen", async () => {
   const { page, errors } = await window.open("?card-fill");
   const dialog = page.getByRole("dialog", { name: "Fill a card" });

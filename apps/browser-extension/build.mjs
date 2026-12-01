@@ -12,7 +12,7 @@ for (const browser of ["chromium", "firefox"]) {
   await mkdir(out, { recursive: true });
   await build({
     absWorkingDir: decodeURIComponent(here.pathname),
-    entryPoints: ["src/background.ts", "src/content.ts", "src/options.ts", "src/passkey-page.ts", "src/passkey-bridge.ts"],
+    entryPoints: ["src/background.ts", "src/content.ts", "src/options.ts", "src/popup.ts", "src/passkey-page.ts", "src/passkey-bridge.ts"],
     outdir: `dist/${browser}`,
     bundle: true,
     // Plain scripts: a page script cannot be a module, and neither browser
@@ -24,5 +24,6 @@ for (const browser of ["chromium", "firefox"]) {
   });
   await copyFile(new URL(`manifest.${browser}.json`, here), new URL("manifest.json", out));
   await copyFile(new URL("options.html", here), new URL("options.html", out));
+  await copyFile(new URL("popup.html", here), new URL("popup.html", out));
   await cp(new URL("icons/", here), new URL("icons/", out), { recursive: true });
 }

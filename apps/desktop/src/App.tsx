@@ -680,11 +680,12 @@ function App() {
     setNotice("Joined · copying the vault from the other device");
   }
 
-  async function sendFill(login: FillLogin) {
+  async function sendFill(login: FillLogin, other = false) {
     if (!fill?.session) return;
     fillDecided.current = fill.requestId;
     try {
-      await bridge.approveFill(fill.requestId, login.id, fill.session);
+      if (other) await bridge.approveFillOther(fill.requestId, login.id, fill.session);
+      else await bridge.approveFill(fill.requestId, login.id, fill.session);
       setFill(null);
       setNotice(`${login.title} was sent to the page · the form was not submitted`);
     } catch (error) {
@@ -694,6 +695,24 @@ function App() {
         : code === "fill_ended" ? "The browser no longer waits for this · nothing was sent"
         : code === "not_for_this_page" ? "That item is not a login for this page · nothing was sent"
         : commandMessage(error, "The login could not be sent"));
+      loadFill();
+    }
+  }
+
+  async function sendNewLogin(draft: { title: string; username: string; password: string }) {
+    if (!fill?.session) return;
+    fillDecided.current = fill.requestId;
+    try {
+      await bridge.approveNewLogin(fill.requestId, fill.session, draft.title, draft.username, draft.password);
+      setFill(null);
+      setEntries(await bridge.listEntries());
+      setNotice(`${draft.title} was saved and sent to the page · the form was not submitted`);
+    } catch (error) {
+      fillDecided.current = null;
+      const code = (error as { code?: string } | null)?.code;
+      setNotice(code === "locked" ? "The vault locked before the login was saved · unlock and try again"
+        : code === "fill_ended" ? "The browser no longer waits for this · nothing was saved or sent"
+        : commandMessage(error, "The new login could not be saved"));
       loadFill();
     }
   }
@@ -850,7 +869,7 @@ function App() {
       {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} /></div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onNotice={setNotice} /></div></div>}
       {importOpen && !locked && <div className="modal-backdrop" onClick={closeImport}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">IMPORT</p><h2>Bring in logins from another app</h2></div><button className="icon-button" aria-label="Close" onClick={closeImport}><X size={18} /></button></div><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></div></div>}
-      {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : `Fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(login) => void sendFill(login)} onDeny={() => void denyFill()} />}</div></div>}
+      {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : `Fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onDeny={() => void denyFill()} />}</div></div>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"}><ShieldCheck size={15} />{notice}</div>}
     </main>
   );
@@ -1058,10 +1077,34 @@ function addressLine(member: MemberInfo): string | null {
 }
 
 /** A request from a browser extension, for the owner to decide: which
- * login, if any, goes to the page that asked. Only logins stored for
- * exactly the page's origin can be chosen, and no password is shown. */
-function FillPanel({ asked, onFill, onDeny }: { asked: FillAsked; onFill: (login: FillLogin) => void; onDeny: () => void }) {
+ * login, if any, goes to the page that asked. Logins stored for exactly
+ * the page's origin are offered first; the owner can also explicitly choose
+ * another login (same-site or searched) after a mismatch warning, or save a
+ * brand-new login for this page and fill it immediately. */
+function FillPanel({
+  asked,
+  generator,
+  onFill,
+  onCreateNew,
+  onDeny,
+}: {
+  asked: FillAsked;
+  generator: GeneratorChoice | null;
+  onFill: (login: FillLogin, other: boolean) => void;
+  onCreateNew: (draft: { title: string; username: string; password: string }) => Promise<void>;
+  onDeny: () => void;
+}) {
+  const otherLogins = asked.otherLogins ?? [];
   const [chosen, setChosen] = useState<string | null>(asked.logins.length === 1 ? asked.logins[0].id : null);
+  const [chosenIsOther, setChosenIsOther] = useState(false);
+  const [showOther, setShowOther] = useState(asked.logins.length === 0 && otherLogins.length > 0);
+  const [otherQuery, setOtherQuery] = useState("");
+  const [creating, setCreating] = useState(false);
+  const defaultTitle = (() => { try { return new URL(asked.origin).hostname; } catch { return asked.origin; } })();
+  const [newTitle, setNewTitle] = useState(defaultTitle);
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [left, setLeft] = useState(asked.secondsLeft);
   const [sending, setSending] = useState(false);
   const [cooling, setCooling] = useState(true);
@@ -1075,18 +1118,101 @@ function FillPanel({ asked, onFill, onDeny }: { asked: FillAsked; onFill: (login
     const timer = window.setInterval(() => setLeft(Math.max(0, asked.secondsLeft - Math.floor((Date.now() - started) / 1000))), 1000);
     return () => window.clearInterval(timer);
   }, [asked.secondsLeft]);
-  const login = asked.logins.find((candidate) => candidate.id === chosen);
+
+  async function openCreate() {
+    setCreating(true);
+    if (!newPassword && generator) {
+      try { setNewPassword(await bridge.generatePassword(generator)); } catch { /* manual entry */ }
+    }
+  }
+
+  async function regenerate() {
+    if (!generator) return;
+    try { setNewPassword(await bridge.generatePassword(generator)); } catch { /* keep current */ }
+  }
+
+  const exactLogin = !chosenIsOther ? asked.logins.find((candidate) => candidate.id === chosen) ?? null : null;
+  const otherLogin = chosenIsOther ? otherLogins.find((candidate) => candidate.id === chosen) ?? null : null;
+  const selected = exactLogin ?? otherLogin;
+  const needle = otherQuery.trim().toLowerCase();
+  const filteredOther = otherLogins.filter((candidate) =>
+    !needle
+    || candidate.title.toLowerCase().includes(needle)
+    || candidate.username.toLowerCase().includes(needle)
+    || candidate.url.toLowerCase().includes(needle),
+  );
+  const sameSite = filteredOther.filter((candidate) => candidate.sameSite);
+  const differentSite = filteredOther.filter((candidate) => !candidate.sameSite);
+
+  if (creating) {
+    const canSave = Boolean(newTitle.trim() && newPassword && !sending && !cooling);
+    return <div className="device-panel">
+      <p className="review-hint">Save a new login for <strong>{asked.origin}</strong> and fill it into this page. The form is not submitted for you.</p>
+      <div className="passkey-verify">
+        <label className="field-label">Title<input aria-label="Title" type="text" value={newTitle} autoComplete="off" onChange={(event) => setNewTitle(event.target.value)} /></label>
+        <label className="field-label">User name<input aria-label="User name" type="text" placeholder="Optional" value={newUsername} autoComplete="off" onChange={(event) => setNewUsername(event.target.value)} /></label>
+        <label className="field-label">Password
+          <div className="password-row">
+            <input aria-label="Password" type={showNewPassword ? "text" : "password"} value={newPassword} autoComplete="off" onChange={(event) => setNewPassword(event.target.value)} />
+            <button type="button" className="secondary" onClick={() => setShowNewPassword((shown) => !shown)}>{showNewPassword ? "Hide" : "Show"}</button>
+            {generator && <button type="button" className="secondary" onClick={() => void regenerate()}>Generate</button>}
+          </div>
+        </label>
+      </div>
+      <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
+      <div className="form-actions">
+        <button className="secondary" disabled={sending} onClick={() => setCreating(false)}>Back</button>
+        <button className="secondary" disabled={sending} onClick={onDeny}>Deny</button>
+        <button className="generate-button" disabled={!canSave} onClick={() => {
+          if (!canSave) return;
+          setSending(true);
+          void onCreateNew({ title: newTitle.trim(), username: newUsername, password: newPassword }).finally(() => setSending(false));
+        }}>Save &amp; fill</button>
+      </div>
+    </div>;
+  }
+
+  const renderOtherRow = (candidate: typeof otherLogins[number]) => (
+    <button
+      key={candidate.id}
+      className={`peer-row fill-choice ${chosenIsOther && chosen === candidate.id ? "selected" : ""}`}
+      aria-pressed={chosenIsOther && chosen === candidate.id}
+      onClick={() => { setChosen(candidate.id); setChosenIsOther(true); }}
+    >
+      <div className="entry-logo logo-login">{candidate.title.slice(0, 1)}</div>
+      <div>
+        <strong>{candidate.title}</strong>
+        <span>{[candidate.username || "No user name", candidate.url || "No website"].filter(Boolean).join(" · ")}</span>
+      </div>
+    </button>
+  );
 
   return <div className="device-panel">
     <p className="review-hint">You asked for this in the browser. Choose a login, and its user name and password go to that page. The form is not submitted for you.</p>
-    {asked.logins.map((candidate) => <button key={candidate.id} className={`peer-row fill-choice ${chosen === candidate.id ? "selected" : ""}`} aria-pressed={chosen === candidate.id} onClick={() => setChosen(candidate.id)}>
+    {asked.logins.map((candidate) => <button key={candidate.id} className={`peer-row fill-choice ${!chosenIsOther && chosen === candidate.id ? "selected" : ""}`} aria-pressed={!chosenIsOther && chosen === candidate.id} onClick={() => { setChosen(candidate.id); setChosenIsOther(false); }}>
       <div className="entry-logo logo-login">{candidate.title.slice(0, 1)}</div>
       <div><strong>{candidate.title}</strong><span>{[candidate.username || "No user name", candidate.conflict ? "has conflicting versions · the one your vault shows is sent" : ""].filter(Boolean).join(" · ")}</span></div>
     </button>)}
-    {asked.logins.length === 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>No login is stored for this page</strong><span>A login is offered only if its address is on exactly {asked.origin}: the same name, over https, on the same port.</span></div></div>}
+    {asked.logins.length === 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>No login is stored for this exact address</strong><span>No login is saved for {asked.origin}. You can choose another login below after checking its address, or create a new one for this page.</span></div></div>}
     {asked.notOffered.map((other) => <p key={`${other.title} ${other.url}`} className="review-hint">“{other.title}” has the address {other.url}. {other.reason === "no_scheme" ? "Put https:// in front of that address for it to be offered here." : "That is an http address, and a login is only sent to an https page."}</p>)}
+    {otherLogins.length > 0 && !showOther && <button type="button" className="link-button" onClick={() => setShowOther(true)}>Choose a login for another address…</button>}
+    {showOther && otherLogins.length > 0 && <div className="passkey-verify">
+      <input aria-label="Search other logins" type="search" placeholder="Search other logins…" value={otherQuery} autoComplete="off" onChange={(event) => setOtherQuery(event.target.value)} />
+      {sameSite.length > 0 && <>
+        <p className="review-hint">Same site, different address</p>
+        {sameSite.map(renderOtherRow)}
+      </>}
+      {differentSite.length > 0 && (needle || sameSite.length === 0 || asked.logins.length === 0) && <>
+        <p className="review-hint">{sameSite.length > 0 ? "Other sites" : "Other logins in your vault"}</p>
+        {differentSite.slice(0, needle ? 50 : 8).map(renderOtherRow)}
+        {!needle && differentSite.length > 8 && <p className="review-hint">Type above to search {differentSite.length - 8} more logins.</p>}
+      </>}
+      {filteredOther.length === 0 && <p className="review-hint">No other login matches “{otherQuery}”.</p>}
+    </div>}
+    {otherLogin && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>Different address</strong><span>“{otherLogin.title}” is saved for {otherLogin.url || "no website"}, not {asked.origin}. Only fill if you trust this page.</span></div></div>}
+    <button type="button" className="link-button" onClick={() => void openCreate()}>+ Create a new login for {asked.origin}</button>
     <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
-    <div className="form-actions"><button className="secondary" disabled={sending} onClick={onDeny}>Deny</button><button className="generate-button" disabled={!login || sending || cooling} onClick={() => { if (login && !cooling) { setSending(true); onFill(login); } }}>{login ? `Fill ${login.title}` : asked.logins.length === 0 ? "Nothing to fill" : "Choose a login"}</button></div>
+    <div className="form-actions"><button className="secondary" disabled={sending} onClick={onDeny}>Deny</button><button className="generate-button" disabled={!selected || sending || cooling} onClick={() => { if (selected && !cooling) { setSending(true); onFill(selected, chosenIsOther); } }}>{selected ? (chosenIsOther ? `Fill ${selected.title} anyway` : `Fill ${selected.title}`) : "Choose a login"}</button></div>
   </div>;
 }
 
