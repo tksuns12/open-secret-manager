@@ -95,7 +95,8 @@ ios)
         # without end for a file on an external disk.
         set_dir="$work/devices"
         mkdir -p "$set_dir"
-        runtime=$(xcrun simctl list runtimes -j | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s).runtimes.filter(r=>r.platform==="iOS"&&r.isAvailable);console.log(r[r.length-1].identifier)})')
+        runtime=${OSM_IOS_RUNTIME:-}
+        [ -n "$runtime" ] || runtime=$(xcrun simctl list runtimes -j | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s).runtimes.filter(r=>r.platform==="iOS"&&r.isAvailable);console.log(r[r.length-1].identifier)})')
         device=$(xcrun simctl --set "$set_dir" create "Open Secret Manager bindings" \
             com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
         xcrun simctl --set "$set_dir" boot "$device"

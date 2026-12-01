@@ -42,7 +42,9 @@ trap '[ -z "$container" ] || docker rm -f "$container" >/dev/null 2>&1; [ -z "$i
 # Export the commit (or working tree via a temporary index with
 # OSM_ALLOW_CHANGES=1), avoiding any shell interpolation of filenames.
 tree=$commit
+dirty=no
 if [ "${OSM_ALLOW_CHANGES:-}" = 1 ] && [ -n "$(git status --porcelain)" ]; then
+    dirty=yes
     index=$(mktemp)
     cp "$(git rev-parse --git-path index)" "$index"
     GIT_INDEX_FILE=$index git add -A
@@ -98,7 +100,7 @@ unzip -Z1 "$out/$name.apk" | grep -Ev '^META-INF/([^/]+\.(SF|RSA|EC|DSA)|MANIFES
 (cd "$out" && shasum -a 256 -- *.apk > SHA256SUMS)
 {
     echo "commit $commit"
-    if [ -n "$(git status --porcelain)" ]; then echo "with uncommitted changes: not a release"; fi
+    if [ "$dirty" = yes ]; then echo "with uncommitted changes: not a release"; fi
     echo "version $version"
     echo "architecture arm64-v8a"
     echo "built in packaging/android/Dockerfile (linux/amd64)"

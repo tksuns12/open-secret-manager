@@ -1,0 +1,1 @@
+Fixes a background sync race when syncing while locked or offline, and updates curve25519-dalek.
