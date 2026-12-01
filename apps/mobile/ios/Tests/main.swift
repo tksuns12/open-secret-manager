@@ -137,6 +137,8 @@ do {
     var options = defaultPasswordOptions()
     options.length = 24
     check(try generatePassword(options: options).count == 24, "the generator makes the length asked for")
+    let phrase = try generatePassphrase(options: defaultPassphraseOptions())
+    check(phrase.split(separator: "-").count == 5, "the passphrase generator joins five words with hyphens")
     check(fails({ try device.goOnline() }) { if case .Network = $0 { true } else { false } }, "a copy of a vault does not go online")
     check(device.syncStatus().state == .offline, "it reports being offline")
     // Which logins need attention: ids and reasons, from the passwords as kept.

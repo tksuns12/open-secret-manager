@@ -439,7 +439,10 @@ class VaultSession(private val context: Context, private val folder: File) {
      * takes part again if it had stopped, in [network]'s turn.
      */
     fun unlock(password: String, onUnlocked: (() -> Unit)? = null) = run("Unlocking…", invalidatesHealth = true) {
-        device?.unlock(password)
+        device?.let { opened ->
+            opened.unlock(password)
+            runCatching { EarlierAppLogins.moveInto(context, opened) }
+        }
         refresh()
         online { runCatching { it.goOnline() } }
         if (onUnlocked != null) withContext(Dispatchers.Main) { onUnlocked() }
@@ -741,8 +744,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         refresh()
     }
 
-    /** A new password from the shared generator, as the owner chose ([Generator]). */
-    fun generatePassword(): String = org.opensecretmanager.vault.generatePassword(Generator.options(context))
+    /** A new password or passphrase from the shared generator, as the owner chose ([Generator]). */
+    fun generatePassword(): String = Generator.generate(context)
 
     fun copyUsername(detail: ItemDetail) {
         SecretClipboard.copy(context, "Username", detail.username, secret = false)

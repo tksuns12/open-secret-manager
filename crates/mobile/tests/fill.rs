@@ -266,15 +266,15 @@ fn an_app_is_filled_only_a_login_the_owner_chose_for_it_and_this_phone_remembers
         Err(MobileError::InvalidRequester)
     ));
 
-    // On this phone only, kept beside the vault, through a restart.
-    let kept: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder.join("app-logins.json")).unwrap()).unwrap();
-    assert_eq!(
-        kept,
-        serde_json::json!({"org.example.chat:AB12": ["fixture-mail"]})
-    );
+    // On this phone only, kept beside the vault sealed under its root key,
+    // through a restart: no plaintext app key or item ID is readable on disk.
+    let raw = std::fs::read(folder.join("app-logins.json")).unwrap();
+    assert!(raw.starts_with(osm_vault_core::LOCAL_SEAL_MAGIC));
+    let raw_text = String::from_utf8_lossy(&raw);
+    assert!(!raw_text.contains("org.example.chat"));
+    assert!(!raw_text.contains("fixture-mail"));
     drop(device);
-    let device = Device::open_listening_on(folder, 0).unwrap();
+    let device = Device::open_listening_on(folder.clone(), 0).unwrap();
     assert!(matches!(
         device.offer(chat.clone(), Asks::Login),
         Err(MobileError::Locked)
@@ -283,8 +283,22 @@ fn an_app_is_filled_only_a_login_the_owner_chose_for_it_and_this_phone_remembers
         device.fill(chat.clone(), "fixture-mail".into(), Asks::Login),
         Err(MobileError::Locked)
     ));
+    assert!(matches!(
+        device.import_app_choices(HashMap::from([(
+            "org.example.a:11".into(),
+            vec!["fixture-mail".into()]
+        )])),
+        Err(MobileError::Locked)
+    ));
     device.unlock(PASSWORD.into()).unwrap();
-    assert_eq!(offered(&device, chat, Asks::Login).0, ["Mail"]);
+    assert_eq!(offered(&device, chat.clone(), Asks::Login).0, ["Mail"]);
+
+    // Tampering a byte in the sealed file fails closed (nothing offered).
+    let mut tampered = raw.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xff;
+    std::fs::write(folder.join("app-logins.json"), &tampered).unwrap();
+    assert_eq!(offered(&device, chat, Asks::Login), (vec![], vec![]));
 }
 
 #[test]
@@ -729,9 +743,9 @@ fn a_new_login_is_saved_for_the_page_or_the_app_that_asked() {
         )
         .unwrap();
     assert_eq!(device.item(id).unwrap().url, "");
-    let kept: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder.join("app-logins.json")).unwrap()).unwrap();
-    assert_eq!(kept.as_object().unwrap().len(), 1);
+    let raw = std::fs::read(folder.join("app-logins.json")).unwrap();
+    assert!(raw.starts_with(osm_vault_core::LOCAL_SEAL_MAGIC));
+    assert!(!String::from_utf8_lossy(&raw).contains("org.example.chat"));
 }
 
 #[test]
@@ -768,8 +782,25 @@ fn the_choices_an_earlier_build_kept_are_added_to_those_here_once() {
         .0,
         ["Mail"]
     );
-    let kept: serde_json::Value = serde_json::from_slice(&file).unwrap();
-    assert_eq!(kept.as_object().unwrap().len(), 2);
+    assert!(file.starts_with(osm_vault_core::LOCAL_SEAL_MAGIC));
+    assert!(!String::from_utf8_lossy(&file).contains("org.example.chat"));
+    assert!(!String::from_utf8_lossy(&file).contains("mail.example.test"));
+
+    // A legacy plaintext file written by an earlier build is read once and
+    // automatically rewritten sealed on first unlocked access.
+    let legacy = serde_json::json!({"org.example.legacy:EF56": ["fixture-bank"]});
+    std::fs::write(
+        folder.join("app-logins.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        offered(&device, app("org.example.legacy:EF56"), Asks::Login).0,
+        ["Bank"]
+    );
+    let migrated = std::fs::read(folder.join("app-logins.json")).unwrap();
+    assert!(migrated.starts_with(osm_vault_core::LOCAL_SEAL_MAGIC));
+    assert!(!String::from_utf8_lossy(&migrated).contains("org.example.legacy"));
 
     // A file not of that form is taken for none, and replaced by the next
     // choice.

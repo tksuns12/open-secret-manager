@@ -254,6 +254,30 @@ final class EditTests: UITestCase {
         XCTAssertFalse(app.buttons["copy-password"].exists)
     }
 
+    func testTheGeneratorSwitchesToPassphraseMode() {
+        let app = unlocked()
+        app.buttons["new-item"].tap()
+        XCTAssert(field("edit-title", in: app).waitForExistence(timeout: 10))
+        app.buttons["generator-open"].waitAndTap()
+        app.buttons["generator-mode:passphrase"].waitAndTap()
+        app.buttons["show-password"].waitAndTap()
+        let password = { (self.field("edit-password", in: app).value as? String) ?? "" }
+        XCTAssertEqual(password().split(separator: "-").count, 5, password())
+        let cap = app.switches["generator-capitalize"]
+        XCTAssert(cap.waitForExistence(timeout: 10))
+        if !cap.isHittable { app.swipeUp() }
+        cap.switches.firstMatch.exists ? cap.switches.firstMatch.tap() : cap.tap()
+        let num = app.switches["generator-include-number"]
+        if !num.isHittable { app.swipeUp() }
+        num.switches.firstMatch.exists ? num.switches.firstMatch.tap() : num.tap()
+        let updated = password()
+        let parts = updated.split(separator: "-")
+        XCTAssertEqual(parts.count, 5, updated)
+        XCTAssertTrue(parts.allSatisfy { $0.first?.isUppercase == true }, updated)
+        XCTAssertEqual(updated.filter(\.isNumber).count, 1, updated)
+        app.buttons["cancel-edit"].tap()
+    }
+
     func testAnItemInConflictIsLeftToAComputer() {
         let app = unlocked()
         app.buttons["item:Shared, as this device has it"].tap()

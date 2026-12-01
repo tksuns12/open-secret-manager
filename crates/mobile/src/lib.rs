@@ -850,6 +850,41 @@ pub fn generate_password(options: PasswordOptions) -> Result<String, MobileError
     osm_vault_core::generate_password(&policy).map_err(Into::into)
 }
 
+/// What the passphrase generator makes: `words` random words (3 to 12) from
+/// the built-in 1,024-word list joined by `separator` (`-`, `.`, `_`, ` `, or
+/// empty), optionally capitalized and with one random digit.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PassphraseOptions {
+    pub words: u32,
+    pub separator: String,
+    pub capitalize: bool,
+    pub include_number: bool,
+}
+
+/// The passphrase generator's default choice: the shared code's.
+#[uniffi::export]
+pub fn default_passphrase_options() -> PassphraseOptions {
+    let policy = osm_vault_core::PassphrasePolicy::default();
+    PassphraseOptions {
+        words: policy.words as u32,
+        separator: policy.separator,
+        capitalize: policy.capitalize,
+        include_number: policy.include_number,
+    }
+}
+
+/// A new multi-word passphrase from the shared code's 1,024-word generator.
+#[uniffi::export]
+pub fn generate_passphrase(options: PassphraseOptions) -> Result<String, MobileError> {
+    let policy = osm_vault_core::PassphrasePolicy {
+        words: options.words as usize,
+        separator: options.separator,
+        capitalize: options.capitalize,
+        include_number: options.include_number,
+    };
+    osm_vault_core::generate_passphrase(&policy).map_err(Into::into)
+}
+
 /// What fills a login form: given only when the owner chose the login, and
 /// for a page only when the login is for exactly its origin.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
@@ -1251,7 +1286,7 @@ impl Device {
         &self,
         chosen: HashMap<String, Vec<String>>,
     ) -> Result<(), MobileError> {
-        self.inner.import_app_choices(chosen)
+        self.tokio.block_on(self.inner.import_app_choices(chosen))
     }
 
     /// Makes a login, a secure note, or a card from `draft`, and returns its ID.

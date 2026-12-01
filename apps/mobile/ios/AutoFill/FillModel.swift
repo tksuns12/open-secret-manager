@@ -123,7 +123,10 @@ final class FillModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call("Unlocking…", { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", { device -> Void in
+                try device.unlock(password: password)
+                EarlierAppLogins.move(into: device)
+            }) != nil else { return }
             if keepForBiometrics { biometric.keep(password) }
             await listOffered()
         }
@@ -155,7 +158,10 @@ final class FillModel: ObservableObject {
                 notice = reason
                 return
             }
-            guard await call("Unlocking…", { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", { device -> Void in
+                try device.unlock(password: password)
+                EarlierAppLogins.move(into: device)
+            }) != nil else { return }
             await listOffered()
         }
     }

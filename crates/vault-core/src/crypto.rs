@@ -132,6 +132,17 @@ pub(crate) fn key_wrap_aad(vault_id: &[u8; 32], method: &[u8]) -> Vec<u8> {
     aad
 }
 
+/// Prefix of device-local sealed blobs written by [`crate::Vault::seal_local`].
+pub const LOCAL_SEAL_MAGIC: &[u8; 9] = b"OSM-SEAL1";
+
+pub(crate) fn local_seal_aad(vault_id: &[u8; 32], purpose: &str) -> Vec<u8> {
+    let mut aad = b"osm-local-seal-v1\0".to_vec();
+    aad.extend_from_slice(vault_id);
+    aad.push(0);
+    aad.extend_from_slice(purpose.as_bytes());
+    aad
+}
+
 /// Wraps a device signing key under the vault master key.
 pub(crate) fn device_key_aad(
     vault_id: &[u8; 32],

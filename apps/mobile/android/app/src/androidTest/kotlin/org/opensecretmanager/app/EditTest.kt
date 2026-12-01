@@ -339,6 +339,27 @@ class EditTest {
     }
 
     @Test
+    fun theGeneratorSwitchesToPassphraseModeAndKeepsIt() {
+        unlocked()
+        compose.onNodeWithTag("new-item").performClick()
+        waitFor("edit-title")
+        compose.onNodeWithTag("generator-open").performClick()
+        waitFor("generator-options")
+        compose.onNodeWithTag("generator-mode:passphrase").performScrollTo().performClick()
+        compose.waitUntil(5_000) { value("edit-password").split("-").size == 5 }
+        compose.onNodeWithTag("generator-sep:Period").performScrollTo().performClick()
+        compose.onNodeWithTag("generator-capitalize").performScrollTo().performClick()
+        compose.onNodeWithTag("generator-include-number").performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            val parts = value("edit-password").split(".")
+            parts.size == 5 &&
+                parts.all { it.firstOrNull()?.isUpperCase() == true } &&
+                value("edit-password").count { it.isDigit() } == 1
+        }
+        compose.onNodeWithTag("cancel-edit").performClick()
+    }
+
+    @Test
     fun anItemInConflictIsLeftToAComputer() {
         unlocked()
         compose.onNodeWithTag("item:Shared, as this device has it").performClick()

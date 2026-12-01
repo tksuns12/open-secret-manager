@@ -187,7 +187,10 @@ final class VaultModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call("Unlocking…", invalidatesHealth: true, { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", invalidatesHealth: true, { device -> Void in
+                try device.unlock(password: password)
+                EarlierAppLogins.move(into: device)
+            }) != nil else { return }
             if keepForBiometrics, !biometric.keep(password) {
                 notice = "Set a passcode on this phone to unlock with \(biometric.name)"
             }
@@ -212,7 +215,10 @@ final class VaultModel: ObservableObject {
                 notice = reason
                 return
             }
-            guard await call("Unlocking…", invalidatesHealth: true, { try $0.unlock(password: password) }) != nil else { return }
+            guard await call("Unlocking…", invalidatesHealth: true, { device -> Void in
+                try device.unlock(password: password)
+                EarlierAppLogins.move(into: device)
+            }) != nil else { return }
             await call { try? $0.goOnline() }
         }
     }
@@ -473,9 +479,9 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// A new password from the shared generator, as the owner chose (`Generator`).
+    /// A new password or passphrase from the shared generator, as the owner chose (`Generator`).
     func generatePassword() -> String {
-        (try? OpenSecretManager.generatePassword(options: Generator.options)) ?? ""
+        Generator.generate()
     }
 
     func copyUsername(_ detail: ItemDetail) {

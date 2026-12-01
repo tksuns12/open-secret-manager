@@ -134,6 +134,7 @@ class DeviceTest {
             assertEquals("https://forum.example.test", device.item(saved).url)
             device.deleteItem(saved, device.item(saved).revision)
             assertEquals(24, generatePassword(defaultPasswordOptions().copy(length = 24u)).length)
+            assertEquals(5, generatePassphrase(defaultPassphraseOptions()).split("-").size)
 
             // A copy of a vault is not a device of its vault's devices.
             fails<MobileException.Network> { device.goOnline() }

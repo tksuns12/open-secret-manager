@@ -28,7 +28,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-use osm_vault_core::{Item, ItemKind, Origin, Vault};
+use osm_vault_core::{Item, ItemKind, Origin, Vault, LOCAL_SEAL_MAGIC};
 use zeroize::Zeroizing;
 
 use crate::{CardFill, FillCredentials, ItemDraft, ItemSummary, MobileError, SaveCandidate};
@@ -220,7 +220,7 @@ pub(crate) fn offer(
             Vec::new(),
         ),
         Asker::App { key, domains } => {
-            let chosen = choices.chosen(&key);
+            let chosen = choices.chosen(vault, &key);
             listed
                 .into_iter()
                 .filter(|item| chosen.contains(&item.id) || covered(&domains, &item.url))
@@ -271,7 +271,7 @@ pub(crate) fn fill(
         Asker::App { key, .. } => {
             if owner_chose {
                 Some(key.as_str())
-            } else if choices.chosen(key).contains(id) {
+            } else if choices.chosen(vault, key).contains(id) {
                 None
             } else {
                 return Err(MobileError::NotChosen);
@@ -295,7 +295,7 @@ pub(crate) fn fill(
         (true, false) => return Err(MobileError::NoOneTimeCode),
     };
     if let Some(key) = remember {
-        choices.remember(key, id)?;
+        choices.remember(vault, key, id)?;
     }
     Ok(Filled {
         credentials,
@@ -345,6 +345,7 @@ pub(crate) fn fill_card(vault: &Vault, id: &str) -> Result<CardFill, MobileError
 /// `item`: a login it could be filled with, not in conflict, under that
 /// username (any, if the form sent none).
 fn takes_save(
+    vault: &Vault,
     asker: &Asker,
     choices: &AppChoices,
     item: &Item,
@@ -353,7 +354,7 @@ fn takes_save(
 ) -> bool {
     let for_requester = match asker {
         Asker::Page(origins) => Asker::page_has(origins, &item.url),
-        Asker::App { key, .. } => choices.chosen(key).contains(&item.id),
+        Asker::App { key, .. } => choices.chosen(vault, key).contains(&item.id),
         Asker::Unnamed => false,
     };
     let username = username.trim();
@@ -380,7 +381,7 @@ pub(crate) fn save_candidates(
             .filter(|item| Asker::page_has(origins, &item.url))
             .map(|item| item.id)
             .collect(),
-        Asker::App { key, .. } => choices.chosen(key).into_iter().collect(),
+        Asker::App { key, .. } => choices.chosen(vault, key).into_iter().collect(),
         Asker::Unnamed => Vec::new(),
     };
     let mut candidates = Vec::new();
@@ -390,7 +391,14 @@ pub(crate) fn save_candidates(
             Err(osm_vault_core::Error::NotFound) => continue,
             Err(error) => return Err(error.into()),
         };
-        if !takes_save(&asker, choices, &found.item, found.conflict, username) {
+        if !takes_save(
+            vault,
+            &asker,
+            choices,
+            &found.item,
+            found.conflict,
+            username,
+        ) {
             continue;
         }
         candidates.push(SaveCandidate {
@@ -430,7 +438,14 @@ pub(crate) fn update_saved(
     if found.item.kind != ItemKind::Login {
         return Err(MobileError::NotALogin);
     }
-    if !takes_save(&asker, choices, &found.item, found.conflict, username) {
+    if !takes_save(
+        vault,
+        &asker,
+        choices,
+        &found.item,
+        found.conflict,
+        username,
+    ) {
         return Err(MobileError::NotForThisForm);
     }
     let mut item = found.item;
@@ -473,16 +488,19 @@ pub(crate) fn save_new(
     let id = item.id.clone();
     vault.put(item)?;
     if let Asker::App { key, .. } = &asker {
-        choices.remember(key, &id)?;
+        choices.remember(vault, key, &id)?;
     }
     Ok(id)
 }
 
 /// Which logins the owner chose for which app, on this phone only: kept in
-/// `app-logins.json` in the device's folder, a JSON object from each app's
-/// key to the IDs of its logins. Not synced, and holding no secret. A file
-/// that is missing, or not of that form, is taken for none and replaced at
-/// the next choice; an ID no longer in the vault is passed over.
+/// `app-logins.json` in the device's folder, sealed under this device's vault
+/// root key via [`Vault::seal_local`] (`XChaCha20-Poly1305`, purpose
+/// `"app-logins"`). Not synced, and readable only while the vault is unlocked.
+/// A legacy plaintext file written by an earlier build is read once on first
+/// unlocked access and immediately rewritten sealed. A file that is missing,
+/// tampered, from another vault, or malformed is taken for none and replaced
+/// at the next choice; an ID no longer in the vault is passed over.
 pub(crate) struct AppChoices {
     path: PathBuf,
     /// Held while the file is read, changed, and written again.
@@ -493,6 +511,7 @@ type Chosen = BTreeMap<String, BTreeSet<String>>;
 
 impl AppChoices {
     const FILE: &'static str = "app-logins.json";
+    const SEAL_PURPOSE: &'static str = "app-logins";
 
     pub(crate) fn in_folder(folder: &Path) -> Self {
         Self {
@@ -501,35 +520,9 @@ impl AppChoices {
         }
     }
 
-    /// The whole file. A file that cannot be read now is an error, so that
-    /// a change does not write over it; one not of the expected form is
-    /// none.
-    fn read(&self) -> std::io::Result<Chosen> {
-        match std::fs::read(&self.path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Chosen::new()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// The logins chosen for the app `key`. None if the file cannot be read:
-    /// nothing is filled rather than something wrong.
-    pub(crate) fn chosen(&self, key: &str) -> BTreeSet<String> {
-        self.read()
-            .ok()
-            .and_then(|mut all| all.remove(key))
-            .unwrap_or_default()
-    }
-
-    fn change(&self, change: impl FnOnce(&mut Chosen) -> bool) -> std::io::Result<()> {
-        let _writing = self
-            .writing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut all = self.read()?;
-        if !change(&mut all) {
-            return Ok(());
-        }
+    fn write_sealed(&self, vault: &Vault, all: &Chosen) -> Result<(), MobileError> {
+        let plaintext = Zeroizing::new(serde_json::to_vec(all).map_err(std::io::Error::other)?);
+        let sealed = vault.seal_local(Self::SEAL_PURPOSE, &plaintext)?;
         // Written whole to a unique sibling with owner-only permissions, then
         // put in place: a stop part-way leaves the file as it was.
         static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -545,7 +538,7 @@ impl AppChoices {
         options.mode(0o600);
         let write_result = (|| -> std::io::Result<()> {
             let mut file = options.open(&partial)?;
-            file.write_all(&serde_json::to_vec(&all).map_err(std::io::Error::other)?)?;
+            file.write_all(&sealed)?;
             file.sync_all()?;
             drop(file);
             std::fs::rename(&partial, &self.path)
@@ -553,16 +546,91 @@ impl AppChoices {
         if write_result.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
-        write_result
+        Ok(write_result?)
     }
 
-    pub(crate) fn remember(&self, key: &str, id: &str) -> std::io::Result<()> {
-        self.change(|all| all.entry(key.to_owned()).or_default().insert(id.to_owned()))
+    /// Reads the file using the unlocked `vault`. Returns `(choices, was_sealed)`.
+    /// A file that cannot be read at the OS level is an error so a change does
+    /// not overwrite it; a tampered, wrong-vault, or malformed file fails
+    /// closed as empty.
+    fn read_with_state(&self, vault: &Vault) -> Result<(Chosen, bool), MobileError> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Chosen::new(), true));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if bytes.starts_with(LOCAL_SEAL_MAGIC) {
+            match vault.unseal_local(Self::SEAL_PURPOSE, &bytes) {
+                Ok(plaintext) => {
+                    let chosen = serde_json::from_slice(&plaintext).unwrap_or_default();
+                    return Ok((chosen, true));
+                }
+                Err(osm_vault_core::Error::Locked) => return Err(MobileError::Locked),
+                Err(_) => return Ok((Chosen::new(), false)),
+            }
+        }
+        // Legacy plaintext JSON from an earlier build: parse and indicate it
+        // needs sealing on disk.
+        match serde_json::from_slice::<Chosen>(&bytes) {
+            Ok(chosen) => Ok((chosen, false)),
+            Err(_) => Ok((Chosen::new(), false)),
+        }
     }
 
-    /// Adds the choices an earlier build kept elsewhere to those here.
-    pub(crate) fn import(&self, earlier: HashMap<String, Vec<String>>) -> std::io::Result<()> {
-        self.change(|all| {
+    /// The logins chosen for the app `key`. None if the file cannot be read or
+    /// fails authentication: nothing is filled rather than something wrong.
+    /// Automatically migrates a legacy plaintext file to sealed format on
+    /// first unlocked read.
+    pub(crate) fn chosen(&self, vault: &Vault, key: &str) -> BTreeSet<String> {
+        let _writing = self
+            .writing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Ok((mut all, was_sealed)) = self.read_with_state(vault) else {
+            return BTreeSet::new();
+        };
+        if !was_sealed && !all.is_empty() {
+            let _ = self.write_sealed(vault, &all);
+        }
+        all.remove(key).unwrap_or_default()
+    }
+
+    fn change(
+        &self,
+        vault: &Vault,
+        change: impl FnOnce(&mut Chosen) -> bool,
+    ) -> Result<(), MobileError> {
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        let _writing = self
+            .writing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut all, was_sealed) = self.read_with_state(vault)?;
+        let changed = change(&mut all);
+        if !changed && was_sealed {
+            return Ok(());
+        }
+        self.write_sealed(vault, &all)
+    }
+
+    pub(crate) fn remember(&self, vault: &Vault, key: &str, id: &str) -> Result<(), MobileError> {
+        self.change(vault, |all| {
+            all.entry(key.to_owned()).or_default().insert(id.to_owned())
+        })
+    }
+
+    /// Adds the choices an earlier build kept elsewhere to those here, sealed
+    /// under the unlocked vault's root key.
+    pub(crate) fn import(
+        &self,
+        vault: &Vault,
+        earlier: HashMap<String, Vec<String>>,
+    ) -> Result<(), MobileError> {
+        self.change(vault, |all| {
             let mut changed = false;
             for (key, ids) in earlier {
                 if key.is_empty() {

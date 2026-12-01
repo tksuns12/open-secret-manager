@@ -915,11 +915,13 @@ impl Runtime {
         Ok(id)
     }
 
-    pub(crate) fn import_app_choices(
+    pub(crate) async fn import_app_choices(
         &self,
         earlier: std::collections::HashMap<String, Vec<String>>,
     ) -> Result<(), MobileError> {
-        Ok(self.app_choices.import(earlier)?)
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        self.app_choices.import(vault, earlier)
     }
 
     pub(crate) async fn join_start(self: &Arc<Self>, code: &str) -> Result<String, MobileError> {

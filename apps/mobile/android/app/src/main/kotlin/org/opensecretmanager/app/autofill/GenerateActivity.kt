@@ -224,7 +224,13 @@ private fun Made(
             choice
         }
     }
-    fun make(choice: PasswordOptions) = runCatching { generatePassword(capped(choice)) }.getOrDefault("")
+    fun make(choice: PasswordOptions): String {
+        if (Generator.isPassphrase(context)) {
+            val phrase = runCatching { Generator.generate(context) }.getOrDefault("")
+            if (phrase.isNotEmpty() && (cap < MIN_GENERATED_LENGTH || phrase.length <= cap)) return phrase
+        }
+        return runCatching { generatePassword(capped(choice)) }.getOrDefault("")
+    }
     var password by remember { mutableStateOf(make(options)) }
     var username by remember { mutableStateOf(typed) }
     var optionsOpen by remember { mutableStateOf(false) }

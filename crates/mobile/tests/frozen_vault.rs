@@ -381,6 +381,31 @@ fn logins_notes_and_cards_are_created_edited_and_deleted_and_the_rest_is_left_to
         }),
         Err(MobileError::InvalidItem { .. })
     ));
+
+    // Passphrase generation from the built-in 1,024-word list.
+    let phrase_defaults = osm_mobile::default_passphrase_options();
+    assert_eq!(phrase_defaults.words, 5);
+    assert_eq!(phrase_defaults.separator, "-");
+    let phrase = osm_mobile::generate_passphrase(osm_mobile::PassphraseOptions {
+        words: 6,
+        separator: ".".into(),
+        capitalize: true,
+        include_number: true,
+    })
+    .unwrap();
+    let parts: Vec<&str> = phrase.split('.').collect();
+    assert_eq!(parts.len(), 6, "{phrase}");
+    assert!(parts
+        .iter()
+        .all(|w| w.chars().next().unwrap().is_uppercase()));
+    assert_eq!(phrase.chars().filter(|c| c.is_ascii_digit()).count(), 1);
+    assert!(matches!(
+        osm_mobile::generate_passphrase(osm_mobile::PassphraseOptions {
+            words: 2,
+            ..phrase_defaults
+        }),
+        Err(MobileError::InvalidItem { .. })
+    ));
     // A draft prints none of what it holds.
     assert_eq!(
         format!("{:?}", draft("Forum", ItemKind::Login)),

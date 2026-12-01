@@ -11,7 +11,7 @@ mod storage;
 mod util;
 mod wordlist;
 
-pub use crypto::{epoch_key_check, RecoveryKey};
+pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
 pub use import::preview_import;
 pub use model::{

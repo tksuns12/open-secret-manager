@@ -5152,6 +5152,41 @@ impl Vault {
         Ok(())
     }
 
+    /// Seals device-local data (not synced) under this device's root key using
+    /// XChaCha20-Poly1305 with a fresh 24-byte nonce and domain-separated AAD
+    /// bound to this vault's ID and `purpose`. Requires the vault to be
+    /// unlocked. Format: `[LOCAL_SEAL_MAGIC (9B) | nonce (24B) | ciphertext+tag]`.
+    pub fn seal_local(&self, purpose: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+        let root_key = self.key()?;
+        let nonce = random_array::<NONCE_LEN>();
+        let aad = crate::crypto::local_seal_aad(&self.header.vault_id, purpose);
+        let ciphertext = encrypt(root_key, &nonce, &aad, plaintext)?;
+        let mut out = Vec::with_capacity(
+            crate::crypto::LOCAL_SEAL_MAGIC.len() + NONCE_LEN + ciphertext.len(),
+        );
+        out.extend_from_slice(crate::crypto::LOCAL_SEAL_MAGIC);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ciphertext);
+        Ok(out)
+    }
+
+    /// Unseals bytes written by [`Self::seal_local`] for the same vault and
+    /// `purpose`. Requires the vault to be unlocked; fails closed on wrong
+    /// vault, wrong purpose, truncation, or tampering.
+    pub fn unseal_local(&self, purpose: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let root_key = self.key()?;
+        let magic = crate::crypto::LOCAL_SEAL_MAGIC;
+        let min_len = magic.len() + NONCE_LEN + 16;
+        if sealed.len() < min_len || &sealed[..magic.len()] != magic {
+            return Err(Error::InvalidCredentials);
+        }
+        let nonce: [u8; NONCE_LEN] = sealed[magic.len()..magic.len() + NONCE_LEN]
+            .try_into()
+            .map_err(|_| Error::InvalidCredentials)?;
+        let aad = crate::crypto::local_seal_aad(&self.header.vault_id, purpose);
+        decrypt(root_key, &nonce, &aad, &sealed[magic.len() + NONCE_LEN..])
+    }
+
     fn keeps_recovery_key(&self) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master \
