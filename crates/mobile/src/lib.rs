@@ -842,6 +842,33 @@ pub struct CardNumberCheck {
     pub passes: bool,
 }
 
+/// A short-lived one-time code with its time step and remaining seconds.
+/// Never carries the underlying TOTP secret.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OneTimeCode {
+    pub code: String,
+    pub period: u32,
+    pub remaining_seconds: u32,
+}
+
+impl std::fmt::Debug for OneTimeCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OneTimeCode")
+            .field("code", &"[REDACTED]")
+            .field("period", &self.period)
+            .field("remaining_seconds", &self.remaining_seconds)
+            .finish()
+    }
+}
+
+/// Whether `text` is a supported `otpauth://totp/...` URI (as scanned from a QR code).
+#[uniffi::export]
+pub fn is_valid_totp_uri(text: String) -> bool {
+    let text = Zeroizing::new(text);
+    let trimmed = text.trim();
+    trimmed.starts_with("otpauth://totp/") && osm_vault_core::validate_totp_input(trimmed).is_ok()
+}
+
 #[uniffi::export]
 pub fn check_card_number(number: String) -> CardNumberCheck {
     use osm_vault_core::card;
@@ -1158,6 +1185,11 @@ impl Device {
     /// The item's current one-time code.
     pub fn one_time_code(&self, id: String) -> Result<String, MobileError> {
         self.tokio.block_on(self.inner.one_time_code(&id))
+    }
+
+    /// The item's current one-time code together with its period and remaining seconds.
+    pub fn one_time_code_with_ttl(&self, id: String) -> Result<OneTimeCode, MobileError> {
+        self.tokio.block_on(self.inner.one_time_code_with_ttl(&id))
     }
 
     /// The value of one of the item's other fields, by a name `fields`

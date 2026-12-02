@@ -500,6 +500,30 @@ async fn copy_totp(id: String, state: tauri::State<'_, AppState>) -> Result<(), 
     copy_for_a_while(&code)
 }
 
+/// Returns the current short-lived TOTP code and countdown for an unlocked item.
+/// The underlying Base32 secret never leaves Rust.
+#[tauri::command]
+async fn current_totp(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<osm_vault_core::TotpCode, CommandError> {
+    let vault = state.vault.lock().await;
+    let vault = vault.as_ref().ok_or_else(|| CommandError {
+        code: "locked",
+        message: "vault is locked".into(),
+    })?;
+    let unix_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| CommandError {
+            code: "clock",
+            message: "system clock is before the Unix epoch".into(),
+        })?
+        .as_secs();
+    vault
+        .item_totp_with_ttl(&id, unix_time)
+        .map_err(CommandError::from)
+}
+
 /// Copies an item's password, for 30 seconds.
 #[tauri::command]
 async fn copy_password(id: String, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
@@ -1392,6 +1416,7 @@ pub fn run() {
             copy_generated,
             copy_invitation,
             copy_totp,
+            current_totp,
             copy_password,
             copy_field,
             create_vault,

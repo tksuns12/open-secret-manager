@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.DateUtils
 import android.view.WindowManager
@@ -58,6 +59,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -96,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.delay
 import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.SaveActivity
@@ -103,6 +106,7 @@ import org.opensecretmanager.vault.CardDraft
 import org.opensecretmanager.vault.DeletedEntry
 import org.opensecretmanager.vault.HistoryEntry
 import org.opensecretmanager.vault.ItemDetail
+import org.opensecretmanager.vault.OneTimeCode
 import org.opensecretmanager.vault.PasskeyDetail
 import org.opensecretmanager.vault.ItemDraft
 import org.opensecretmanager.vault.ItemKind
@@ -955,9 +959,7 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
             }
         }
         if (detail.hasOneTimeCode) {
-            Field("One-time code", "••• •••") {
-                TextButton(onClick = { session.copyOneTimeCode(detail.id) }, modifier = Modifier.testTag("copy-code")) { Text("Copy") }
-            }
+            OneTimeCodeField(detail.id, detail.revision, session)
         }
         if (detail.url.isNotEmpty()) Field("Website", detail.url)
         // A login's passkeys, by site and account; never a key.
@@ -1276,7 +1278,31 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
 
 @Composable
 private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhere: List<String>, session: VaultSession) {
-    BackHandler(onBack = session::closeEditor)
+    val context = LocalContext.current
+    var scanningTotp by remember { mutableStateOf(false) }
+    val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scanningTotp = true else session.tell("Without the camera, paste the secret or otpauth:// URI instead")
+    }
+    BackHandler {
+        if (scanningTotp) scanningTotp = false else session.closeEditor()
+    }
+    if (scanningTotp) {
+        ScanTotpQr(
+            onTotpUri = { uri ->
+                fields.code = uri
+                fields.removeCode = false
+                scanningTotp = false
+                session.tell("2FA QR code scanned · save to apply")
+            },
+            onCancel = { scanningTotp = false },
+            onFailed = {
+                scanningTotp = false
+                session.tell("The camera could not be started · paste the secret instead")
+            },
+        )
+        return
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1382,13 +1408,22 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                 value = fields.code,
                 onValueChange = { fields.code = it },
                 label = { Text("One-time code secret") },
-                placeholder = { Text(if (detail?.hasOneTimeCode == true) "Unchanged" else "Base32 secret (optional)") },
+                placeholder = { Text(if (detail?.hasOneTimeCode == true) "Unchanged" else "Base32 secret or otpauth:// URI (optional)") },
                 supportingText = { if (detail?.hasOneTimeCode == true) Text("Left blank, the one-time code stays as it is") },
                 singleLine = true,
                 enabled = !fields.removeCode,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth().testTag("edit-code"),
             )
+            if (hasCamera && !fields.removeCode) {
+                TextButton(
+                    onClick = {
+                        val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        if (allowed) scanningTotp = true else askCamera.launch(Manifest.permission.CAMERA)
+                    },
+                    modifier = Modifier.testTag("scan-totp-qr"),
+                ) { Text("Scan 2FA QR code") }
+            }
             if (detail?.hasOneTimeCode == true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
@@ -1508,6 +1543,85 @@ private fun EditField(value: String, onChange: (String) -> Unit, label: String, 
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth().testTag(tag),
     )
+}
+
+private fun formatTotp(code: String): String {
+    val mid = code.length / 2
+    return if (code.length >= 6) "${code.substring(0, mid)} ${code.substring(mid)}" else code
+}
+
+/** Shows the live ephemeral TOTP code and countdown without ever reading the Base32 secret into UI state. */
+@Composable
+private fun OneTimeCodeField(id: String, revision: String, session: VaultSession) {
+    var live by remember(id, revision) { mutableStateOf<OneTimeCode?>(null) }
+    var remaining by remember(id, revision) { mutableIntStateOf(0) }
+    var expiresAt by remember(id, revision) { mutableStateOf(0L) }
+    var fetchCount by remember(id, revision) { mutableIntStateOf(0) }
+
+    LaunchedEffect(id, revision, fetchCount) {
+        session.oneTimeCodeWithTtl(id) { fetched ->
+            live = fetched
+            if (fetched != null) {
+                val secs = fetched.remainingSeconds.toInt().coerceAtLeast(1)
+                remaining = secs
+                expiresAt = SystemClock.elapsedRealtime() + secs * 1_000L
+            } else {
+                remaining = 0
+                expiresAt = 0L
+            }
+        }
+    }
+    LaunchedEffect(id, revision, expiresAt) {
+        if (expiresAt <= 0L) return@LaunchedEffect
+        while (true) {
+            val left = ((expiresAt - SystemClock.elapsedRealtime() + 999L) / 1_000L).toInt()
+            if (left <= 0) {
+                fetchCount++
+                break
+            }
+            remaining = left
+            delay(500L)
+        }
+    }
+
+    val current = live
+    val period = current?.period?.toInt()?.coerceAtLeast(1) ?: 30
+    val progress = (remaining.toFloat() / period.toFloat()).coerceIn(0f, 1f)
+    Card {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("One-time code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            current?.let { formatTotp(it.code) } ?: "••• •••",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = MaterialTheme.osm.mono,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("detail-totp-code"),
+                        )
+                        if (current != null) {
+                            Text(
+                                "${remaining}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = MaterialTheme.osm.mono,
+                                color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("detail-totp-remaining"),
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = { session.copyOneTimeCode(id) }, modifier = Modifier.testTag("copy-code")) { Text("Copy") }
+            }
+            if (current != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+                )
+            }
+        }
+    }
 }
 
 /** A labelled value, with an action beside it, in a card of its own. */

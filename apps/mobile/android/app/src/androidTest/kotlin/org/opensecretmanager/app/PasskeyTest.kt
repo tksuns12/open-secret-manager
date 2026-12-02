@@ -324,6 +324,36 @@ class PasskeyTest {
         assertTrue("offered for github.io", !device.hasObject(By.text("Open Secret Manager").pkg(SHEET)))
     }
 
+    @Test
+    fun aPasswordIsSavedAndFilledThroughCredentialManagerAndLockedVaultRevealsNothing() {
+        // Locked vault: saving a password asks to unlock, shows the caller and username, and saves.
+        ask("save-password", "--es username cm-user --es password Cm-Pass!2026")
+        goOn()
+        find(mine("password"), 60_000).text = password
+        find(mine("unlock")).click()
+        assertEquals("cm-user", find(mine("save-username"), 30_000).text)
+        find(mine("save-new"), 30_000).click()
+        assertEquals("SAVED", received())
+
+        // Lock again: requesting passwords while locked reveals nothing about the vault,
+        // offering only the Unlock action; after unlocking, the saved account is offered and fills.
+        runBlocking { session.lock().join() }
+        ask("sign-in-password")
+        val unlockEntry = find(By.text(context.getString(R.string.passkey_unlock)).pkg(SHEET), 30_000)
+        assertTrue("vault leaked username while locked", !device.hasObject(By.text("cm-user").pkg(SHEET)))
+        unlockEntry.click()
+        find(mine("password"), 60_000).text = password
+        find(mine("unlock")).click()
+        find(By.text("cm-user").pkg(SHEET), 30_000)
+        goOn()
+        assertEquals("cm-user|Cm-Pass!2026", received())
+
+        // allowedUserIds filter: requesting another user ID does not offer cm-user.
+        ask("sign-in-password", "--es allowedUsers other-user")
+        val denied = received()
+        assertTrue("expected no credential for unmatched allowedUserIds, got: $denied", denied.startsWith("ERROR "))
+    }
+
     private companion object {
         const val FIXTURE = "org.opensecretmanager.loginfixture"
         /** The system's sheet for Credential Manager, on an image with Google Play. */

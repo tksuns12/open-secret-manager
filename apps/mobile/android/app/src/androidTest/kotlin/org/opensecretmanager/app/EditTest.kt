@@ -465,4 +465,41 @@ class EditTest {
             StayUnlocked.millisForTests = null
         }
     }
+
+    @Test
+    fun itemsCanBeTaggedFilteredByTagAndShowLiveTotpCode() {
+        unlocked()
+        // Bank has a TOTP secret: Detail shows a live 6-digit code and countdown.
+        compose.onNodeWithTag("item:Bank").performClick()
+        waitFor("detail-totp-code")
+        compose.waitUntil(10_000) {
+            Regex("""\d{3} \d{3}""").matches(text("detail-totp-code"))
+        }
+        assertTrue(Regex("""\d+s""").matches(text("detail-totp-remaining")))
+
+        // Bank in the frozen vault already carries existing tags ("money", "important").
+        waitFor("detail-tags")
+        assertEquals("#money, #important", text("detail-tags"))
+
+        // Edit Bank to replace tags (with whitespace & case-insensitive duplicate).
+        compose.onNodeWithTag("edit").performClick()
+        waitFor("edit-tags")
+        compose.onNodeWithTag("edit-tags").performScrollTo().performTextReplacement(" finance, work, FINANCE ")
+        save()
+        waitFor("detail-tags")
+        assertEquals("#finance, #work", text("detail-tags"))
+
+        // Back to list: tag filter chip narrows the list, clearing restores it, and search matches tags.
+        compose.onNodeWithTag("back").performClick()
+        waitFor("tag:finance")
+        compose.onNodeWithTag("tag:finance").performClick()
+        compose.onNodeWithTag("item:Bank").assertExists()
+        compose.onNodeWithTag("item:Mail").assertDoesNotExist()
+        compose.onNodeWithTag("tag:finance").performClick()
+        compose.onNodeWithTag("item:Mail").assertExists()
+
+        compose.onNodeWithTag("search").performTextInput("work")
+        compose.onNodeWithTag("item:Bank").assertExists()
+        compose.onNodeWithTag("item:Mail").assertDoesNotExist()
+    }
 }

@@ -598,9 +598,7 @@ private struct Detail: View {
                     }
                 }
                 if detail.hasOneTimeCode {
-                    Field(label: "One-time code", value: "••• •••") {
-                        Button("Copy") { model.copyOneTimeCode(detail.id) }.accessibilityIdentifier("copy-code")
-                    }
+                    OneTimeCodeRow(model: model, id: detail.id, revision: detail.revision)
                 }
                 if !detail.url.isEmpty { Field(label: "Website", value: detail.url) {} }
                 // A login's passkeys, by site and account; never a key.
@@ -847,6 +845,7 @@ private struct ItemEditor: View {
     @State private var generatorOpen = false
     @State private var code: String
     @State private var removeCode: Bool
+    @State private var scanningTotp = false
     @State private var notes: String
     @State private var tagsText: String
     @State private var favorite: Bool
@@ -1006,10 +1005,22 @@ private struct ItemEditor: View {
                     }
                 }
                 Section {
-                    SecureField(detail?.hasOneTimeCode == true ? "Unchanged" : "One-time code secret (optional)", text: $code)
+                    SecureField(detail?.hasOneTimeCode == true ? "Unchanged" : "Base32 secret or otpauth:// URI (optional)", text: $code)
                         .textContentType(.oneTimeCode)
                         .disabled(removeCode)
                         .accessibilityIdentifier("edit-code")
+                    if InvitationScanner.totpAvailable && !removeCode {
+                        Button("Scan 2FA QR code") {
+                            Task {
+                                if await InvitationScanner.mayUseCamera() {
+                                    scanningTotp = true
+                                } else {
+                                    model.notice = "Without the camera, paste the secret or otpauth:// URI instead"
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("scan-totp-qr")
+                    }
                     if detail?.hasOneTimeCode == true {
                         Toggle("Remove the one-time code", isOn: $removeCode).accessibilityIdentifier("remove-code")
                     }
@@ -1100,6 +1111,88 @@ private struct ItemEditor: View {
                 Button("Save") { model.save(draft) }
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || model.busy != nil)
                     .accessibilityIdentifier("save")
+            }
+        }
+        .sheet(isPresented: $scanningTotp) {
+            ScanTotpQr(
+                onTotpUri: { uri in
+                    code = uri
+                    removeCode = false
+                    scanningTotp = false
+                    model.notice = "2FA QR code scanned · save to apply"
+                },
+                onCancel: { scanningTotp = false }
+            )
+        }
+    }
+}
+
+private func formatTotp(_ code: String) -> String {
+    let mid = code.count / 2
+    guard code.count >= 6 else { return code }
+    let split = code.index(code.startIndex, offsetBy: mid)
+    return "\(code[..<split]) \(code[split...])"
+}
+
+/// Shows the live ephemeral TOTP code and countdown without reading the Base32 secret into UI state.
+private struct OneTimeCodeRow: View {
+    @ObservedObject var model: VaultModel
+    let id: String
+    let revision: String
+    @State private var live: OneTimeCode?
+    @State private var remaining = 0
+
+    var body: some View {
+        let period = Double(max(1, Int(live?.period ?? 30)))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("One-time code").font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(live.map { formatTotp($0.code) } ?? "••• •••")
+                            .font(.system(.title3, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(OSM.accent)
+                            .accessibilityIdentifier("detail-totp-code")
+                        if live != nil {
+                            Text("\(remaining)s")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(remaining <= 5 ? Color.red : Color.secondary)
+                                .accessibilityIdentifier("detail-totp-remaining")
+                        }
+                    }
+                }
+                Spacer()
+                Button("Copy") { model.copyOneTimeCode(id) }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("copy-code")
+            }
+            if live != nil {
+                ProgressView(value: min(max(Double(remaining) / period, 0), 1))
+                    .tint(remaining <= 5 ? .red : OSM.accent)
+            }
+        }
+        .task(id: "\(id):\(revision)") {
+            var expiresAt = Date.distantPast
+            while !Task.isCancelled {
+                if Date() >= expiresAt || live == nil {
+                    guard let fetched = await model.fetchOneTimeCode(id) else {
+                        live = nil
+                        remaining = 0
+                        return
+                    }
+                    let seconds = max(1, Int(fetched.remainingSeconds))
+                    live = fetched
+                    remaining = seconds
+                    expiresAt = Date().addingTimeInterval(TimeInterval(seconds))
+                } else {
+                    let left = Int(ceil(expiresAt.timeIntervalSinceNow))
+                    if left <= 0 {
+                        expiresAt = Date.distantPast
+                        continue
+                    }
+                    remaining = left
+                }
+                try? await Task.sleep(for: .milliseconds(500))
             }
         }
     }

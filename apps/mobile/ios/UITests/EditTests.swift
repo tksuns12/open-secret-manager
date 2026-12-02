@@ -361,4 +361,58 @@ final class EditTests: UITestCase {
         XCTAssert(app.staticTexts["detail-username"].waitForExistence(timeout: 15))
         XCTAssertEqual(healthChecks(), 2)
     }
+
+    func testTagsLiveTotpAndQrScan() {
+        let app = XCUIApplication()
+        app.launchEnvironment["OSM_TEST_VAULT"] = frozenVault
+        app.launchEnvironment["OSM_TEST_BIOMETRICS"] = "off"
+        app.launchEnvironment["OSM_TEST_SCANNED_TOTP"] = "otpauth://totp/Cloud:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=6&period=30"
+        app.launch()
+        unlock(in: app)
+        app.buttons["item:Bank"].waitAndTap(timeout: 30)
+
+        // Bank displays a live 6-digit TOTP code and countdown.
+        let bankCode = app.staticTexts["detail-totp-code"]
+        XCTAssert(bankCode.waitForExistence(timeout: 15))
+        let ready = NSPredicate { _, _ in
+            bankCode.label.wholeMatch(of: #/[0-9]{3} [0-9]{3}/#) != nil
+        }
+        expectation(for: ready, evaluatedWith: bankCode)
+        waitForExpectations(timeout: 10)
+        let bankRemaining = app.staticTexts["detail-totp-remaining"]
+        XCTAssert(bankRemaining.waitForExistence(timeout: 5))
+        XCTAssertNotNil(bankRemaining.label.wholeMatch(of: #/[0-9]+s/#), bankRemaining.label)
+        app.buttons["back"].waitAndTap()
+
+        // Create a login using the 2FA QR scanner and tags.
+        app.buttons["new-item"].waitAndTap()
+        XCTAssert(field("edit-title", in: app).waitForExistence(timeout: 10))
+        type("Cloud 2FA", into: "edit-title", in: app)
+        let scan = app.buttons["scan-totp-qr"]
+        for _ in 0..<5 where !(scan.exists && scan.isHittable) { app.swipeUp() }
+        scan.waitAndTap()
+        let tags = field("edit-tags", in: app)
+        for _ in 0..<5 where !(tags.exists && tags.isHittable) { app.swipeUp() }
+        type("infra, work, INFRA", into: "edit-tags", in: app)
+        app.buttons["save"].tap()
+
+        let createdCode = app.staticTexts["detail-totp-code"]
+        XCTAssert(createdCode.waitForExistence(timeout: 15))
+        let createdReady = NSPredicate { _, _ in
+            createdCode.label.wholeMatch(of: #/[0-9]{3} [0-9]{3}/#) != nil
+        }
+        expectation(for: createdReady, evaluatedWith: createdCode)
+        waitForExpectations(timeout: 10)
+        let detailTags = app.staticTexts["detail-tags"]
+        for _ in 0..<5 where !detailTags.exists { app.swipeUp() }
+        XCTAssert(detailTags.waitForLabel("#infra, #work"))
+
+        // Back to list: tag filter chip narrows the list.
+        app.buttons["back"].waitAndTap()
+        let chip = app.buttons["tag:infra"]
+        XCTAssert(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssert(app.buttons["item:Cloud 2FA"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["item:Mail"].exists)
+    }
 }

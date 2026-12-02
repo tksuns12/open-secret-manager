@@ -3,7 +3,7 @@ import { Archive, ArrowDownToLine, ChevronRight, HardDriveDownload, CircleAlert,
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
-import type { ArchivedItem, ArchiveInfo, BackupAge, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, BackupAge, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
 
 const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
@@ -1827,7 +1827,7 @@ function JoinPanel({ keepsVault, onCancel, onJoined, onNotice }: { keepsVault?: 
  * that it has a password, its other fields by name, and its notes. A secret
  * is copied by the shell and never shown here.
  */
-function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, onSelectTag }: { entry: VaultEntry; detail: EntryDetail | null; onCopyUsername: () => void; onCopy: (what: "password" | "field", name?: string) => void; onRemovePasskey: (rpId: string, credentialId: string) => void; onSelectTag: (tag: string) => void }) {
+function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, onSelectTag }: { entry: VaultEntry; detail: EntryDetail | null; onCopyUsername: () => void; onCopy: (what: "password" | "code" | "field", name?: string) => void; onRemovePasskey: (rpId: string, credentialId: string) => void; onSelectTag: (tag: string) => void }) {
   const card = detail?.card;
   const tags = detail?.tags ?? entry.tags ?? [];
   const fields = [
@@ -1840,10 +1840,75 @@ function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, on
     ] : []),
     entry.username ? <RecordField key="username" label="Username" value={entry.username} onCopy={onCopyUsername} /> : null,
     detail?.hasPassword ? <RecordField key="password" label="Password" value="••••••••••••" masked onCopy={() => onCopy("password")} /> : null,
+    detail?.hasTotp ? <TotpLiveField key={`totp:${detail.id}:${detail.revision}`} itemId={detail.id} revision={detail.revision} onCopy={() => onCopy("code")} /> : null,
     entry.url ? <RecordField key="url" label="Website" value={entry.url} /> : null,
     ...(detail?.fields ?? []).map((name) => <RecordField key={`field:${name}`} label={name} value="••••••••" masked onCopy={() => onCopy("field", name)} />),
   ].filter(Boolean);
   return <>{fields.length > 0 && <div className="record-card">{fields}</div>}{tags.length > 0 && <div className="record-card record-tags"><div className="record-field"><label>Tags</label><div className="tag-list">{tags.map((tag) => <button key={tag} type="button" className="tag-chip" onClick={() => onSelectTag(tag)}>#{tag}</button>)}</div></div></div>}{detail?.passkeys && detail.passkeys.length > 0 && <PasskeyList passkeys={detail.passkeys} onRemove={onRemovePasskey} />}{detail?.notes && <div className="record-card record-notes"><div className="record-field"><label>Notes</label><p>{detail.notes}</p></div></div>}</>;
+}
+
+/** Formats a 6- or 8-digit TOTP code into two readable halves. */
+function formatTotp(code: string): string {
+  const mid = Math.floor(code.length / 2);
+  return code.length >= 6 ? `${code.slice(0, mid)} ${code.slice(mid)}` : code;
+}
+
+/** Displays the live ephemeral TOTP code and remaining countdown without ever fetching the Base32 secret. */
+function TotpLiveField({ itemId, revision, onCopy }: { itemId: string; revision: string; onCopy: () => void }) {
+  const [live, setLive] = useState<{ code: string; period: number } | null>(null);
+  const [remaining, setRemaining] = useState(0);
+  const expiresAtRef = useRef(0);
+  const fetchingRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchingRef.current = false;
+    const refresh = () => {
+      if (fetchingRef.current) return;
+      fetchingRef.current = true;
+      void bridge.currentTotp(itemId).then((totp: TotpCode) => {
+        fetchingRef.current = false;
+        if (!active) return;
+        const period = Math.max(1, totp.period);
+        const seconds = Math.max(1, totp.remainingSeconds);
+        expiresAtRef.current = Date.now() + seconds * 1000;
+        setLive({ code: totp.code, period });
+        setRemaining(seconds);
+      }).catch(() => {
+        fetchingRef.current = false;
+        if (active) {
+          expiresAtRef.current = 0;
+          setLive(null);
+          setRemaining(0);
+        }
+      });
+    };
+    refresh();
+    const timer = window.setInterval(() => {
+      if (!expiresAtRef.current) return;
+      const left = Math.ceil((expiresAtRef.current - Date.now()) / 1000);
+      if (left <= 0) {
+        refresh();
+      } else {
+        setRemaining(left);
+      }
+    }, 500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [itemId, revision]);
+
+  const ratio = live ? Math.max(0, Math.min(1, remaining / live.period)) : 0;
+  return <div className="record-field totp-field">
+    <label>One-time code</label>
+    <div className="totp-row">
+      <span className="totp-code" aria-label="Current one-time code">{live ? formatTotp(live.code) : "••• •••"}</span>
+      {live && <span className={`totp-ttl ${remaining <= 5 ? "low" : ""}`} aria-label="Seconds remaining">{remaining}s</span>}
+      <button className="field-action" title="Copy one-time code" aria-label="Copy one-time code" onClick={onCopy}><Copy size={14} /></button>
+    </div>
+    {live && <div className="totp-bar" aria-hidden="true"><div className={`totp-bar-fill ${remaining <= 5 ? "low" : ""}`} style={{ width: `${ratio * 100}%` }} /></div>}
+  </div>;
 }
 
 /** A login's passkeys, by site and account; each is removed after the owner is told what that does. */
@@ -2205,7 +2270,7 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
       <label>Password<div className="field-row"><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPasswordTo(event.target.value, false)} placeholder={detail?.hasPassword ? "Unchanged" : ""} autoComplete="new-password" /><button type="button" className="icon-button" title={showPassword ? "Hide" : "Show"} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button>{password && <button type="button" className="icon-button" title="Clear" onClick={() => setPasswordTo("", false)}><Eraser size={15} /></button>}<button type="button" className="icon-button" title="Generate" onClick={() => void generate()} disabled={!generator}><Sparkles size={15} /></button><button type="button" className="icon-button" title="Generator options" aria-expanded={generatorOpen} onClick={() => setGeneratorOpen(!generatorOpen)} disabled={!generator}><SlidersHorizontal size={15} /></button></div></label>
       {made && <p className="field-note">Made for this item with the generator's choice. Type over it, or clear it.</p>}
       {generatorOpen && generator && <Generator choice={generator} onChoice={onGeneratorChoice} onUse={(value) => { setPasswordTo(value, true); setGeneratorOpen(false); }} />}
-      <label>TOTP secret<input type="password" value={totpSecret} disabled={removeTotp} onChange={(event) => setTotpSecret(event.target.value)} placeholder={detail?.hasTotp ? "Unchanged" : "Base32 secret (optional)"} autoComplete="off" /></label>
+      <label>TOTP secret<input type="password" value={totpSecret} disabled={removeTotp} onChange={(event) => setTotpSecret(event.target.value)} placeholder={detail?.hasTotp ? "Unchanged" : "Base32 secret or otpauth:// URI (optional)"} autoComplete="off" /></label>
       {detail?.hasTotp && <label className="check-row"><input type="checkbox" checked={removeTotp} onChange={(event) => setRemoveTotp(event.target.checked)} /> Remove one-time code</label>}
     </>}
     <label>Tags<input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="e.g. work, finance" autoComplete="off" /></label>

@@ -14,10 +14,18 @@ enum InvitationScanner {
         return AVCaptureDevice.default(for: .video) != nil
     }
 
+    /// Whether this phone can scan a 2FA QR code.
+    static var totpAvailable: Bool {
+        #if DEBUG
+        if TestSupport.scannedTotp != nil { return true }
+        #endif
+        return AVCaptureDevice.default(for: .video) != nil
+    }
+
     /// Asks for the camera the first time; whether it may be used.
     static func mayUseCamera() async -> Bool {
         #if DEBUG
-        if TestSupport.scanned != nil { return true }
+        if TestSupport.scanned != nil || TestSupport.scannedTotp != nil { return true }
         #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return true
@@ -77,6 +85,57 @@ struct ScanInvitation: View {
             return false
         }
         onInvitation(text)
+        return true
+    }
+}
+
+/// The camera, reading an `otpauth://totp/...` QR code to set a login's
+/// one-time code. Validated by the shared Rust parser; no frame is kept.
+struct ScanTotpQr: View {
+    let onTotpUri: (String) -> Void
+    let onCancel: () -> Void
+    @State private var invalid = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Scan 2FA QR code").font(.title2)
+            Text("Point the camera at the site's 2FA QR code.")
+            preview
+                .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("scan-preview")
+            if invalid {
+                Text("That QR code is not a one-time code")
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("scan-not-totp")
+            }
+            Button("Cancel", action: onCancel)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("scan-cancel")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var preview: some View {
+        #if DEBUG
+        if let text = TestSupport.scannedTotp {
+            Color.black.onAppear { _ = read(text) }
+        } else {
+            CameraView(onCode: read)
+        }
+        #else
+        CameraView(onCode: read)
+        #endif
+    }
+
+    private func read(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidTotpUri(text: text) else {
+            invalid = true
+            return false
+        }
+        onTotpUri(text)
         return true
     }
 }

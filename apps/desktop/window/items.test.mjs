@@ -759,3 +759,36 @@ test("items can be tagged, filtered by tag chip, and found by tag in search", as
   assert.deepEqual(await titles(page), ["Cloud Console"]);
   assert.deepEqual(errors, []);
 });
+
+test("a login with a one-time code shows a live 6-digit code and countdown that ticks down", async () => {
+  const { page, errors } = await window.open();
+  await page.clock.install({ time: 1_700_000_015_000 });
+  await page.reload();
+  await page.locator(".entry-row", { hasText: "Proton Mail" }).waitFor();
+
+  const editor = page.locator(".entry-editor");
+  await page.getByRole("button", { name: /New item/ }).click();
+  await editor.getByLabel("Title").fill("2FA Service");
+  await editor.getByLabel("TOTP secret").fill("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+  await editor.getByRole("button", { name: "Create item" }).click();
+  await page.locator(".entry-row.selected", { hasText: "2FA Service" }).waitFor();
+
+  const code = page.getByLabel("Current one-time code");
+  const ttl = page.getByLabel("Seconds remaining");
+  await code.waitFor();
+  const initialCode = (await code.textContent()).trim();
+  assert.match(initialCode, /^\d{3} \d{3}$/);
+  assert.equal((await ttl.textContent()).trim(), "25s");
+
+  await page.clock.fastForward(5_000);
+  assert.equal((await ttl.textContent()).trim(), "20s");
+
+  // Crossing the 30-second boundary rolls over to a new code and resets the countdown.
+  await page.clock.fastForward(21_000);
+  await page.waitForFunction((prev) => {
+    const el = document.querySelector('[aria-label="Current one-time code"]');
+    return el && el.textContent && el.textContent.trim() !== prev;
+  }, initialCode);
+  assert.match((await code.textContent()).trim(), /^\d{3} \d{3}$/);
+  assert.deepEqual(errors, []);
+});

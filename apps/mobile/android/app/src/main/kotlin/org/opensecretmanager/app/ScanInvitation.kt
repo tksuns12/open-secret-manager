@@ -35,6 +35,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import org.opensecretmanager.vault.isValidTotpUri
 
 /** How every invitation's text begins (`crates/vault-peer/src/pairing.rs`). */
 private const val INVITATION_PREFIX = "OSM-PAIR1-"
@@ -71,19 +72,60 @@ private fun decodeFrame(image: ImageProxy): String? {
  */
 @Composable
 fun ScanInvitation(onInvitation: (String) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
+    ScanQrCode(
+        title = "Scan the QR code",
+        prompt = "Point the camera at the QR code on your computer.",
+        invalidMessage = "That QR code is not an invitation",
+        invalidTag = "scan-not-invitation",
+        accepts = { it.startsWith(INVITATION_PREFIX) },
+        onScanned = onInvitation,
+        onCancel = onCancel,
+        onFailed = onFailed,
+    )
+}
+
+/**
+ * The camera, reading an `otpauth://totp/...` QR code to set a login's
+ * one-time code. Validated by the shared Rust parser; frames stay in memory.
+ */
+@Composable
+fun ScanTotpQr(onTotpUri: (String) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
+    ScanQrCode(
+        title = "Scan 2FA QR code",
+        prompt = "Point the camera at the site's 2FA QR code.",
+        invalidMessage = "That QR code is not a one-time code",
+        invalidTag = "scan-not-totp",
+        accepts = ::isValidTotpUri,
+        onScanned = onTotpUri,
+        onCancel = onCancel,
+        onFailed = onFailed,
+    )
+}
+
+@Composable
+private fun ScanQrCode(
+    title: String,
+    prompt: String,
+    invalidMessage: String,
+    invalidTag: String,
+    accepts: (String) -> Boolean,
+    onScanned: (String) -> Unit,
+    onCancel: () -> Unit,
+    onFailed: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
-    var notInvitation by remember { mutableStateOf(false) }
+    var invalid by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Scan the QR code", style = MaterialTheme.typography.titleLarge)
-        Text("Point the camera at the QR code on your computer.", style = MaterialTheme.typography.bodyMedium)
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(prompt, style = MaterialTheme.typography.bodyMedium)
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f).testTag("scan-preview"))
-        if (notInvitation) {
+        if (invalid) {
             Text(
-                "That QR code is not an invitation",
+                invalidMessage,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.testTag("scan-not-invitation"),
+                modifier = Modifier.testTag(invalidTag),
             )
         }
         OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("scan-cancel")) { Text("Cancel") }
@@ -105,10 +147,10 @@ fun ScanInvitation(onInvitation: (String) -> Unit, onCancel: () -> Unit, onFaile
                     .build()
                 analysis.setAnalyzer(frames) { image ->
                     val text = image.use { if (read.get()) null else decodeFrame(it) }?.trim() ?: return@setAnalyzer
-                    if (!text.startsWith(INVITATION_PREFIX)) {
-                        main.execute { notInvitation = true }
+                    if (!accepts(text)) {
+                        main.execute { invalid = true }
                     } else if (read.compareAndSet(false, true)) {
-                        main.execute { onInvitation(text) }
+                        main.execute { onScanned(text) }
                     }
                 }
                 val camera = if (cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {

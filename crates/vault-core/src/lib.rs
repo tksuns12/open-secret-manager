@@ -27,20 +27,27 @@ pub use storage::{
     BACKUPS_ID, CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
 };
 pub use util::{
-    generate_passphrase, generate_password, totp_code, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS,
-    PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE, PASSWORD_SYMBOLS, PASSWORD_UPPERCASE,
+    generate_passphrase, generate_password, totp_code, totp_code_with_ttl, validate_totp_input,
+    TotpCode, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,
+    PASSWORD_SYMBOLS, PASSWORD_UPPERCASE,
 };
 pub use wordlist::PASSPHRASE_WORDS;
 
 impl Vault {
     /// Generates the current TOTP code for an unlocked vault item.
     pub fn item_totp_code(&self, item_id: &str, unix_time: u64) -> Result<String> {
+        let mut generated = self.item_totp_with_ttl(item_id, unix_time)?;
+        Ok(std::mem::take(&mut generated.code))
+    }
+
+    /// Generates the current TOTP code and remaining lifetime for an unlocked vault item.
+    pub fn item_totp_with_ttl(&self, item_id: &str, unix_time: u64) -> Result<TotpCode> {
         let item = self.get(item_id)?.item;
         let secret = item
             .totp_secret
             .as_deref()
             .ok_or_else(|| Error::InvalidItem("item has no TOTP secret".into()))?;
-        totp_code(secret, unix_time)
+        totp_code_with_ttl(secret, unix_time)
     }
 
     pub fn confirm_import(&mut self, preview: ImportPreview) -> Result<Vec<RevisionInfo>> {

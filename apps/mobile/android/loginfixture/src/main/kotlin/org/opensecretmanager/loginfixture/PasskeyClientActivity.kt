@@ -7,13 +7,17 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.credentials.CreateCredentialResponse
+import androidx.credentials.CreatePasswordRequest
+import androidx.credentials.CreatePasswordResponse
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.CredentialManager
 import androidx.credentials.CredentialManagerCallback
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
+import androidx.credentials.GetPasswordOption
 import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PasswordCredential
 import androidx.credentials.PublicKeyCredential
 import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.GetCredentialException
@@ -41,16 +45,20 @@ class PasskeyClientActivity : Activity() {
         super.onCreate(savedInstanceState)
         val create = Button(this).apply { text = "Create passkey"; tag = "create"; setOnClickListener { create() } }
         val signIn = Button(this).apply { text = "Sign in with passkey"; tag = "sign-in"; setOnClickListener { signIn() } }
+        val savePassword = Button(this).apply { text = "Save password"; tag = "save-password"; setOnClickListener { savePassword() } }
+        val signInPassword = Button(this).apply { text = "Sign in with password"; tag = "sign-in-password"; setOnClickListener { signInPassword() } }
         challenge = TextView(this).apply { tag = "challenge" }
         result = TextView(this).apply { tag = "result"; setTextIsSelectable(true) }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
-            listOf(create, signIn, challenge, result).forEach(::addView)
+            listOf(create, signIn, savePassword, signInPassword, challenge, result).forEach(::addView)
         })
         // The views by name, for UI Automator.
         create.contentDescription = "create"
         signIn.contentDescription = "sign-in"
+        savePassword.contentDescription = "save-password"
+        signInPassword.contentDescription = "sign-in-password"
         challenge.contentDescription = "challenge"
         result.contentDescription = "result"
     }
@@ -118,6 +126,53 @@ class PasskeyClientActivity : Activity() {
                 override fun onError(error: GetCredentialException) {
                     val type = (error as? GetPublicKeyCredentialDomException)?.domError?.type ?: error.type
                     result.text = "ERROR $type ${error.errorMessage}"
+                }
+            },
+        )
+    }
+
+    private fun savePassword() {
+        result.text = ""
+        val username = intent.getStringExtra("username") ?: "cm-user"
+        val password = intent.getStringExtra("password") ?: "Cm-Pass!2026"
+        CredentialManager.create(this).createCredentialAsync(
+            this,
+            CreatePasswordRequest(username, password),
+            null,
+            mainExecutor,
+            object : CredentialManagerCallback<CreateCredentialResponse, CreateCredentialException> {
+                override fun onResult(response: CreateCredentialResponse) {
+                    result.text = if (response is CreatePasswordResponse) "SAVED" else "ERROR unexpected response"
+                }
+
+                override fun onError(error: CreateCredentialException) {
+                    result.text = "ERROR ${error.type} ${error.errorMessage}"
+                }
+            },
+        )
+    }
+
+    private fun signInPassword() {
+        result.text = ""
+        val allowed = intent.getStringExtra("allowedUsers")
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        CredentialManager.create(this).getCredentialAsync(
+            this,
+            GetCredentialRequest(listOf(GetPasswordOption(allowedUserIds = allowed))),
+            null,
+            mainExecutor,
+            object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                override fun onResult(response: GetCredentialResponse) {
+                    val cred = response.credential as? PasswordCredential
+                    result.text = if (cred != null) "${cred.id}|${cred.password}" else "ERROR not a password"
+                }
+
+                override fun onError(error: GetCredentialException) {
+                    result.text = "ERROR ${error.type} ${error.errorMessage}"
                 }
             },
         )

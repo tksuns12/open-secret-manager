@@ -91,6 +91,11 @@ do {
     // A one-time code goes only where its login would.
     check(try device.loginsToChoose(asks: .oneTimeCode).map { $0.title } == ["Bank"], "only Bank has a one-time code")
     check(try device.fill(requester: .page(origins: ["https://bank.example.test:8443"]), id: "fixture-bank", asks: .oneTimeCode).oneTimeCode?.count == 6, "a code fills its login's page")
+    let liveTotp = try device.oneTimeCodeWithTtl(id: "fixture-bank")
+    check(liveTotp.code.count == 6 && liveTotp.period == 30 && (1...30).contains(liveTotp.remainingSeconds), "live TOTP reports 6 digits and 1..30s remaining")
+    check(isValidTotpUri(text: "otpauth://totp/Bank:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=6&period=30"), "valid otpauth TOTP URI is accepted")
+    check(!isValidTotpUri(text: "otpauth://hotp/Bank:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), "HOTP URI is refused")
+    check(!isValidTotpUri(text: "OSM-PAIR1-not-a-totp"), "invitation QR is refused as TOTP")
     check(fails({ try device.fill(requester: .page(origins: ["https://bank.example.test"]), id: "fixture-bank", asks: .oneTimeCode) }) { if case .NotForThisPage = $0 { true } else { false } }, "a code fills no other page")
     check(fails({ try device.fill(requester: mailPage, id: "fixture-mail", asks: .oneTimeCode) }) { if case .NoOneTimeCode = $0 { true } else { false } }, "a login without a code fills none")
     // The owner's edits cross the other way, unicode and all.

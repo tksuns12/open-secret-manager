@@ -46,6 +46,7 @@ import org.opensecretmanager.vault.ItemDraft
 import org.opensecretmanager.vault.ItemSummary
 import org.opensecretmanager.vault.MobileException
 import org.opensecretmanager.vault.Offer
+import org.opensecretmanager.vault.OneTimeCode
 import org.opensecretmanager.vault.Requester
 import org.opensecretmanager.vault.SaveCandidate
 import org.opensecretmanager.vault.SyncStatus
@@ -760,6 +761,17 @@ class VaultSession(private val context: Context, private val folder: File) {
     fun copyOneTimeCode(id: String) = run(null) {
         SecretClipboard.copy(context, "One-time code", device!!.oneTimeCode(id), secret = true)
         _state.update { it.copy(notice = "Code copied · cleared in 30 seconds") }
+    }
+
+    /** Reads the current short-lived TOTP code and countdown without altering busy/health state. */
+    fun oneTimeCodeWithTtl(id: String, done: (OneTimeCode?) -> Unit) {
+        enqueueCall {
+            val code = runCatching {
+                lockIfDue()
+                device?.takeIf { it.state() == DeviceState.UNLOCKED }?.oneTimeCodeWithTtl(id)
+            }.getOrNull()
+            withContext(Dispatchers.Main) { done(code) }
+        }
     }
 
     /** Copies the value of one of the item's other fields, as a secret. */

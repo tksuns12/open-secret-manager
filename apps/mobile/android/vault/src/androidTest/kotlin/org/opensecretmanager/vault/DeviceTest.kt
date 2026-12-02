@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -102,6 +103,13 @@ class DeviceTest {
             assertEquals(listOf("Bank"), device.loginsToChoose(Asks.ONE_TIME_CODE).map { it.title })
             val bankPage = Requester.Page(listOf("https://bank.example.test:8443"))
             assertEquals(6, device.fill(bankPage, "fixture-bank", Asks.ONE_TIME_CODE).oneTimeCode?.length)
+            val liveTotp = device.oneTimeCodeWithTtl("fixture-bank")
+            assertEquals(6, liveTotp.code.length)
+            assertEquals(30u, liveTotp.period)
+            assertTrue(liveTotp.remainingSeconds in 1u..30u)
+            assertTrue(isValidTotpUri("otpauth://totp/Bank:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=6&period=30"))
+            assertFalse(isValidTotpUri("otpauth://hotp/Bank:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+            assertFalse(isValidTotpUri("OSM-PAIR1-not-a-totp"))
             fails<MobileException.NotForThisPage> { device.fill(Requester.Page(listOf("https://bank.example.test")), "fixture-bank", Asks.ONE_TIME_CODE) }
             fails<MobileException.NoOneTimeCode> { device.fill(mailPage, "fixture-mail", Asks.ONE_TIME_CODE) }
 

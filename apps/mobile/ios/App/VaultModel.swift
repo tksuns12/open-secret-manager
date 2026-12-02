@@ -505,6 +505,12 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    /// Reads the current short-lived TOTP code and countdown without altering busy/health state.
+    func fetchOneTimeCode(_ id: String) async -> OneTimeCode? {
+        guard let device, screen == .unlocked else { return nil }
+        return try? await onQueue { try device.oneTimeCodeWithTtl(id: id) }
+    }
+
     /// Copies the value of one of the item's other fields, as a secret.
     func copyField(_ id: String, _ name: String) {
         Task {

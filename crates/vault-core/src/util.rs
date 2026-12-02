@@ -1,5 +1,8 @@
+use std::fmt;
+
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, seq::SliceRandom, Rng};
+use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use url::Url;
@@ -125,7 +128,38 @@ pub fn generate_passphrase(policy: &PassphrasePolicy) -> Result<String> {
     Ok(std::mem::take(&mut *out))
 }
 
+/// A short-lived TOTP code together with its time step and remaining lifetime.
+/// Never carries the underlying Base32 secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpCode {
+    pub code: String,
+    pub period: u64,
+    pub remaining_seconds: u64,
+}
+
+impl Drop for TotpCode {
+    fn drop(&mut self) {
+        self.code.zeroize();
+    }
+}
+
+impl fmt::Debug for TotpCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpCode")
+            .field("code", &"[REDACTED]")
+            .field("period", &self.period)
+            .field("remaining_seconds", &self.remaining_seconds)
+            .finish()
+    }
+}
+
 pub fn totp_code(secret_or_uri: &str, unix_time: u64) -> Result<String> {
+    let mut generated = totp_code_with_ttl(secret_or_uri, unix_time)?;
+    Ok(std::mem::take(&mut generated.code))
+}
+
+pub fn totp_code_with_ttl(secret_or_uri: &str, unix_time: u64) -> Result<TotpCode> {
     let config = parse_totp(secret_or_uri)?;
     if config.digits != 6 && config.digits != 8 {
         return Err(Error::InvalidItem("TOTP digits must be 6 or 8".into()));
@@ -138,23 +172,35 @@ pub fn totp_code(secret_or_uri: &str, unix_time: u64) -> Result<String> {
         return Err(Error::InvalidItem("TOTP secret is too short".into()));
     }
     let counter = (unix_time / config.period).to_be_bytes();
-    match config.algorithm {
+    let code = match config.algorithm {
         TotpAlgorithm::Sha1 => {
             let mut mac = Hmac::<Sha1>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
             mac.update(&counter);
-            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+            truncate_hotp(&mac.finalize().into_bytes(), config.digits)
         }
         TotpAlgorithm::Sha256 => {
             let mut mac = Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
             mac.update(&counter);
-            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+            truncate_hotp(&mac.finalize().into_bytes(), config.digits)
         }
         TotpAlgorithm::Sha512 => {
             let mut mac = Hmac::<Sha512>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
             mac.update(&counter);
-            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+            truncate_hotp(&mac.finalize().into_bytes(), config.digits)
         }
-    }
+    };
+    let remaining_seconds = config.period - (unix_time % config.period);
+    Ok(TotpCode {
+        code,
+        period: config.period,
+        remaining_seconds,
+    })
+}
+
+/// Validates that `secret_or_uri` is a supported Base32 secret or `otpauth://totp/...` URI.
+pub fn validate_totp_input(secret_or_uri: &str) -> Result<()> {
+    let _ = totp_code_with_ttl(secret_or_uri, 0)?;
+    Ok(())
 }
 
 fn truncate_hotp(digest: &[u8], digits: u32) -> String {
@@ -274,4 +320,36 @@ fn decode_base32(value: &str) -> Result<Zeroizing<Vec<u8>>> {
         return Err(Error::InvalidItem("empty TOTP secret".into()));
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_with_ttl_reports_period_remaining_redacts_debug_and_validates_uris() {
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let at_start = totp_code_with_ttl(secret, 30).unwrap();
+        assert_eq!(at_start.period, 30);
+        assert_eq!(at_start.remaining_seconds, 30);
+        assert_eq!(at_start.code.len(), 6);
+        assert!(!format!("{at_start:?}").contains(&at_start.code));
+
+        let at_end = totp_code_with_ttl(secret, 59).unwrap();
+        assert_eq!(at_end.remaining_seconds, 1);
+        assert_eq!(at_end.code, at_start.code);
+
+        let custom = format!(
+            "otpauth://totp/Example:alice?secret={secret}&algorithm=SHA256&digits=8&period=60"
+        );
+        let custom_code = totp_code_with_ttl(&custom, 115).unwrap();
+        assert_eq!(custom_code.period, 60);
+        assert_eq!(custom_code.remaining_seconds, 5);
+        assert_eq!(custom_code.code.len(), 8);
+        assert!(validate_totp_input(&custom).is_ok());
+
+        assert!(validate_totp_input("otpauth://hotp/Example?secret=GEZDGNBVGY3TQOJQ").is_err());
+        assert!(validate_totp_input("otpauth://totp/Example?secret=SHORT").is_err());
+        assert!(validate_totp_input("not-valid-base32!!!").is_err());
+    }
 }

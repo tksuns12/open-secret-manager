@@ -5,6 +5,13 @@ export type PasswordHealth = { weak: { id: string; reasons: WeakReason[] }[]; re
 
 export type EntryKind = "login" | "secure_note" | "identity" | "card";
 
+/** Ephemeral current TOTP code and countdown; the Base32 secret never leaves Rust. */
+export type TotpCode = {
+  code: string;
+  period: number;
+  remainingSeconds: number;
+};
+
 export type VaultEntry = {
   id: string;
   title: string;
@@ -482,6 +489,8 @@ export type DesktopBridge = {
   /** Copies a one-time pairing invitation code via the OS secret clipboard, for 30 seconds. */
   copyInvitation: (code: string) => Promise<void>;
   copyTotp: (id: string) => Promise<void>;
+  /** Returns the current short-lived TOTP code and remaining lifetime for an item. */
+  currentTotp: (id: string) => Promise<TotpCode>;
   /** Copies an item's password for 30 seconds; the password never reaches the window. */
   copyPassword: (id: string) => Promise<void>;
   /** Copies the value of one of an item's other fields for 30 seconds. */

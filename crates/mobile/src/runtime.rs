@@ -36,9 +36,9 @@ use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
     CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IosPasskeyAssertion,
     IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
-    ItemDraft, ItemSummary, MobileError, PasskeyCaller, PasskeyChoice, PasskeyCreation,
-    PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword, SaveCandidate,
-    SyncState, SyncStatus, WeakPassword, Weakness,
+    ItemDraft, ItemSummary, MobileError, OneTimeCode, PasskeyCaller, PasskeyChoice,
+    PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword,
+    SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -660,12 +660,24 @@ impl Runtime {
     }
 
     pub(crate) async fn one_time_code(&self, id: &str) -> Result<String, MobileError> {
+        Ok(self.one_time_code_with_ttl(id).await?.code)
+    }
+
+    pub(crate) async fn one_time_code_with_ttl(
+        &self,
+        id: &str,
+    ) -> Result<OneTimeCode, MobileError> {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         if vault.get(id)?.item.totp_secret.is_none() {
             return Err(MobileError::NoOneTimeCode);
         }
-        Ok(vault.item_totp_code(id, now())?)
+        let mut generated = vault.item_totp_with_ttl(id, now())?;
+        Ok(OneTimeCode {
+            code: std::mem::take(&mut generated.code),
+            period: u32::try_from(generated.period).unwrap_or(30),
+            remaining_seconds: u32::try_from(generated.remaining_seconds).unwrap_or(30),
+        })
     }
 
     pub(crate) async fn passkey_creation(

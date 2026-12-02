@@ -14,6 +14,7 @@ enum TestSupport {
     private static var prepared = false
 
     static var scanned: String? { ProcessInfo.processInfo.environment["OSM_TEST_SCANNED"] }
+    static var scannedTotp: String? { ProcessInfo.processInfo.environment["OSM_TEST_SCANNED_TOTP"] }
 
     /// Records each `device.passwordHealth()` run when `OSM_TEST_HEALTH_LOG` names a file: for UI tests.
     static func noteHealthCheck() {

@@ -1715,3 +1715,37 @@ fn mobile_tags_round_trip_and_rebase_across_concurrent_edits() {
     assert_eq!(final_detail.username, "updated@example.test");
     assert_eq!(final_detail.tags, vec!["Work", "ops"]);
 }
+
+#[test]
+fn mobile_one_time_code_with_ttl_and_totp_uri_validation() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    assert!(matches!(
+        device.one_time_code_with_ttl("fixture-bank".into()),
+        Err(MobileError::Locked)
+    ));
+    device.unlock(PASSWORD.into()).unwrap();
+
+    let live = device
+        .one_time_code_with_ttl("fixture-bank".into())
+        .unwrap();
+    assert_eq!(live.code.len(), 6);
+    assert!(live.code.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(live.period, 30);
+    assert!((1..=30).contains(&live.remaining_seconds));
+    assert!(!format!("{live:?}").contains(&live.code));
+
+    assert!(matches!(
+        device.one_time_code_with_ttl("fixture-mail".into()),
+        Err(MobileError::NoOneTimeCode)
+    ));
+
+    assert!(osm_mobile::is_valid_totp_uri(format!(
+        "otpauth://totp/Example:me?secret={TOTP}&algorithm=SHA256&digits=6&period=30"
+    )));
+    assert!(!osm_mobile::is_valid_totp_uri(TOTP.into()));
+    assert!(!osm_mobile::is_valid_totp_uri(format!(
+        "otpauth://hotp/Example:me?secret={TOTP}"
+    )));
+    assert!(!osm_mobile::is_valid_totp_uri("OSM-PAIR1-something".into()));
+}

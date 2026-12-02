@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -420,6 +420,17 @@ export const bridge: DesktopBridge = {
   async copyTotp(id) {
     const invoke = native();
     if (invoke) await invoke("copy_totp", { id });
+  },
+  async currentTotp(id) {
+    const invoke = native();
+    if (invoke) return (await invoke("current_totp", { id })) as TotpCode;
+    const entry = previewEntries.find((existing) => existing.id === id);
+    if (!entry || !previewDetail(entry).hasTotp) throw { code: "invalid_item", message: "item has no TOTP secret" };
+    const now = Math.floor(Date.now() / 1000);
+    const period = 30;
+    const step = Math.floor(now / period);
+    const code = String(((step * 2654435761) >>> 0) % 1_000_000).padStart(6, "0");
+    return { code, period, remainingSeconds: period - (now % period) };
   },
   copyPassword: (id) => nativeOnly("copy_password", { id }),
   copyField: (id, name) => nativeOnly("copy_field", { id, name }),
