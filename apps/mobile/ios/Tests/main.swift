@@ -94,15 +94,19 @@ do {
     check(fails({ try device.fill(requester: .page(origins: ["https://bank.example.test"]), id: "fixture-bank", asks: .oneTimeCode) }) { if case .NotForThisPage = $0 { true } else { false } }, "a code fills no other page")
     check(fails({ try device.fill(requester: mailPage, id: "fixture-mail", asks: .oneTimeCode) }) { if case .NoOneTimeCode = $0 { true } else { false } }, "a login without a code fills none")
     // The owner's edits cross the other way, unicode and all.
-    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil)
+    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil)
     let created = try device.createItem(draft: draft)
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "a new login keeps its password intact")
     let read = try device.item(id: created)
+    check(read.tags == ["dev", "work"], "tags are trimmed and case-insensitively deduplicated")
+    check(try device.items().first { $0.id == created }?.tags == ["dev", "work"], "item summary exposes tags")
     var renamed = draft
     renamed.username = "someone else"
     renamed.password = nil
+    renamed.tags = ["ops"]
     try device.updateItem(id: created, revision: read.revision, draft: renamed)
     check(try device.item(id: created).username == "someone else", "an edit is kept")
+    check(try device.item(id: created).tags == ["ops"], "an edit updates tags")
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "an edit keeps the password it does not name")
     check(fails({ try device.updateItem(id: created, revision: read.revision, draft: renamed) }) { if case .ChangedElsewhere = $0 { true } else { false } }, "an edit of an older reading is refused")
     var passport = draft

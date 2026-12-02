@@ -453,6 +453,33 @@ impl fmt::Debug for DeletedItem {
     }
 }
 
+/// Maximum number of tags normalized onto an item via desktop/mobile editors.
+pub const MAX_TAGS: usize = 32;
+/// Maximum character length of one tag normalized via desktop/mobile editors.
+pub const MAX_TAG_CHARS: usize = 64;
+
+/// Trims whitespace, drops blank tags, deduplicates case-insensitively while
+/// preserving first casing and order, and caps count/length to [`MAX_TAGS`] /
+/// [`MAX_TAG_CHARS`].
+pub fn normalize_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in tags {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped: String = trimmed.chars().take(MAX_TAG_CHARS).collect();
+        if seen.insert(clipped.to_lowercase()) {
+            out.push(clipped);
+            if out.len() >= MAX_TAGS {
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemSummary {
@@ -462,6 +489,8 @@ pub struct ItemSummary {
     pub username: String,
     pub url: String,
     pub favorite: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub revision: String,
     pub conflict: bool,
     /// For a card, the last four digits of its number, which may be shown
@@ -508,6 +537,7 @@ impl From<VaultItem> for ItemSummary {
             username: item.username.clone(),
             url: item.url.clone(),
             favorite: item.favorite,
+            tags: item.tags.clone(),
             revision,
             conflict,
             card_ending: number.and_then(|number| crate::card::ending(number)),
@@ -682,5 +712,31 @@ impl Default for PassphrasePolicy {
             capitalize: false,
             include_number: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_tags_trims_deduplicates_and_bounds() {
+        let cleaned = normalize_tags(vec![
+            "  Work ".into(),
+            "".into(),
+            "   ".into(),
+            "finance".into(),
+            "work".into(),
+            "FINANCE".into(),
+            "Ops".into(),
+        ]);
+        assert_eq!(cleaned, vec!["Work", "finance", "Ops"]);
+
+        let long_tag = "a".repeat(MAX_TAG_CHARS + 10);
+        let bounded = normalize_tags(vec![long_tag]);
+        assert_eq!(bounded[0].chars().count(), MAX_TAG_CHARS);
+
+        let many: Vec<String> = (0..(MAX_TAGS + 5)).map(|i| format!("tag-{i}")).collect();
+        assert_eq!(normalize_tags(many).len(), MAX_TAGS);
     }
 }

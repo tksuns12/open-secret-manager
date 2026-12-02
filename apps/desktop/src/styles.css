@@ -54,3 +54,9 @@ button.history-note { width: 100%; text-align: left; cursor: pointer; }button.hi
 .passkey-verify { display: grid; gap: 6px; }.passkey-verify input { padding: 9px 10px; color: #e8e1d5; outline: none; border: 1px solid #3b352d; border-radius: 6px; background: #191714; font-size: 10px; }
 
 .device-panel .check-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; color: #b3a99b; font-size: 10px; line-height: 1.5; }
+.tag-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.tag-chip { padding: 3px 8px; border: 1px solid #37332c; border-radius: 999px; background: #191815; color: #a89f92; font-family: 'DM Mono', monospace; font-size: 9px; }
+.tag-chip:hover { border-color: #6b5336; color: #e8e1d5; }
+.tag-chip.active { border-color: #b98344; background: #2c2116; color: #f0c47f; }
+.record-tags { margin-top: 12px; }
+.record-tags .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }

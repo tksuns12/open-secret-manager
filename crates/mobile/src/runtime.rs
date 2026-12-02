@@ -391,6 +391,7 @@ impl Runtime {
             url: item.url.clone(),
             notes: item.notes.clone(),
             favorite: item.favorite,
+            tags: item.tags.clone(),
             has_password: !item.password.is_empty(),
             has_one_time_code: item.totp_secret.is_some(),
             fields: item

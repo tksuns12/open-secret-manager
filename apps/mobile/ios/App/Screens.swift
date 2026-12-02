@@ -5,6 +5,7 @@ struct RootView: View {
     @ObservedObject var model: VaultModel
     /// Kept here, not in the list, so that it outlasts an item or the settings being open; let go of at a lock.
     @State private var filter = ItemFilter.all
+    @State private var selectedTag: String? = nil
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
@@ -85,7 +86,12 @@ struct RootView: View {
                 }
         }
         .tint(OSM.accent)
-        .onChange(of: model.screen) { _, screen in if screen != .unlocked { filter = .all } }
+        .onChange(of: model.screen) { _, screen in
+            if screen != .unlocked {
+                filter = .all
+                selectedTag = nil
+            }
+        }
         .overlay { if let busy = model.busy { BusyCover(what: busy) } }
         .overlay(alignment: .bottom) { NoticeBanner(notice: $model.notice) }
     }
@@ -129,7 +135,7 @@ struct RootView: View {
             case .settings:
                 SettingsList(model: model)
             case .items:
-                Items(model: model, filter: $filter)
+                Items(model: model, filter: $filter, selectedTag: $selectedTag)
             }
         case .removed:
             Message(
@@ -300,12 +306,35 @@ private struct Items: View {
     @ObservedObject var model: VaultModel
     @State private var query = ""
     @Binding var filter: ItemFilter
+    @Binding var selectedTag: String?
+
+    private var allTags: [String] {
+        var seen: [String: String] = [:]
+        for item in model.items {
+            for tag in item.tags {
+                let key = tag.lowercased()
+                if seen[key] == nil { seen[key] = tag }
+            }
+        }
+        return seen.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    private var activeTag: String? {
+        guard let selectedTag else { return nil }
+        return allTags.first { $0.caseInsensitiveCompare(selectedTag) == .orderedSame }
+    }
 
     private var shown: [ItemSummary] {
         model.items.filter { item in
-            filter.admits(item, attention: model.attention) && (query.isEmpty
-                || item.title.localizedCaseInsensitiveContains(query) || item.username.localizedCaseInsensitiveContains(query)
-                || item.url.localizedCaseInsensitiveContains(query))
+            let matchesTag = activeTag.map { wanted in
+                item.tags.contains { $0.caseInsensitiveCompare(wanted) == .orderedSame }
+            } ?? true
+            let matchesQuery = query.isEmpty
+                || item.title.localizedCaseInsensitiveContains(query)
+                || item.username.localizedCaseInsensitiveContains(query)
+                || item.url.localizedCaseInsensitiveContains(query)
+                || item.tags.contains { $0.localizedCaseInsensitiveContains(query) }
+            return filter.admits(item, attention: model.attention) && matchesTag && matchesQuery
         }
     }
 
@@ -338,6 +367,23 @@ private struct Items: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+            if !allTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(allTags, id: \.self) { tag in
+                            let on = activeTag?.caseInsensitiveCompare(tag) == .orderedSame
+                            Button("#\(tag)") { selectedTag = on ? nil : tag }
+                                .buttonStyle(ChipStyle(selected: on))
+                                .accessibilityIdentifier("tag:\(tag)")
+                                .accessibilityAddTraits(on ? .isSelected : [])
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
             ForEach(shown, id: \.id) { item in
                 Button { model.open(item.id) } label: {
                     HStack(spacing: 12) {
@@ -572,6 +618,9 @@ private struct Detail: View {
                         Button("Copy") { model.copyField(detail.id, name) }.accessibilityIdentifier("copy-field:\(name)")
                     }
                 }
+                if !detail.tags.isEmpty {
+                    Field(label: "Tags", value: detail.tags.map { "#\($0)" }.joined(separator: ", "), identifier: "detail-tags") {}
+                }
                 if !detail.notes.isEmpty { Field(label: "Notes", value: detail.notes, identifier: "detail-notes") {} }
             }
             .listRowBackground(OSM.card)
@@ -799,6 +848,7 @@ private struct ItemEditor: View {
     @State private var code: String
     @State private var removeCode: Bool
     @State private var notes: String
+    @State private var tagsText: String
     @State private var favorite: Bool
     @State private var cardholder: String
     @State private var number: String
@@ -829,6 +879,7 @@ private struct ItemEditor: View {
         _code = State(initialValue: draft?.oneTimeCodeSecret ?? "")
         _removeCode = State(initialValue: draft?.oneTimeCodeSecret == "")
         _notes = State(initialValue: draft?.notes ?? detail?.notes ?? "")
+        _tagsText = State(initialValue: (draft?.tags ?? detail?.tags ?? []).joined(separator: ", "))
         _favorite = State(initialValue: draft?.favorite ?? detail?.favorite ?? false)
         _cardholder = State(initialValue: draft?.card?.cardholder ?? detail?.card?.cardholder ?? "")
         _number = State(initialValue: draft?.card?.number ?? "")
@@ -853,6 +904,7 @@ private struct ItemEditor: View {
             url: login ? url : "",
             notes: notes,
             favorite: favorite,
+            tags: tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
             password: login && !password.isEmpty ? password : nil,
             oneTimeCodeSecret: !login ? nil : removeCode ? "" : code.trimmingCharacters(in: .whitespaces).isEmpty ? nil : code,
             // Blank, the number and the code stay as they are.
@@ -1024,6 +1076,12 @@ private struct ItemEditor: View {
                 }
             }
             Section {
+                LabeledContent("Tags") {
+                    TextField("work, finance", text: $tagsText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("edit-tags")
+                }
                 TextField("Notes", text: $notes, axis: .vertical)
                     .lineLimit(kind == .secureNote ? 6...12 : 3...8)
                     .accessibilityIdentifier("edit-notes")

@@ -479,6 +479,7 @@ pub(crate) fn save_new(
         url,
         notes: String::new(),
         favorite: false,
+        tags: Vec::new(),
         password: Some(std::mem::take(&mut *password)),
         one_time_code_secret: None,
         card: None,

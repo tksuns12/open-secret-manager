@@ -109,13 +109,17 @@ class DeviceTest {
             val draft = ItemDraft(
                 title = "Forum", kind = ItemKind.LOGIN, username = "me", url = "https://forum.example.test",
                 notes = "", favorite = false, password = "新しい 🔑 \"pass\"", oneTimeCodeSecret = null, card = null,
+                tags = listOf("dev", "work", "DEV"),
             )
             val created = device.createItem(draft)
             assertEquals("新しい 🔑 \"pass\"", device.password(created))
             val read = device.item(created)
-            val renamed = draft.copy(username = "someone else", password = null)
+            assertEquals(listOf("dev", "work"), read.tags)
+            assertEquals(listOf("dev", "work"), device.items().first { it.id == created }.tags)
+            val renamed = draft.copy(username = "someone else", password = null, tags = listOf("ops"))
             device.updateItem(created, read.revision, renamed)
             assertEquals("someone else", device.item(created).username)
+            assertEquals(listOf("ops"), device.item(created).tags)
             assertEquals("新しい 🔑 \"pass\"", device.password(created))
             fails<MobileException.ChangedElsewhere> { device.updateItem(created, read.revision, renamed) }
             fails<MobileException.NotEditableHere> { device.createItem(draft.copy(kind = ItemKind.IDENTITY)) }

@@ -15,10 +15,10 @@ pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
 pub use import::preview_import;
 pub use model::{
-    BackupCheck, DeletedItem, FillCredentials, ForkReport, HistoryVersion, ImportFormat,
-    ImportPreview, ImportWarning, IngressReport, Item, ItemKind, ItemSummary, ItemVersion,
-    PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo, StageOutcome,
-    UnlockSession, VaultItem,
+    normalize_tags, BackupCheck, DeletedItem, FillCredentials, ForkReport, HistoryVersion,
+    ImportFormat, ImportPreview, ImportWarning, IngressReport, Item, ItemKind, ItemSummary,
+    ItemVersion, PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo, StageOutcome,
+    UnlockSession, VaultItem, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};

@@ -587,6 +587,7 @@ struct EntryDetail {
     url: String,
     notes: String,
     favorite: bool,
+    tags: Vec<String>,
     has_password: bool,
     has_totp: bool,
     /// The names of the item's other fields, such as an identity's
@@ -642,6 +643,8 @@ struct EntryInput {
     url: String,
     notes: String,
     favorite: bool,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
     password: Option<String>,
     totp_secret: Option<String>,
     /// A card's fields, for a card only.
@@ -724,6 +727,26 @@ impl EntryInput {
                 message: format!("website address must be at most {MAX_URL_CHARS} characters"),
             });
         }
+        if let Some(tags) = self.tags.as_ref() {
+            if tags.len() > osm_vault_core::MAX_TAGS {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: format!("at most {} tags are allowed", osm_vault_core::MAX_TAGS),
+                });
+            }
+            if tags
+                .iter()
+                .any(|tag| tag.trim().chars().count() > osm_vault_core::MAX_TAG_CHARS)
+            {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: format!(
+                        "each tag must be at most {} characters",
+                        osm_vault_core::MAX_TAG_CHARS
+                    ),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -734,6 +757,9 @@ impl EntryInput {
         item.url = std::mem::take(&mut self.url);
         item.notes = std::mem::take(&mut self.notes);
         item.favorite = self.favorite;
+        if let Some(tags) = self.tags.take() {
+            item.tags = osm_vault_core::normalize_tags(tags);
+        }
         // A password only where the item shows one: one the editor still
         // held for a login turned into a card or a note stays out.
         if let Some(password) = self.password.take() {
@@ -772,6 +798,7 @@ async fn get_entry(
         url: item.url.clone(),
         notes: item.notes.clone(),
         favorite: item.favorite,
+        tags: item.tags.clone(),
         has_password: !item.password.is_empty(),
         has_totp: item.totp_secret.is_some(),
         fields: item
@@ -1467,6 +1494,7 @@ mod tests {
             url: "https://github.com".into(),
             notes: String::new(),
             favorite: true,
+            tags: None,
             password: password.map(Into::into),
             totp_secret: totp_secret.map(Into::into),
             card: None,
@@ -1787,5 +1815,45 @@ mod tests {
             std::fs::metadata(&vault_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn entry_input_tags_normalize_preserve_clear_and_validate_bounds() {
+        let mut item = Item::new("Cloud");
+        let mut first = input(None, None);
+        first.tags = Some(vec![
+            "  Work ".into(),
+            "dev".into(),
+            "WORK".into(),
+            "".into(),
+        ]);
+        first.validate_bounds().unwrap();
+        first.apply_to(&mut item);
+        assert_eq!(item.tags, vec!["Work", "dev"]);
+
+        // Omitting tags keeps stored tags untouched.
+        let mut omitted = input(None, None);
+        omitted.tags = None;
+        omitted.apply_to(&mut item);
+        assert_eq!(item.tags, vec!["Work", "dev"]);
+
+        // Explicit empty list clears stored tags.
+        let mut cleared = input(None, None);
+        cleared.tags = Some(Vec::new());
+        cleared.apply_to(&mut item);
+        assert!(item.tags.is_empty());
+
+        // Oversized tag count or tag length is rejected.
+        let mut too_many = input(None, None);
+        too_many.tags = Some(
+            (0..=osm_vault_core::MAX_TAGS)
+                .map(|i| format!("t{i}"))
+                .collect(),
+        );
+        assert!(too_many.validate_bounds().is_err());
+
+        let mut too_long = input(None, None);
+        too_long.tags = Some(vec!["x".repeat(osm_vault_core::MAX_TAG_CHARS + 1)]);
+        assert!(too_long.validate_bounds().is_err());
     }
 }

@@ -52,12 +52,12 @@ let previewRelay: DevicesInfo["relay"] = null;
 let previewUnreadable = false;
 
 let previewEntries: VaultEntry[] = ([
-  { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true },
-  { id: "2", title: "GitHub", kind: "login", username: "northstar-labs", url: "github.com", favorite: true, passkeys: 1 },
-  { id: "3", title: "Banking — checking", kind: "login", username: "•••• 4821", url: "secure.bank.example", favorite: false },
-  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false },
+  { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true, tags: ["personal"] },
+  { id: "2", title: "GitHub", kind: "login", username: "northstar-labs", url: "github.com", favorite: true, passkeys: 1, tags: ["work", "dev"] },
+  { id: "3", title: "Banking — checking", kind: "login", username: "•••• 4821", url: "secure.bank.example", favorite: false, tags: ["finance"] },
+  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false, tags: ["personal"] },
   { id: "5", title: "Studio Wi-Fi", kind: "login", username: "studio", url: "network", favorite: false },
-  { id: "6", title: "Everyday card", kind: "card", favorite: false, cardEnding: "4242", brand: "Visa" },
+  { id: "6", title: "Everyday card", kind: "card", favorite: false, cardEnding: "4242", brand: "Visa", tags: ["finance"] },
   // With `?many`: a vault of hundreds of items, longer than any window.
   ...(previewAsks("many") ? Array.from({ length: 400 }, (_, index) => ({ id: `many-${index + 1}`, title: `Sample login ${index + 1}`, kind: "login" as const, username: `user${index + 1}@example.test`, url: `site${index + 1}.example`, favorite: false })) : []),
 ] satisfies VaultEntry[]).map((entry) => (entry.id === "2" && previewAsks("conflict") ? { ...entry, conflict: true } : entry));
@@ -264,12 +264,14 @@ function previewVersions(entry: VaultEntry): { version: HistoryEntry; entry: Vau
 function recordPreviewVersion(entry: VaultEntry, input: EntryInput, previous?: EntryDetail) {
   const before = previewEntries.find((existing) => existing.id === entry.id);
   const versions = before ? previewVersions(before) : [];
+  const nextTags = input.tags !== undefined ? normalizePreviewTags(input.tags) : previous?.tags ?? [];
   const changed = previous ? [
     previous.title !== input.title ? "title" : "",
     previous.username !== input.username ? "username" : "",
     input.password !== undefined ? "password" : "",
     previous.url !== input.url ? "website" : "",
     previous.notes !== input.notes ? "notes" : "",
+    JSON.stringify(previous.tags) !== JSON.stringify(nextTags) ? "tags" : "",
   ].filter(Boolean) : [];
   const version: HistoryEntry = { revision: entry.revision ?? crypto.randomUUID(), deleted: false, current: true, first: !previous, merged: false, title: entry.title, username: entry.username ?? "", url: entry.url ?? "", changed, device: "preview", thisDevice: true, savedAt: Math.floor(Date.now() / 1000) };
   previewHistory.set(entry.id, [{ version, entry }, ...versions.map((older) => ({ ...older, version: { ...older.version, current: false } }))]);
@@ -281,8 +283,22 @@ const PREVIEW_PASSKEY: PasskeySummary = { credentialId: "cHJldmlldy1wYXNza2V5", 
 /** The sample card's fields: no number or code is kept, only its last four digits. */
 const PREVIEW_CARD: CardDetail = { cardholder: "Alex Northstar", expiryMonth: "08", expiryYear: "2029", brand: "Visa", numberEnding: "4242", hasNumber: true, hasSecurityCode: true };
 
+function normalizePreviewTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 function previewDetail(entry: VaultEntry): EntryDetail {
-  return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], revision: entry.revision ?? "preview" };
+  return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
 }
 
 /** A card's fields after `input`, as the shell would store them, keeping of the number only its last four digits. */
@@ -301,6 +317,7 @@ function previewCard(input: NonNullable<EntryInput["card"]>, previous?: CardDeta
 /** Preview writes stay in memory and never retain the password or TOTP secret. */
 function savePreview(id: string, input: EntryInput, previous?: EntryDetail): VaultEntry {
   const revision = crypto.randomUUID();
+  const tags = input.tags !== undefined ? normalizePreviewTags(input.tags) : [...(previous?.tags ?? [])];
   const detail: EntryDetail = {
     id, title: input.title, kind: input.kind, username: input.username, url: input.url, notes: input.notes, favorite: input.favorite,
     hasPassword: input.password !== undefined ? input.password.length > 0 : Boolean(previous?.hasPassword),
@@ -308,10 +325,11 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     fields: previous?.fields ?? [],
     card: input.kind === "card" && input.card ? previewCard(input.card, previous?.card) : input.kind === "card" ? previous?.card ?? null : null,
     passkeys: previous?.passkeys ?? [],
+    tags,
     revision,
   };
   previewDetails.set(id, detail);
-  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0 };
+  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, tags };
   recordPreviewVersion(entry, input, previous);
   previewEntries = [entry, ...previewEntries.filter((existing) => existing.id !== id)];
   return entry;

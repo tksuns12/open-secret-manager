@@ -48,10 +48,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.credentials.CreatePasswordRequest
+import androidx.credentials.CreatePasswordResponse
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PasswordCredential
 import androidx.credentials.PublicKeyCredential
 import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
@@ -79,7 +82,9 @@ import org.opensecretmanager.app.VaultApp
 import org.opensecretmanager.app.VaultSession
 import org.opensecretmanager.app.autofill.Asker
 import org.opensecretmanager.app.autofill.Requester
+import org.opensecretmanager.app.autofill.SaveChoices
 import org.opensecretmanager.app.screenState
+import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.MobileException
 import org.opensecretmanager.vault.PasskeyCreation
 import org.opensecretmanager.vault.PasskeyRefusal
@@ -128,6 +133,11 @@ class PasskeyActivity : ProtectedActivity() {
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             return signIn(current)
         }
+        if (current is Asked.GetPassword && session.state.value.screen == Screen.UNLOCKED) {
+            background = window.decorView.background
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            return fillPassword(current)
+        }
         show()
     }
 
@@ -157,11 +167,23 @@ class PasskeyActivity : ProtectedActivity() {
             val create = request.callingRequest as? CreatePublicKeyCredentialRequest ?: return@let null
             PasskeyAsker.of(this, request.callingAppInfo, create.clientDataHash)?.let { Asked.Create(create.requestJson, it, create.isConditional) }
         }
+        CREATE_PASSWORD -> PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent)?.let { request ->
+            val create = request.callingRequest as? CreatePasswordRequest ?: return@let null
+            PasskeyAsker.of(this, request.callingAppInfo, null)
+                ?.takeIf { it.requester !is Requester.Web || it.requester.origin.startsWith("https://") }
+                ?.let { Asked.CreatePassword(create.id, create.password, it) }
+        }
         GET -> PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)?.let { request ->
             val option = request.credentialOptions.filterIsInstance<GetPublicKeyCredentialOption>().firstOrNull() ?: return@let null
             val item = intent.getStringExtra(ITEM) ?: return@let null
             val credential = intent.getStringExtra(CREDENTIAL) ?: return@let null
             PasskeyAsker.of(this, request.callingAppInfo, option.clientDataHash)?.let { Asked.Get(option.requestJson, it, item, credential) }
+        }
+        GET_PASSWORD -> PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)?.let { request ->
+            val item = intent.getStringExtra(ITEM) ?: return@let null
+            PasskeyAsker.of(this, request.callingAppInfo, null)
+                ?.takeIf { it.requester !is Requester.Web || it.requester.origin.startsWith("https://") }
+                ?.let { Asked.GetPassword(it, item) }
         }
         UNLOCK -> PendingIntentHandler.retrieveBeginGetCredentialRequest(intent)?.let { Asked.Unlock(it) }
         else -> null
@@ -283,12 +305,39 @@ class PasskeyActivity : ProtectedActivity() {
         }
     }
 
-    /** After an unlock that the system's list asked for: the passkeys for the site, in the list. */
-    internal fun unlocked(unlock: Asked.Unlock) {
-        val requests = PasskeyEntries.asked(this, unlock.request)
-        session.forPasskey({ device -> requests.map { (option, asker) -> runCatching { device.passkeySignIn(option.requestJson, asker.caller) }.getOrNull() } }) { found ->
+    /** Fills the password login the owner chose in Android's Credential Manager sheet. */
+    internal fun fillPassword(get: Asked.GetPassword) {
+        session.forPasskey({ it.fill(get.asker.requester.asked(), get.item, Asks.LOGIN) }) { read ->
+            val filled = read.getOrElse { error ->
+                if (error is MobileException.Locked && background != null) {
+                    return@forPasskey show()
+                }
+                return@forPasskey fail(error)
+            }
+            val creds = filled.credentials ?: return@forPasskey fail(MobileException.NotFound())
             val result = Intent()
-            PendingIntentHandler.setBeginGetCredentialResponse(result, PasskeyEntries.response(this, requests, found.getOrElse { emptyList<PasskeySignIn?>() }))
+            PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PasswordCredential(creds.username, creds.password)))
+            setResult(RESULT_OK, result)
+            finish()
+        }
+    }
+
+    /** Completes a Credential Manager password save after the vault wrote the login. */
+    internal fun passwordCreated() {
+        val result = Intent()
+        PendingIntentHandler.setCreateCredentialResponse(result, CreatePasswordResponse())
+        setResult(RESULT_OK, result)
+        finish()
+    }
+
+    /** After an unlock that the system's list asked for: the passkeys and passwords for the caller, in the list. */
+    internal fun unlocked(unlock: Asked.Unlock) {
+        val passkeys = PasskeyEntries.askedPasskeys(this, unlock.request)
+        val passwords = PasskeyEntries.askedPasswords(this, unlock.request)
+        session.forPasskey({ device -> PasskeyEntries.query(device, passkeys, passwords) }) { found ->
+            val result = Intent()
+            val queried = found.getOrElse { PasskeyEntries.Queried(emptyList(), emptyList()) }
+            PendingIntentHandler.setBeginGetCredentialResponse(result, PasskeyEntries.response(this, passkeys, passwords, queried))
             setResult(RESULT_OK, result)
             finish()
         }
@@ -325,7 +374,7 @@ class PasskeyActivity : ProtectedActivity() {
             else -> {
                 val result = Intent()
                 when (asked) {
-                    is Asked.Create -> PendingIntentHandler.setCreateCredentialException(result, CreateCredentialUnknownException(reason))
+                    is Asked.Create, is Asked.CreatePassword -> PendingIntentHandler.setCreateCredentialException(result, CreateCredentialUnknownException(reason))
                     else -> PendingIntentHandler.setGetCredentialException(result, GetCredentialUnknownException(reason))
                 }
                 setResult(RESULT_OK, result)
@@ -337,7 +386,7 @@ class PasskeyActivity : ProtectedActivity() {
     internal fun fail(error: DomError, reason: String?) {
         val result = Intent()
         when (asked) {
-            is Asked.Create -> PendingIntentHandler.setCreateCredentialException(result, CreatePublicKeyCredentialDomException(error, reason))
+            is Asked.Create, is Asked.CreatePassword -> PendingIntentHandler.setCreateCredentialException(result, CreatePublicKeyCredentialDomException(error, reason))
             else -> PendingIntentHandler.setGetCredentialException(result, GetPublicKeyCredentialDomException(error, reason))
         }
         setResult(RESULT_OK, result)
@@ -348,8 +397,8 @@ class PasskeyActivity : ProtectedActivity() {
     internal fun cancel() {
         val result = Intent()
         when (asked) {
-            is Asked.Create -> PendingIntentHandler.setCreateCredentialException(result, CreateCredentialCancellationException())
-            is Asked.Get -> PendingIntentHandler.setGetCredentialException(result, GetCredentialCancellationException())
+            is Asked.Create, is Asked.CreatePassword -> PendingIntentHandler.setCreateCredentialException(result, CreateCredentialCancellationException())
+            is Asked.Get, is Asked.GetPassword -> PendingIntentHandler.setGetCredentialException(result, GetCredentialCancellationException())
             is Asked.Unlock -> return finish()
         }
         setResult(RESULT_OK, result)
@@ -358,7 +407,9 @@ class PasskeyActivity : ProtectedActivity() {
 
     companion object {
         const val CREATE = "org.opensecretmanager.app.passkey.CREATE"
+        const val CREATE_PASSWORD = "org.opensecretmanager.app.passkey.CREATE_PASSWORD"
         const val GET = "org.opensecretmanager.app.passkey.GET"
+        const val GET_PASSWORD = "org.opensecretmanager.app.passkey.GET_PASSWORD"
         const val UNLOCK = "org.opensecretmanager.app.passkey.UNLOCK"
         /** For [GET]: the login and the passkey the owner chose. */
         const val ITEM = "item"
@@ -381,10 +432,16 @@ internal sealed interface Asked {
     /** A new passkey, from a site's `PublicKeyCredentialCreationOptionsJSON`. */
     data class Create(val options: String, override val asker: PasskeyAsker, val conditional: Boolean) : Asked
 
+    /** A password login saved through Android's Credential Manager. */
+    data class CreatePassword(val username: String, val password: String, override val asker: PasskeyAsker) : Asked
+
     /** A sign-in with the passkey the owner chose, from `PublicKeyCredentialRequestOptionsJSON`. */
     data class Get(val options: String, override val asker: PasskeyAsker, val item: String, val credential: String) : Asked
 
-    /** The vault unlocked, for the system's list to name the passkeys. */
+    /** A sign-in with a password login chosen in Android's Credential Manager. */
+    data class GetPassword(override val asker: PasskeyAsker, val item: String) : Asked
+
+    /** The vault unlocked, for the system's list to name passkeys and passwords. */
     data class Unlock(val request: BeginGetCredentialRequest) : Asked {
         override val asker: PasskeyAsker? get() = null
     }
@@ -411,8 +468,10 @@ private fun PasskeyScreen(
                     Text(
                         when (asked) {
                             is Asked.Create -> "Save a passkey"
+                            is Asked.CreatePassword -> "Save a password"
                             is Asked.Get -> "Sign in with a passkey"
-                            is Asked.Unlock -> "Unlock for passkeys"
+                            is Asked.GetPassword -> "Sign in with a password"
+                            is Asked.Unlock -> "Unlock Open Secret Manager"
                         },
                     )
                 },
@@ -428,7 +487,7 @@ private fun PasskeyScreen(
                     asked.asker?.let { Asker(it.requester) }
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep, activity::markUnlockedHere)
                 }
-                state.screen == Screen.UNLOCKED -> Unlocked(asked, session, activity)
+                state.screen == Screen.UNLOCKED -> Unlocked(asked, state, session, activity)
                 state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
                 state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
                 else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
@@ -489,11 +548,33 @@ private fun VerifyPasswordScreen(
 
 /** Once the vault is open: what the request needs of the owner. */
 @Composable
-private fun Unlocked(asked: Asked, session: VaultSession, activity: PasskeyActivity) {
+private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activity: PasskeyActivity) {
     when (asked) {
         is Asked.Unlock -> {
             LaunchedEffect(Unit) { activity.unlocked(asked) }
             Busy("Opening…")
+        }
+        is Asked.GetPassword -> {
+            LaunchedEffect(Unit) { activity.fillPassword(asked) }
+            Busy("Opening…")
+        }
+        is Asked.CreatePassword -> {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Asker(asked.asker.requester)
+                Column(
+                    Modifier.fillMaxWidth().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column {
+                        Text("Username", style = MaterialTheme.typography.labelMedium)
+                        Text(asked.username.ifEmpty { "None" }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("save-username"))
+                        Text("The password is not shown.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    SaveChoices(asked.username, asked.password, asked.asker.requester, session, state.busy == null, made = false) {
+                        activity.passwordCreated()
+                    }
+                }
+            }
         }
         is Asked.Get -> {
             // The site's request read, to name it for an app not yet allowed.

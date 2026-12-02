@@ -283,6 +283,7 @@ impl From<osm_vault_core::ItemSummary> for ItemSummary {
             username: item.username,
             url: item.url,
             favorite: item.favorite,
+            tags: item.tags,
             conflict: item.conflict,
             card_ending: item.card_ending,
             brand: item.brand,
@@ -312,6 +313,7 @@ pub struct ItemSummary {
     pub username: String,
     pub url: String,
     pub favorite: bool,
+    pub tags: Vec<String>,
     /// Two devices changed it at once; a computer resolves that.
     pub conflict: bool,
     /// For a card, the last four digits of its number, which may be shown:
@@ -415,6 +417,7 @@ pub struct ItemDetail {
     pub url: String,
     pub notes: String,
     pub favorite: bool,
+    pub tags: Vec<String>,
     pub has_password: bool,
     pub has_one_time_code: bool,
     /// The names of the item's other fields, in the vault's order (by
@@ -671,6 +674,7 @@ pub struct ItemDraft {
     pub url: String,
     pub notes: String,
     pub favorite: bool,
+    pub tags: Vec<String>,
     pub password: Option<String>,
     pub one_time_code_secret: Option<String>,
     pub card: Option<CardDraft>,
@@ -691,6 +695,10 @@ impl ItemDraft {
         self.username.zeroize();
         self.url.zeroize();
         self.notes.zeroize();
+        for tag in &mut self.tags {
+            tag.zeroize();
+        }
+        self.tags.clear();
         if let Some(password) = self.password.as_mut() {
             password.zeroize();
         }
@@ -732,6 +740,8 @@ impl ItemDraft {
         }
         let title = pick(self.title.trim(), read.title.as_str(), now.title.as_str()).to_owned();
         let url = pick(self.url.trim(), read.url.as_str(), now.url.as_str()).to_owned();
+        let mine_tags = osm_vault_core::normalize_tags(self.tags);
+        let tags = pick(&mine_tags, &read.tags, &now.tags).clone();
         ItemDraft {
             title,
             kind: pick(
@@ -743,6 +753,7 @@ impl ItemDraft {
             url,
             notes: pick(&self.notes, &read.notes, &now.notes).clone(),
             favorite: pick(self.favorite, read.favorite, now.favorite),
+            tags,
             password: self.password,
             one_time_code_secret: self.one_time_code_secret,
             card: self.card.map(|card| card.rebased(read, now)),
@@ -758,6 +769,7 @@ impl ItemDraft {
         item.url = url.trim().to_owned();
         item.notes = self.notes;
         item.favorite = self.favorite;
+        item.tags = osm_vault_core::normalize_tags(self.tags);
         if let Some(password) = self.password {
             item.password = password;
         }

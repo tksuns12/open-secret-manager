@@ -549,6 +549,7 @@ private class ListPlace {
     val scroll = LazyListState()
     var settings by mutableStateOf(false)
     var filter by mutableStateOf(ItemFilter.ALL)
+    var selectedTag by mutableStateOf<String?>(null)
 }
 
 private enum class ItemFilter(val label: String, val tag: String) {
@@ -564,9 +565,24 @@ private enum class ItemFilter(val label: String, val tag: String) {
 private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
     val query = place.query
     val filter = place.filter
+    val allTags = remember(state.items) {
+        val seen = linkedMapOf<String, String>()
+        for (item in state.items) {
+            for (tag in item.tags) {
+                val key = tag.lowercase()
+                if (!seen.containsKey(key)) seen[key] = tag
+            }
+        }
+        seen.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+    val selectedTag = place.selectedTag?.takeIf { sel -> allTags.any { it.equals(sel, ignoreCase = true) } }
+    LaunchedEffect(allTags, place.selectedTag) {
+        if (place.selectedTag != null && selectedTag == null) place.selectedTag = null
+    }
     val shown = state.items.filter {
         (query.isBlank() || it.title.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) ||
-            it.url.contains(query, ignoreCase = true)) &&
+            it.url.contains(query, ignoreCase = true) || it.tags.any { tag -> tag.contains(query, ignoreCase = true) }) &&
+            (selectedTag == null || it.tags.any { tag -> tag.equals(selectedTag, ignoreCase = true) }) &&
             when (filter) {
                 ItemFilter.ALL -> true
                 ItemFilter.FAVORITES -> it.favorite
@@ -601,6 +617,20 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
                         shape = androidx.compose.foundation.shape.CircleShape,
                         modifier = Modifier.testTag(choice.tag),
                     )
+                }
+            }
+            if (allTags.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    allTags.forEach { tag ->
+                        val active = selectedTag?.equals(tag, ignoreCase = true) == true
+                        FilterChip(
+                            selected = active,
+                            onClick = { place.selectedTag = if (active) null else tag },
+                            label = { Text("#$tag") },
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            modifier = Modifier.testTag("tag:$tag"),
+                        )
+                    }
                 }
             }
         }
@@ -949,6 +979,7 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                 }
             }
         }
+        if (detail.tags.isNotEmpty()) Field("Tags", detail.tags.joinToString(", ") { "#$it" }, "detail-tags")
         if (detail.notes.isNotEmpty()) Field("Notes", detail.notes, "detail-notes")
         TextButton(onClick = { session.openHistory(detail) }, modifier = Modifier.testTag("history")) {
             Text("History: every version, and which device made it")
@@ -1193,6 +1224,7 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
     var code by mutableStateOf(draft?.oneTimeCodeSecret?.takeIf { it.isNotEmpty() } ?: "")
     var removeCode by mutableStateOf(draft?.oneTimeCodeSecret == "")
     var notes by mutableStateOf(draft?.notes ?: detail?.notes ?: "")
+    var tagsText by mutableStateOf((draft?.tags ?: detail?.tags ?: emptyList()).joinToString(", "))
     var favorite by mutableStateOf(draft?.favorite ?: detail?.favorite ?: false)
     var cardholder by mutableStateOf(draft?.card?.cardholder ?: detail?.card?.cardholder ?: "")
     var number by mutableStateOf(draft?.card?.number ?: "")
@@ -1213,6 +1245,7 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
             url = if (login) url else "",
             notes = notes,
             favorite = favorite,
+            tags = tagsText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
             password = if (login) password.ifEmpty { null } else null,
             oneTimeCodeSecret = when {
                 !login -> null
@@ -1368,6 +1401,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             }
         }
         if (fields.kind == ItemKind.CARD) CardEditor(fields, detail)
+        EditField(fields.tagsText, { fields.tagsText = it }, "Tags (comma-separated)", "edit-tags")
         OutlinedTextField(
             value = fields.notes,
             onValueChange = { fields.notes = it },

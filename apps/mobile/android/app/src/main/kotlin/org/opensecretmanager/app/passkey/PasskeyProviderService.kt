@@ -12,12 +12,16 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.provider.AuthenticationAction
 import androidx.credentials.provider.BeginCreateCredentialRequest
 import androidx.credentials.provider.BeginCreateCredentialResponse
+import androidx.credentials.provider.BeginCreatePasswordCredentialRequest
 import androidx.credentials.provider.BeginCreatePublicKeyCredentialRequest
 import androidx.credentials.provider.BeginGetCredentialRequest
 import androidx.credentials.provider.BeginGetCredentialResponse
+import androidx.credentials.provider.BeginGetPasswordOption
 import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
 import androidx.credentials.provider.CreateEntry
+import androidx.credentials.provider.CredentialEntry
 import androidx.credentials.provider.CredentialProviderService
+import androidx.credentials.provider.PasswordCredentialEntry
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,20 +29,23 @@ import org.json.JSONObject
 import org.opensecretmanager.app.R
 import org.opensecretmanager.app.VaultApp
 import org.opensecretmanager.app.autofill.Requester
+import org.opensecretmanager.vault.Asks
+import org.opensecretmanager.vault.Device
+import org.opensecretmanager.vault.ItemSummary
 import org.opensecretmanager.vault.PasskeySignIn
 import org.opensecretmanager.vault.checkPasskeyRequest
 
 /**
- * Passkeys for Android's Credential Manager, from Android 14 on. Asked to
- * make one, it offers one place, the vault, whether it is locked or not.
- * Asked for one while the vault is locked, it says nothing of what the vault
- * holds: the only entry is "Unlock Open Secret Manager". While it is
- * unlocked, it names each passkey the vault holds for the site that asks.
- * Choosing an entry opens [PasskeyActivity], which unlocks, says who asks,
- * verifies the owner if the site wants it, and makes or signs. A request
- * this app does not answer, such as one for a site no passkey may be for,
- * or from an app that speaks for a page but is not a browser it trusts, is
- * left to the other providers.
+ * Passkeys and passwords for Android's Credential Manager, from Android 14 on.
+ * Asked to save one, it offers one place, the vault, whether it is locked or
+ * not. Asked for one while the vault is locked, it says nothing of what the
+ * vault holds: the only entry is "Unlock Open Secret Manager". While it is
+ * unlocked, it names each passkey or password login the vault holds for the
+ * site or app that asks. Choosing an entry opens [PasskeyActivity], which
+ * unlocks, says who asks, verifies the owner when a passkey site wants it, and
+ * makes, saves, or fills. A request this app does not answer, such as one for a
+ * site no passkey may be for, an `http://` page, or an app that speaks for a
+ * page but is not a browser it trusts, is left to the other providers.
  */
 @RequiresApi(34)
 class PasskeyProviderService : CredentialProviderService() {
@@ -48,14 +55,23 @@ class PasskeyProviderService : CredentialProviderService() {
         callback: OutcomeReceiver<BeginCreateCredentialResponse, CreateCredentialException>,
     ) {
         val info = request.callingAppInfo
-        val asker = (request as? BeginCreatePublicKeyCredentialRequest)?.let { create ->
-            info?.let { PasskeyAsker.of(this, it, create.clientDataHash) }
-                ?.takeIf { runCatching { checkPasskeyRequest(create.requestJson, it.caller, true) }.isSuccess }
-        }
-        if (asker == null || info?.packageName == packageName) return callback.onResult(BeginCreateCredentialResponse())
+        if (info == null || info.packageName == packageName) return callback.onResult(BeginCreateCredentialResponse())
+        val action = when (request) {
+            is BeginCreatePublicKeyCredentialRequest -> {
+                val asker = PasskeyAsker.of(this, info, request.clientDataHash)
+                    ?.takeIf { runCatching { checkPasskeyRequest(request.requestJson, it.caller, true) }.isSuccess }
+                if (asker != null) PasskeyActivity.CREATE else null
+            }
+            is BeginCreatePasswordCredentialRequest -> {
+                val asker = PasskeyAsker.of(this, info, null)
+                    ?.takeIf { it.requester !is Requester.Web || it.requester.origin.startsWith("https://") }
+                if (asker != null) PasskeyActivity.CREATE_PASSWORD else null
+            }
+            else -> null
+        } ?: return callback.onResult(BeginCreateCredentialResponse())
         val entry = CreateEntry(
             getString(R.string.passkey_account),
-            PasskeyEntries.pending(this, Intent(this, PasskeyActivity::class.java).setAction(PasskeyActivity.CREATE)),
+            PasskeyEntries.pending(this, Intent(this, PasskeyActivity::class.java).setAction(action)),
             description = getString(R.string.passkey_saved_where),
         )
         callback.onResult(BeginCreateCredentialResponse(listOf(entry)))
@@ -68,9 +84,12 @@ class PasskeyProviderService : CredentialProviderService() {
     ) {
         val info = request.callingAppInfo
         if (info == null || info.packageName == packageName) return callback.onResult(BeginGetCredentialResponse())
-        val asked = PasskeyEntries.asked(this, request)
-        if (asked.isEmpty()) return callback.onResult(BeginGetCredentialResponse())
-        (application as VaultApp).session.offeredPasskeys(asked.map { (option, asker) -> option.requestJson to asker.caller }) { found ->
+        val passkeys = PasskeyEntries.askedPasskeys(this, request)
+        val passwords = PasskeyEntries.askedPasswords(this, request)
+        if (passkeys.isEmpty() && passwords.isEmpty()) return callback.onResult(BeginGetCredentialResponse())
+        (application as VaultApp).session.offeredCredentials({ device ->
+            PasskeyEntries.query(device, passkeys, passwords)
+        }) { found ->
             callback.onResult(
                 if (found == null) {
                     BeginGetCredentialResponse(
@@ -82,7 +101,7 @@ class PasskeyProviderService : CredentialProviderService() {
                         ),
                     )
                 } else {
-                    PasskeyEntries.response(this, asked, found)
+                    PasskeyEntries.response(this, passkeys, passwords, found)
                 },
             )
         }
@@ -98,18 +117,23 @@ class PasskeyProviderService : CredentialProviderService() {
     }
 }
 
-/** What the system's list shows for a request for a passkey, from the service and once [PasskeyActivity] unlocked. */
+/** What the system's list shows for a Credential Manager request, from the service and once [PasskeyActivity] unlocked. */
 @RequiresApi(34)
 internal object PasskeyEntries {
     /** Each entry's own request code, so that each keeps its own extras. */
     private val requests = AtomicInteger()
 
+    internal data class Queried(
+        val passkeys: List<PasskeySignIn?>,
+        val passwords: List<List<ItemSummary>>,
+    )
+
     /** Mutable, as the system adds the request to it; not one-shot, as an entry can be chosen again after going back. */
     fun pending(context: Context, intent: Intent): PendingIntent =
         PendingIntent.getActivity(context, requests.incrementAndGet(), intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-    /** The requests for a passkey this app answers, each with who asks. */
-    fun asked(context: Context, request: BeginGetCredentialRequest): List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>> {
+    /** The passkey requests this app answers, each with who asks. */
+    fun askedPasskeys(context: Context, request: BeginGetCredentialRequest): List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>> {
         val info = request.callingAppInfo ?: return emptyList()
         val apps = PasskeyApps(context)
         return request.beginGetCredentialOptions.filterIsInstance<BeginGetPublicKeyCredentialOption>().mapNotNull { option ->
@@ -125,35 +149,74 @@ internal object PasskeyEntries {
         }
     }
 
-    /** An entry for each passkey [found] names for its request. */
+    /** The password requests this app answers, each with who asks. */
+    fun askedPasswords(context: Context, request: BeginGetCredentialRequest): List<Pair<BeginGetPasswordOption, PasskeyAsker>> {
+        val info = request.callingAppInfo ?: return emptyList()
+        val asker = PasskeyAsker.of(context, info, null) ?: return emptyList()
+        if (asker.requester is Requester.Web && !asker.requester.origin.startsWith("https://")) return emptyList()
+        return request.beginGetCredentialOptions
+            .filterIsInstance<BeginGetPasswordOption>()
+            .map { it to asker }
+    }
+
+    /** Reads matching passkeys and password logins from an unlocked [device]. */
+    fun query(
+        device: Device,
+        passkeys: List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>>,
+        passwords: List<Pair<BeginGetPasswordOption, PasskeyAsker>>,
+    ): Queried = Queried(
+        passkeys = passkeys.map { (option, asker) -> runCatching { device.passkeySignIn(option.requestJson, asker.caller) }.getOrNull() },
+        passwords = passwords.map { (option, asker) ->
+            val offered = runCatching { device.offer(asker.requester.asked(), Asks.LOGIN).logins }.getOrDefault(emptyList())
+            val allowed = option.allowedUserIds
+            if (allowed.isEmpty()) offered else offered.filter { it.username in allowed }
+        },
+    )
+
+    /** Entries for every passkey and password login [found] names for its request. */
     fun response(
         context: Context,
-        asked: List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>>,
-        found: List<PasskeySignIn?>,
+        passkeys: List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>>,
+        passwords: List<Pair<BeginGetPasswordOption, PasskeyAsker>>,
+        found: Queried,
     ): BeginGetCredentialResponse {
         val apps = PasskeyApps(context)
-        return BeginGetCredentialResponse(
-            credentialEntries = asked.zip(found).flatMap { (request, signIn) ->
-                val asker = request.second
-                val app = asker.requester as? Requester.App
-                if (signIn == null || (app != null && !apps.allowed(app, signIn.rpId) && !asker.linkedTo(signIn.rpId))) {
-                    emptyList()
-                } else {
-                    signIn.passkeys.map { passkey ->
-                        val intent = Intent(context, PasskeyActivity::class.java)
-                            .setAction(PasskeyActivity.GET)
-                            .putExtra(PasskeyActivity.ITEM, passkey.itemId)
-                            .putExtra(PasskeyActivity.CREDENTIAL, passkey.credentialId)
-                        PublicKeyCredentialEntry(
-                            context,
-                            passkey.userName.ifEmpty { passkey.title },
-                            pending(context, intent),
-                            request.first,
-                            displayName = passkey.userDisplayName.takeIf { it.isNotEmpty() && it != passkey.userName },
-                        )
-                    }
+        val passkeyEntries: List<CredentialEntry> = passkeys.zip(found.passkeys).flatMap { (request, signIn) ->
+            val asker = request.second
+            val app = asker.requester as? Requester.App
+            if (signIn == null || (app != null && !apps.allowed(app, signIn.rpId) && !asker.linkedTo(signIn.rpId))) {
+                emptyList()
+            } else {
+                signIn.passkeys.map { passkey ->
+                    val intent = Intent(context, PasskeyActivity::class.java)
+                        .setAction(PasskeyActivity.GET)
+                        .putExtra(PasskeyActivity.ITEM, passkey.itemId)
+                        .putExtra(PasskeyActivity.CREDENTIAL, passkey.credentialId)
+                    PublicKeyCredentialEntry(
+                        context,
+                        passkey.userName.ifEmpty { passkey.title },
+                        pending(context, intent),
+                        request.first,
+                        displayName = passkey.userDisplayName.takeIf { it.isNotEmpty() && it != passkey.userName },
+                    )
                 }
-            },
-        )
+            }
+        }
+        val passwordEntries: List<CredentialEntry> = passwords.zip(found.passwords).flatMap { (request, logins) ->
+            logins.map { login ->
+                val intent = Intent(context, PasskeyActivity::class.java)
+                    .setAction(PasskeyActivity.GET_PASSWORD)
+                    .putExtra(PasskeyActivity.ITEM, login.id)
+                PasswordCredentialEntry.Builder(
+                    context,
+                    login.username.ifEmpty { login.title },
+                    pending(context, intent),
+                    request.first,
+                )
+                    .setDisplayName(login.title.takeIf { it.isNotEmpty() && it != login.username })
+                    .build()
+            }
+        }
+        return BeginGetCredentialResponse(credentialEntries = passkeyEntries + passwordEntries)
     }
 }

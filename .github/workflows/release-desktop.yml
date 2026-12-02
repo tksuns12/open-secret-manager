@@ -1,0 +1,144 @@
+# Builds the desktop app's installers for macOS (arm64 DMG), Linux (amd64 .deb),
+# and Windows (x64 NSIS) in parallel on request: run it on a release tag,
+#
+#   gh workflow run release-desktop.yml --ref desktop-v<version>
+#
+# Unsigned: no signing keys live in CI (macOS is ad-hoc signed, Windows
+# SmartScreen warns, Linux .deb is unsigned). Each platform's installer, its
+# SHA-256, and what built it are uploaded as run artifacts for 7 days; a signed
+# macOS release can still be built locally with scripts/release-macos.sh and
+# compared via app-contents.sha256.
+name: Desktop release builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (arm64 DMG)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && rustc --version && cargo --version
+      - name: Build macOS disk image
+        run: |
+          scripts/release-macos.sh
+          short=$(git rev-parse --short HEAD)
+          mkdir -p out
+          cp "dist/macos/$short"/*.dmg out/
+          cp "dist/macos/$short/app-contents.sha256" out/
+          cp "dist/macos/$short/SHA256SUMS" out/SHA256SUMS-macos
+          {
+            cat "dist/macos/$short/build-info.txt"
+            echo "ref $GITHUB_REF"
+            echo "run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > out/build-info-macos.txt
+          cat out/build-info-macos.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-secret-manager-macos-arm64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux (amd64 .deb)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - name: Install Tauri Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && rustc --version && cargo --version
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/desktop
+      - name: Build Linux .deb package
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          (cd apps/desktop && npm run tauri:build -- --bundles deb -- --locked)
+          mkdir -p out
+          cp apps/desktop/src-tauri/target/release/bundle/deb/*.deb out/
+          (cd out && shasum -a 256 -- *.deb > SHA256SUMS-linux)
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "ref: $GITHUB_REF"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "runner image: $ImageOS $ImageVersion"
+            echo "rustc: $(rustc --version)"
+            echo "cargo: $(cargo --version)"
+            echo "node: $(node --version)"
+            echo "sha256: $(cat out/SHA256SUMS-linux)"
+          } > out/build-info-linux.txt
+          cat out/build-info-linux.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-secret-manager-linux-amd64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows (x64 NSIS)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && rustc --version && cargo --version
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/desktop
+      - run: npm run tauri:build -- --bundles nsis -- --locked
+        working-directory: apps/desktop
+      - name: Name it, sum it, and record what built it
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $built = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis -Filter *.exe
+          if ($built.Count -ne 1) { throw "expected one installer, found $($built.Count)" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          $name = "Open-Secret-Manager-$version-windows-x64-setup.exe"
+          Copy-Item $built[0].FullName "out/$name"
+          $sum = (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$PWD/out/SHA256SUMS-windows", "$sum  $name`n")
+          $info = @(
+            "commit: $env:GITHUB_SHA",
+            "ref: $env:GITHUB_REF",
+            "run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
+            "runner image: $env:ImageOS $env:ImageVersion",
+            "rustc: $(rustc --version)",
+            "cargo: $(cargo --version)",
+            "node: $(node --version)",
+            "sha256: $sum  $name"
+          )
+          [System.IO.File]::WriteAllText("$PWD/out/build-info-windows.txt", ($info -join "`n") + "`n")
+          Get-Content out/build-info-windows.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-secret-manager-windows-x64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7

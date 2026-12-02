@@ -268,6 +268,13 @@ From a commit with nothing uncommitted:
    `SHA256SUMS`, and `build-info-windows.txt` (the commit, the toolchains, and
    the run that made it). It is built by GitHub's machine, not the
    maintainer's, and the two builds are not compared.
+6. Multi-platform CI release builds (since 2026-12-02): `.github/workflows/release-desktop.yml`
+   builds unsigned macOS (arm64 DMG via `scripts/release-macos.sh`, including
+   `app-contents.sha256`), Linux (amd64 `.deb` on `ubuntu-22.04`), and Windows
+   (x64 NSIS on `windows-latest`) in parallel on request (`gh workflow run
+   release-desktop.yml --ref desktop-v<version>`), each with pinned Node
+   `24.21.0`, Rust `1.95.0`, `--locked`, SHA-256 sums, and `build-info-*.txt`
+   artifacts (keeping `permissions: contents: read` and zero signing keys in CI).
 
 The builds pin what they can: the lockfiles (`--locked`, `npm ci`), the
 Rust and Node versions in the Linux image, and `SOURCE_DATE_EPOCH` from the

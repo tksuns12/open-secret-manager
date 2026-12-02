@@ -22,6 +22,7 @@ fn draft(title: &str, kind: ItemKind) -> ItemDraft {
         url: " https://forum.example.test ".into(),
         notes: String::new(),
         favorite: false,
+        tags: Vec::new(),
         password: Some("first password".into()),
         one_time_code_secret: None,
         card: None,
@@ -428,6 +429,7 @@ fn an_edit_that_met_a_change_made_elsewhere_is_put_on_top_of_it_keeping_what_was
         url: read.url.clone(),
         notes: read.notes.clone(),
         favorite: read.favorite,
+        tags: read.tags.clone(),
         password: None,
         one_time_code_secret: None,
         card: None,
@@ -737,6 +739,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
                 url: bank.url,
                 notes: "edited on a phone".into(),
                 favorite: bank.favorite,
+                tags: bank.tags,
                 password: None,
                 one_time_code_secret: None,
                 card: None,
@@ -760,6 +763,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
         url: String::new(),
         notes: String::new(),
         favorite: false,
+        tags: Vec::new(),
         password: None,
         one_time_code_secret: None,
         card,
@@ -1210,6 +1214,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
             url: "https://other.test".into(),
             notes: String::new(),
             favorite: false,
+            tags: Vec::new(),
             password: Some("pw".into()),
             one_time_code_secret: None,
             card: None,
@@ -1238,6 +1243,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
                 url: url.into(),
                 notes: String::new(),
                 favorite: false,
+                tags: Vec::new(),
                 password: Some("pw".into()),
                 one_time_code_secret: None,
                 card: None,
@@ -1464,6 +1470,7 @@ fn ios_passkey_creation_and_assertion_verify_end_to_end() {
             url: "https://other.test".into(),
             notes: String::new(),
             favorite: false,
+            tags: Vec::new(),
             password: Some("pw".into()),
             one_time_code_secret: None,
             card: None,
@@ -1661,4 +1668,50 @@ fn password_health_names_the_weak_and_the_shared_without_a_password() {
     );
     let after = device.password_health().unwrap();
     assert!(!after.reused.iter().any(|set| set.ids == together));
+}
+
+#[test]
+fn mobile_tags_round_trip_and_rebase_across_concurrent_edits() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    device.unlock(PASSWORD.into()).unwrap();
+
+    let mut created_draft = draft("Tagged Login", ItemKind::Login);
+    created_draft.tags = vec![" Work ".into(), "dev".into(), "work".into(), "".into()];
+    let id = device.create_item(created_draft.clone()).unwrap();
+
+    let detail = device.item(id.clone()).unwrap();
+    assert_eq!(detail.tags, vec!["Work", "dev"]);
+    let summary = device
+        .items()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert_eq!(summary.tags, vec!["Work", "dev"]);
+
+    // Another device edits tags concurrently; local edit that did not touch tags rebases cleanly.
+    let mut remote = created_draft.clone();
+    remote.password = None;
+    remote.tags = vec!["Work".into(), "ops".into()];
+    device
+        .update_item(id.clone(), detail.revision.clone(), remote)
+        .unwrap();
+
+    let mut local = created_draft;
+    local.password = None;
+    local.username = "updated@example.test".into();
+    let rebased = device
+        .rebase_edit(id.clone(), detail.revision, local)
+        .unwrap();
+    assert_eq!(rebased.changed_elsewhere, vec!["tags"]);
+    assert_eq!(rebased.draft.username, "updated@example.test");
+    assert_eq!(rebased.draft.tags, vec!["Work", "ops"]);
+
+    device
+        .update_item(id.clone(), rebased.revision, rebased.draft)
+        .unwrap();
+    let final_detail = device.item(id).unwrap();
+    assert_eq!(final_detail.username, "updated@example.test");
+    assert_eq!(final_detail.tags, vec!["Work", "ops"]);
 }

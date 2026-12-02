@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The passkey provider's settings in Android's Credential Manager: passkeys
-     only, since passwords stay with autofill; the app's own screens are its
-     settings. -->
+<!-- The credential provider's settings in Android's Credential Manager:
+     passkeys and passwords; the app's own screens are its settings. -->
 <credential-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsSubtitle="@string/passkey_provider_subtitle"
     android:settingsActivity="org.opensecretmanager.app.MainActivity">
     <capabilities>
         <capability name="androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL" />
+        <capability name="android.credentials.TYPE_PASSWORD_CREDENTIAL" />
     </capabilities>
 </credential-provider>

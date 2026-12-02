@@ -85,6 +85,7 @@ class ChromeTest {
                         url = origin, notes = "", favorite = false, password = "site-pass-1",
                         oneTimeCodeSecret = CODE_SECRET,
                         card = null,
+                        tags = emptyList(),
                     ),
                 )
             }

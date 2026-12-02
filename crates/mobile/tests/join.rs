@@ -458,6 +458,7 @@ fn draft(title: &str, username: &str, password: Option<&str>) -> ItemDraft {
         url: format!("https://{}.example.test", title.to_lowercase()),
         notes: String::new(),
         favorite: false,
+        tags: Vec::new(),
         password: password.map(Into::into),
         one_time_code_secret: None,
         card: None,

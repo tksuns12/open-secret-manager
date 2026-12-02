@@ -20,6 +20,8 @@ export type VaultEntry = {
   brand?: string | null;
   /** How many passkeys a login holds. */
   passkeys?: number;
+  /** Owner-assigned tags for grouping and filtering. */
+  tags?: string[];
 };
 
 /** A login's passkey, by site and account: its key is never sent here. */
@@ -47,6 +49,7 @@ export type EntryDetail = {
   fields: string[];
   card?: CardDetail | null;
   passkeys?: PasskeySummary[];
+  tags: string[];
   revision: string;
 };
 
@@ -189,6 +192,8 @@ export type EntryInput = {
   totpSecret?: string;
   /** For a card only. */
   card?: CardInput;
+  /** Owner-assigned tags; omitted keeps the stored tags. */
+  tags?: string[];
 };
 
 /** One side of a conflict. Secrets are never included. */

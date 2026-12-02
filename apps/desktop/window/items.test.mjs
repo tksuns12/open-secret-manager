@@ -721,3 +721,41 @@ test("settings can toggle copying one-time codes after filling a login", async (
   assert.equal(await toggle.isChecked(), true);
   assert.deepEqual(errors, []);
 });
+
+test("items can be tagged, filtered by tag chip, and found by tag in search", async () => {
+  const { page, errors } = await window.open();
+  const tagBar = page.getByRole("group", { name: "Filter by tag" });
+  await tagBar.getByRole("button", { name: "#finance" }).click();
+  assert.deepEqual(await titles(page), ["Banking — checking", "Everyday card"]);
+  // Clicking the active tag chip clears the tag filter.
+  await tagBar.getByRole("button", { name: "#finance" }).click();
+  assert.equal((await titles(page)).length, 6);
+
+  // Searching matches tags as well as titles/usernames/websites.
+  await page.getByLabel("Search vault").fill("dev");
+  assert.deepEqual(await titles(page), ["Proton Mail", "GitHub"]);
+  await page.getByLabel("Search vault").fill("");
+
+  // Creating an item with tags shows them in detail and adds them to the filter bar.
+  const editor = page.locator(".entry-editor");
+  await page.getByRole("button", { name: /New item/ }).click();
+  await editor.getByLabel("Title").fill("Cloud Console");
+  await editor.getByLabel("Tags").fill("infra, work, INFRA");
+  await editor.getByRole("button", { name: "Create item" }).click();
+  await page.locator(".entry-row.selected", { hasText: "Cloud Console" }).waitFor();
+  const detailTags = page.locator(".record-tags .tag-chip");
+  assert.deepEqual(await detailTags.allTextContents(), ["#infra", "#work"]);
+  await tagBar.getByRole("button", { name: "#infra" }).click();
+  assert.deepEqual(await titles(page), ["Cloud Console"]);
+
+  // Editing tags updates the item and removes unused tags from the filter bar.
+  await page.getByRole("button", { name: /Edit$/ }).click();
+  assert.equal(await editor.getByLabel("Tags").inputValue(), "infra, work");
+  await editor.getByLabel("Tags").fill("ops");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await page.locator(".record-tags .tag-chip", { hasText: "#ops" }).waitFor();
+  assert.equal(await tagBar.getByRole("button", { name: "#infra" }).count(), 0);
+  await tagBar.getByRole("button", { name: "#ops" }).click();
+  assert.deepEqual(await titles(page), ["Cloud Console"]);
+  assert.deepEqual(errors, []);
+});

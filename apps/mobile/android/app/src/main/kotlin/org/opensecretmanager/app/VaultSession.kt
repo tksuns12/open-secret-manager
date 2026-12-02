@@ -898,6 +898,13 @@ class VaultSession(private val context: Context, private val folder: File) {
         }, done)
 
     /**
+     * For Android's Credential Manager list while the vault is unlocked: reads
+     * passkeys and/or passwords requested by [read], returning null while the
+     * vault is locked so nothing about the vault is revealed.
+     */
+    fun <T> offeredCredentials(read: (Device) -> T, done: (T?) -> Unit) = offer(read, done)
+
+    /**
      * Runs [work] with the device, as every call is, for a passkey's
      * request; then, on the main thread, [done] with what it gave or how it
      * failed, which the passkey screen tells the app that asked.
