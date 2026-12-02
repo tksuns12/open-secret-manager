@@ -1,0 +1,1 @@
+Adds Android 14+ Credential Manager password save and sign-in, live TOTP countdown codes, a 2FA otpauth:// QR code scanner, and item tags with tag filtering and search.

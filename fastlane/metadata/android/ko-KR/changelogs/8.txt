@@ -1,0 +1,1 @@
+Android 14+ Credential Manager 비밀번호 저장 및 로그인, 실시간 TOTP 카운트다운 코드, 2FA otpauth:// QR 코드 스캐너, 항목 태그 지정·필터·검색 기능을 추가했습니다.
