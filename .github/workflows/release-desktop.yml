@@ -76,9 +76,14 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           (cd apps/desktop && npm run tauri:build -- --bundles deb -- --locked)
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
           mkdir -p out
-          cp apps/desktop/src-tauri/target/release/bundle/deb/*.deb out/
-          (cd out && shasum -a 256 -- *.deb > SHA256SUMS-linux)
+          deb=$(find apps/desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -print)
+          count=$(printf '%s\n' "$deb" | grep -c .)
+          if [ "$count" -ne 1 ]; then echo "expected one .deb, found $count" >&2; exit 1; fi
+          name="Open-Secret-Manager-$version-linux-amd64.deb"
+          cp "$deb" "out/$name"
+          (cd out && shasum -a 256 -- "$name" > SHA256SUMS-linux)
           {
             echo "commit: $GITHUB_SHA"
             echo "ref: $GITHUB_REF"

@@ -1,0 +1,92 @@
+# Automated Linux and macOS checks on every push to main and pull request,
+# complementing .github/workflows/windows.yml so all three desktop platforms
+# are verified automatically.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (format, clippy, Rust, extension, policy)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - name: Install Linux desktop and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
+            dbus xvfb xclip
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+      - name: Shell syntax and Rust formatting
+        run: |
+          for script in scripts/*.sh apps/mobile/*/*.sh; do sh -n "$script"; done
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all -- --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+      - name: Build desktop frontend
+        working-directory: apps/desktop
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
+      - name: Clippy with warnings as errors
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --workspace --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path fuzz/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - name: Shared crates tests
+        run: cargo test --workspace --all-targets --locked
+      - name: Desktop and Linux session tests
+        run: xvfb-run -a cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --workspace --locked
+      - name: Browser extension tests and build
+        run: |
+          (cd apps/browser-extension && npm ci --no-audit --no-fund && npm run typecheck && npm test && npm run build)
+          node --test scripts/publish-extension.test.mjs
+      - name: Offline dependency policy
+        run: node scripts/dependencies.mjs --offline
+
+  macos:
+    name: macOS (Rust, session, WebKit window tests)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+      - name: Build desktop frontend and run WebKit window tests
+        working-directory: apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install webkit
+          npm run typecheck
+          npm run build
+          npm run test:window
+      - name: Shared crates tests
+        run: cargo test --workspace --all-targets --locked
+      - name: Desktop and macOS session tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --workspace --locked
