@@ -390,6 +390,7 @@ pub async fn reset_password<R: Runtime>(
         if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
             state.rows_seen.check(vault);
         }
+        state.biometric.disable(&state.path);
     }
     crate::idle::arm_backstop(&app);
     // As after any unlock: membership first, then what arrived while locked.

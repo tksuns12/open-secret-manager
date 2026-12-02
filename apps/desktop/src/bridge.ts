@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -50,6 +50,14 @@ const previewDevices: DevicesInfo = {
 let previewRelay: DevicesInfo["relay"] = null;
 /** Whether the preview was unlocked with the password that stands for items that cannot all be read. */
 let previewUnreadable = false;
+/** Preview state for desktop biometric unlock (`?biometric`, `?biometric-enabled`, `?biometric-invalidated`, `?biometric-cancelled`). */
+let previewBiometric: BiometricUnlockStatus = previewAsks("biometric") || previewAsks("biometric-enabled") || previewAsks("biometric-invalidated") || previewAsks("biometric-cancelled")
+  ? {
+    available: true,
+    enabled: previewAsks("biometric-enabled") || previewAsks("biometric-invalidated") || previewAsks("biometric-cancelled"),
+    label: new URLSearchParams(globalThis.location?.search).get("biometric") === "windows" ? "Windows Hello" : "Touch ID",
+  }
+  : { available: false, enabled: false, label: null };
 
 let previewEntries: VaultEntry[] = ([
   { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true, tags: ["personal"] },
@@ -557,6 +565,7 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) { await invoke("change_password", { currentPassword, newPassword }); return; }
     if (newPassword.length < 12) throw Object.assign(new Error("use at least 12 characters for this device password"), { code: "invalid_item" });
+    previewBiometric = { ...previewBiometric, enabled: false };
   },
   resetDevice: () => nativeOnly("reset_device"),
   leaveVault: (password) => nativeOnly("leave_vault", { password }),
@@ -755,6 +764,37 @@ export const bridge: DesktopBridge = {
     if (invoke) return (await invoke("set_copy_totp_on_fill", { enabled })) as Settings;
     previewSettings = { ...previewSettings, copyTotpOnFill: enabled };
     return previewSettings;
+  },
+  async biometricUnlockStatus() {
+    const invoke = native();
+    if (invoke) return (await invoke("biometric_unlock_status")) as BiometricUnlockStatus;
+    return { ...previewBiometric };
+  },
+  async enableBiometricUnlock(password) {
+    const invoke = native();
+    if (invoke) return (await invoke("enable_biometric_unlock", { password })) as BiometricUnlockStatus;
+    if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
+    if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    previewBiometric = { ...previewBiometric, enabled: true };
+    return { ...previewBiometric };
+  },
+  async disableBiometricUnlock() {
+    const invoke = native();
+    if (invoke) return (await invoke("disable_biometric_unlock")) as BiometricUnlockStatus;
+    previewBiometric = { ...previewBiometric, enabled: false };
+    return { ...previewBiometric };
+  },
+  async unlockWithBiometrics() {
+    const invoke = native();
+    if (invoke) { await invoke("unlock_with_biometrics"); return; }
+    if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
+    if (!previewBiometric.enabled) throw { code: "biometric_disabled", message: `${previewBiometric.label ?? "Biometric"} unlock is not enabled for this vault` };
+    if (previewAsks("biometric-cancelled")) throw { code: "biometric_cancelled", message: `${previewBiometric.label ?? "Biometric"} was cancelled` };
+    if (previewAsks("biometric-invalidated")) {
+      previewBiometric = { ...previewBiometric, enabled: false };
+      throw { code: "biometric_invalidated", message: `enrolled biometrics changed · unlock with your vault password to turn ${previewBiometric.label ?? "biometric"} back on` };
+    }
+    previewUnreadable = false;
   },
   async appVersion() {
     const invoke = native();

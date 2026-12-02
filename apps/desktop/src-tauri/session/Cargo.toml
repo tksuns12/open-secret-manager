@@ -15,10 +15,10 @@ unsafe_op_in_unsafe_fn = "deny"
 block2 = "0.6.2"
 libc = "0.2"
 objc2 = "0.6.4"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSString", "NSArray", "NSDictionary", "NSValue", "NSRunLoop", "NSDate"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSString", "NSArray", "NSData", "NSDictionary", "NSError", "NSValue", "NSRunLoop", "NSDate"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSPasteboard", "NSPasteboardItem"] }
-# The owner's check for a passkey: Touch ID, or the Mac's password.
-objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
+# The owner's check for passkeys and biometric vault unlock: Touch ID, or the Mac's password.
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LABiometryType", "LAContext", "LAError"] }
 
 # logind over D-Bus, through the libdbus binding the windowing already
 # links on Linux; and a clipboard this process keeps serving. Under a

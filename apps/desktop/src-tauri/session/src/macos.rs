@@ -12,7 +12,7 @@ use objc2_foundation::{
     NSArray, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString,
 };
 
-use crate::Away;
+use crate::{Away, BiometricKind, BiometricOutcome};
 
 type OnAway = Arc<dyn Fn(Away) + Send + Sync>;
 
@@ -187,6 +187,19 @@ pub(crate) fn clear_if_unchanged(pasteboard: &NSPasteboard, change: isize) {
     });
 }
 
+pub(crate) fn clear_last_general() {
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(change) = last.take() {
+        autoreleasepool(|_| {
+            let pasteboard = NSPasteboard::generalPasteboard();
+            if pasteboard.changeCount() == change {
+                pasteboard.clearContents();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn clear_last(pasteboard: &NSPasteboard) {
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(change) = last.take() {
@@ -196,6 +209,127 @@ pub(crate) fn clear_last(pasteboard: &NSPasteboard) {
             }
         });
     }
+}
+
+/// Maps a macOS `LAError` code to a [`BiometricOutcome`].
+fn map_la_error(code: objc2_foundation::NSInteger) -> BiometricOutcome {
+    use objc2_local_authentication::LAError;
+    if code == LAError::UserCancel.0
+        || code == LAError::UserFallback.0
+        || code == LAError::AppCancel.0
+        || code == LAError::SystemCancel.0
+        || code == LAError::NotInteractive.0
+    {
+        BiometricOutcome::Cancelled
+    } else if code == LAError::BiometryLockout.0 {
+        BiometricOutcome::LockedOut
+    } else if code == LAError::BiometryNotAvailable.0
+        || code == LAError::BiometryNotEnrolled.0
+        || code == LAError::PasscodeNotSet.0
+    {
+        BiometricOutcome::Unavailable
+    } else {
+        BiometricOutcome::Failed
+    }
+}
+
+/// Whether Touch ID (or Face ID) is enrolled on this Mac for biometric vault
+/// unlock. Keeps returning `Some` during temporary biometric lockout so the
+/// lock screen still surfaces a clear message instead of silently hiding it.
+pub(crate) fn biometric_unlock_kind() -> Option<BiometricKind> {
+    use objc2_local_authentication::{LABiometryType, LAContext, LAError, LAPolicy};
+    autoreleasepool(|_| {
+        // SAFETY: fresh context queried on this thread.
+        let context = unsafe { LAContext::new() };
+        // SAFETY: `canEvaluatePolicy_error` populates `biometryType`.
+        let available = match unsafe {
+            context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
+        } {
+            Ok(()) => true,
+            Err(error) => error.code() == LAError::BiometryLockout.0,
+        };
+        if !available {
+            return None;
+        }
+        // SAFETY: `biometryType` is valid after `canEvaluatePolicy_error`.
+        match unsafe { context.biometryType() } {
+            LABiometryType::TouchID => Some(BiometricKind::TouchId),
+            LABiometryType::FaceID => Some(BiometricKind::FaceId),
+            _ => None,
+        }
+    })
+}
+
+/// Prompts strictly for biometrics (`DeviceOwnerAuthenticationWithBiometrics`,
+/// never silently falling back to the Mac login password) and returns the
+/// `evaluatedPolicyDomainState` on success so enrollment changes invalidate
+/// stored unlock records.
+pub(crate) fn verify_biometric(reason: &str) -> BiometricOutcome {
+    use std::sync::mpsc;
+
+    use objc2::runtime::Bool;
+    use objc2_foundation::NSError;
+    use objc2_local_authentication::{LAContext, LAPolicy};
+
+    if reason.trim().is_empty() {
+        return BiometricOutcome::Failed;
+    }
+    autoreleasepool(|_| {
+        // SAFETY: fresh context used solely for this verification.
+        let context = unsafe { LAContext::new() };
+        // Require a fresh biometric match (never reuse an earlier unlock) and
+        // label the fallback button so clicking it returns `UserFallback`.
+        unsafe {
+            context.setTouchIDAuthenticationAllowableReuseDuration(0.0);
+            context.setLocalizedFallbackTitle(Some(&NSString::from_str("Use vault password")));
+        }
+        if let Err(error) = unsafe {
+            context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
+        } {
+            return map_la_error(error.code());
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<BiometricOutcome>(1);
+        let reply_tx = Mutex::new(Some(tx));
+        let reply_ctx = Mutex::new(Some(SendContext(context.clone())));
+        let reply = RcBlock::new(move |passed: Bool, error: *mut NSError| {
+            autoreleasepool(|_| {
+                let ctx = reply_ctx.lock().ok().and_then(|mut slot| slot.take());
+                let outcome = if passed.as_bool() && error.is_null() {
+                    #[allow(deprecated)]
+                    let domain_state = ctx
+                        .as_ref()
+                        // SAFETY: `evaluatedPolicyDomainState` is populated
+                        // immediately after biometric evaluation succeeds.
+                        .and_then(|ctx| unsafe { ctx.0.evaluatedPolicyDomainState() })
+                        .map(|data| data.to_vec())
+                        .filter(|bytes| !bytes.is_empty());
+                    BiometricOutcome::Verified { domain_state }
+                } else if !error.is_null() {
+                    // SAFETY: LocalAuthentication passes a valid `NSError*`
+                    // for the duration of the reply block on failure.
+                    let code = unsafe { (*error).code() };
+                    map_la_error(code)
+                } else {
+                    BiometricOutcome::Failed
+                };
+                if let Some(tx) = reply_tx.lock().ok().and_then(|mut slot| slot.take()) {
+                    let _ = tx.send(outcome);
+                }
+            });
+        });
+
+        // SAFETY: `reply` captures only `Send + Sync` state and runs once on a
+        // system queue.
+        unsafe {
+            context.evaluatePolicy_localizedReason_reply(
+                LAPolicy::DeviceOwnerAuthenticationWithBiometrics,
+                &NSString::from_str(reason),
+                &reply,
+            );
+        }
+        rx.recv().unwrap_or(BiometricOutcome::Failed)
+    })
 }
 
 /// Whether the system can check the owner here: Touch ID, or the Mac's
@@ -399,5 +533,55 @@ mod tests {
             "/Volumes/NoSuchOsmTestDisk/Apps/osm-native-host"
         )));
         assert!(!is_read_only_mount(std::env::temp_dir().as_path()));
+    }
+
+    #[test]
+    fn la_error_codes_map_to_expected_biometric_outcomes() {
+        use objc2_local_authentication::LAError;
+        assert_eq!(
+            map_la_error(LAError::UserCancel.0),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_la_error(LAError::UserFallback.0),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_la_error(LAError::SystemCancel.0),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_la_error(LAError::AppCancel.0),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_la_error(LAError::NotInteractive.0),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_la_error(LAError::BiometryLockout.0),
+            BiometricOutcome::LockedOut
+        );
+        assert_eq!(
+            map_la_error(LAError::BiometryNotAvailable.0),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_la_error(LAError::BiometryNotEnrolled.0),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_la_error(LAError::PasscodeNotSet.0),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_la_error(LAError::AuthenticationFailed.0),
+            BiometricOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn biometric_availability_query_does_not_panic() {
+        let _kind = biometric_unlock_kind();
     }
 }

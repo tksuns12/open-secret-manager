@@ -93,6 +93,7 @@ mod tests {
                     crate::rows_seen::MemoryRowsSeen::default(),
                 )),
                 health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
+                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
             })
             .build(mock_context(noop_assets()))
             .unwrap();

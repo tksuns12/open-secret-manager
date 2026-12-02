@@ -4,7 +4,7 @@ use arboard::SetExtWindows;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::Away;
+use crate::{Away, BiometricKind, BiometricOutcome};
 
 type OnAway = Arc<dyn Fn(Away) + Send + Sync>;
 
@@ -301,6 +301,77 @@ fn find_owner_window() -> Option<usize> {
     (search.found != 0).then_some(search.found)
 }
 
+/// Whether Windows Hello (`UserConsentVerifier`) is available for vault unlock.
+pub(crate) fn biometric_unlock_kind() -> Option<BiometricKind> {
+    can_check_owner().then_some(BiometricKind::WindowsHello)
+}
+
+fn map_hello_result(
+    result: windows::Security::Credentials::UI::UserConsentVerificationResult,
+) -> BiometricOutcome {
+    use windows::Security::Credentials::UI::UserConsentVerificationResult;
+    match result {
+        UserConsentVerificationResult::Verified => {
+            BiometricOutcome::Verified { domain_state: None }
+        }
+        UserConsentVerificationResult::Canceled => BiometricOutcome::Cancelled,
+        UserConsentVerificationResult::RetriesExhausted => BiometricOutcome::LockedOut,
+        UserConsentVerificationResult::DeviceNotPresent
+        | UserConsentVerificationResult::NotConfiguredForUser
+        | UserConsentVerificationResult::DisabledByPolicy => BiometricOutcome::Unavailable,
+        _ => BiometricOutcome::Failed,
+    }
+}
+
+/// Prompts Windows Hello (`UserConsentVerifier`) attached to our foreground
+/// window when present and blocks on a dedicated MTA thread until finished.
+pub(crate) fn verify_biometric(reason: &str) -> BiometricOutcome {
+    use core::ffi::c_void;
+    use windows::core::HSTRING;
+    use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+    use windows::Win32::{Foundation::HWND, System::WinRT::IUserConsentVerifierInterop};
+    use windows_future::IAsyncOperation;
+
+    if reason.trim().is_empty() {
+        return BiometricOutcome::Failed;
+    }
+
+    let reason = reason.to_owned();
+    let owner_hwnd = find_owner_window();
+    let Ok(handle) = std::thread::Builder::new()
+        .name("osm-hello-unlock".into())
+        .spawn(move || {
+            let Some(_com) = ComGuard::init_mta() else {
+                return BiometricOutcome::Failed;
+            };
+            let message = HSTRING::from(&reason);
+            let started = owner_hwnd
+                .and_then(|raw| {
+                    let interop =
+                        windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>(
+                        )
+                        .ok()?;
+                    // SAFETY: `raw` is a visible top-level HWND owned by this
+                    // process and `message` is a valid HSTRING.
+                    unsafe {
+                        interop.RequestVerificationForWindowAsync::<IAsyncOperation<
+                            UserConsentVerificationResult,
+                        >>(HWND(raw as *mut c_void), &message)
+                    }
+                    .ok()
+                })
+                .or_else(|| UserConsentVerifier::RequestVerificationAsync(&message).ok());
+            match started.and_then(|op| op.get().ok()) {
+                Some(result) => map_hello_result(result),
+                None => BiometricOutcome::Failed,
+            }
+        })
+    else {
+        return BiometricOutcome::Failed;
+    };
+    handle.join().unwrap_or(BiometricOutcome::Failed)
+}
+
 /// Whether Windows Hello (`UserConsentVerifier`) is available for the current user.
 pub(crate) fn can_check_owner() -> bool {
     use windows::Security::Credentials::UI::{
@@ -485,6 +556,40 @@ mod tests {
     #[test]
     fn can_check_owner_answers_without_panicking() {
         let _available: bool = can_check_owner();
+        let _kind: Option<BiometricKind> = biometric_unlock_kind();
+    }
+
+    #[test]
+    fn hello_verification_results_map_to_expected_biometric_outcomes() {
+        use windows::Security::Credentials::UI::UserConsentVerificationResult;
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::Verified),
+            BiometricOutcome::Verified { domain_state: None }
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::Canceled),
+            BiometricOutcome::Cancelled
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::RetriesExhausted),
+            BiometricOutcome::LockedOut
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::DeviceNotPresent),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::NotConfiguredForUser),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::DisabledByPolicy),
+            BiometricOutcome::Unavailable
+        );
+        assert_eq!(
+            map_hello_result(UserConsentVerificationResult::DeviceBusy),
+            BiometricOutcome::Failed
+        );
     }
 
     #[test]

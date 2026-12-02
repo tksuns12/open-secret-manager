@@ -1998,6 +1998,7 @@ pub async fn recover_vault<R: Runtime>(
                 message: error.to_string(),
             })??;
         state.rows_seen.keep_up(&recovered);
+        state.biometric.disable(&state.path);
         *vault = Some(recovered);
         archive
     };
@@ -2133,6 +2134,7 @@ pub async fn restore<R: Runtime>(
         }
     });
     // The new vault's control plane starts with this device alone.
+    state.biometric.disable(&state.path);
     after_create(app).await;
     let _ = app.emit("vault-changed", ());
     let _ = app.emit("devices-changed", ());
@@ -2182,6 +2184,7 @@ pub async fn put_unreadable_away<R: Runtime>(
         archive_vault_files(&state.path, true).map_err(storage_error)
     })?;
     drop((vault, invitations, peers));
+    state.biometric.disable(&state.path);
     let _ = app.emit("devices-changed", ());
     Ok(archive.to_string_lossy().into_owned())
 }
@@ -2245,6 +2248,7 @@ async fn put_copy_away<R: Runtime>(
     .await;
     net.resetting.store(false, Ordering::SeqCst);
     let archive = result?;
+    state.biometric.disable(&state.path);
     net.clear_removed();
     update_status(app, |status| {
         *status = SyncStatus {
@@ -2888,6 +2892,7 @@ async fn finish_join<R: Runtime>(
             message: error.to_string(),
         })??;
         state.rows_seen.keep_up(&enrolled);
+        state.biometric.disable(&state.path);
         *vault = Some(enrolled);
     }
     Ok(())

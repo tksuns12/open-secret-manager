@@ -127,6 +127,76 @@ pub fn watch_system_notification(
     macos::observe_system(name, away, std::sync::Arc::new(on_away));
 }
 
+/// Which OS biometric or platform verifier can unlock the vault on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BiometricKind {
+    TouchId,
+    FaceId,
+    WindowsHello,
+}
+
+impl BiometricKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TouchId => "Touch ID",
+            Self::FaceId => "Face ID",
+            Self::WindowsHello => "Windows Hello",
+        }
+    }
+}
+
+/// Result of prompting the OS biometric / Windows Hello verifier for vault unlock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BiometricOutcome {
+    /// Verification succeeded. `domain_state` carries the OS biometric
+    /// enrollment digest when provided (macOS `evaluatedPolicyDomainState`),
+    /// so adding or removing enrolled biometrics invalidates saved unlock data.
+    Verified { domain_state: Option<Vec<u8>> },
+    /// The owner dismissed the prompt or chose to enter the vault password.
+    Cancelled,
+    /// Biometric authentication is locked out after too many failed attempts.
+    LockedOut,
+    /// Biometric authentication is unavailable or not configured on this device.
+    Unavailable,
+    /// Another verification error occurred.
+    Failed,
+}
+
+/// Whether this computer supports biometric / Windows Hello vault unlock:
+/// macOS Touch ID (biometrics-only policy) or Windows Hello (`UserConsentVerifier`).
+pub fn biometric_unlock_kind() -> Option<BiometricKind> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::biometric_unlock_kind()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::biometric_unlock_kind()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Prompts the OS biometric / Windows Hello verifier with `reason` and blocks
+/// until verification finishes. Call from a blocking worker thread.
+pub fn verify_biometric(reason: &str) -> BiometricOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        macos::verify_biometric(reason)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::verify_biometric(reason)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = reason;
+        BiometricOutcome::Unavailable
+    }
+}
+
 /// Whether this system can check that the owner is at the computer, for a
 /// site that asks a passkey to verify its user: on macOS, Touch ID or the
 /// Mac's password; on Windows, Windows Hello (`UserConsentVerifier`).
@@ -246,7 +316,7 @@ pub fn copy_secret(text: &str) -> Option<Copied> {
 /// put there.
 pub fn clear_last_secret() {
     #[cfg(target_os = "macos")]
-    macos::clear_last(&objc2_app_kit::NSPasteboard::generalPasteboard());
+    macos::clear_last_general();
     #[cfg(target_os = "linux")]
     linux::clear(None);
     #[cfg(target_os = "windows")]
@@ -281,6 +351,20 @@ mod owner_check_tests {
             let guard = check_owner(empty, move |ok| tx.send(ok).unwrap());
             assert!(!rx.recv().unwrap());
             guard.cancel();
+        }
+    }
+
+    #[test]
+    fn empty_biometric_reason_fails_closed_on_every_platform() {
+        for empty in ["", "   "] {
+            let outcome = verify_biometric(empty);
+            assert!(
+                matches!(
+                    outcome,
+                    BiometricOutcome::Failed | BiometricOutcome::Unavailable
+                ),
+                "unexpected outcome for empty reason: {outcome:?}"
+            );
         }
     }
 }

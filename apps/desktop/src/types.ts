@@ -157,6 +157,13 @@ export type UpdateCheck = {
   publishedAt: string | null;
 };
 
+/** Status of Touch ID / Face ID / Windows Hello vault unlock on this computer. */
+export type BiometricUnlockStatus = {
+  available: boolean;
+  enabled: boolean;
+  label: string | null;
+};
+
 /** What the owner sets on this device. */
 export type Settings = {
   /** Minutes without activity before the window locks the vault: 1, 5, 15, 60, or 240. */
@@ -605,6 +612,14 @@ export type DesktopBridge = {
   setAutoLock: (minutes: number) => Promise<Settings>;
   setGenerator: (choice: GeneratorChoice) => Promise<Settings>;
   setCopyTotpOnFill: (enabled: boolean) => Promise<Settings>;
+  /** Whether Touch ID / Face ID / Windows Hello vault unlock is available and enabled for this vault. */
+  biometricUnlockStatus: () => Promise<BiometricUnlockStatus>;
+  /** Verifies `password` and prompts OS biometrics to enable biometric vault unlock. */
+  enableBiometricUnlock: (password: string) => Promise<BiometricUnlockStatus>;
+  /** Removes the stored biometric unlock record and OS keystore key. */
+  disableBiometricUnlock: () => Promise<BiometricUnlockStatus>;
+  /** Prompts OS biometrics and unlocks the vault using the sealed password. */
+  unlockWithBiometrics: () => Promise<void>;
   /** This build's own desktop version (`X.Y.Z`), without touching the network. */
   appVersion: () => Promise<string>;
   /** Contacts GitHub once, only when the owner asks, to check for a newer desktop release. */

@@ -148,6 +148,7 @@ mod tests {
                     crate::rows_seen::MemoryRowsSeen::default(),
                 )),
                 health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
+                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
             })
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -214,6 +215,7 @@ mod tests {
                     crate::rows_seen::MemoryRowsSeen::default(),
                 )),
                 health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
+                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
             })
             .invoke_handler(tauri::generate_handler![lock_when_idle])
             .build(mock_context(noop_assets()))

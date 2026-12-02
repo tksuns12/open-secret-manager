@@ -792,3 +792,59 @@ test("a login with a one-time code shows a live 6-digit code and countdown that 
   assert.match((await code.textContent()).trim(), /^\d{3} \d{3}$/);
   assert.deepEqual(errors, []);
 });
+
+test("biometric unlock can be enabled in settings, unlocks from the lock screen, and resets on password change", async () => {
+  const { page, errors } = await window.open("?biometric");
+
+  // Enable Touch ID in Settings: wrong password is rejected, valid password enables it.
+  await page.getByRole("button", { name: /Settings/ }).click();
+  await page.getByRole("heading", { name: "Touch ID unlock" }).waitFor();
+  await page.getByLabel("Current device password for biometric unlock").fill("wrong");
+  await page.getByRole("button", { name: "Enable Touch ID unlock" }).click();
+  await page.locator(".toast", { hasText: "That is not this device's current password" }).waitFor();
+
+  await page.getByLabel("Current device password for biometric unlock").fill("owner-device-password");
+  await page.getByRole("button", { name: "Enable Touch ID unlock" }).click();
+  await page.getByRole("button", { name: "Disable Touch ID unlock" }).waitFor();
+  await page.getByRole("button", { name: "Close" }).click();
+
+  // Locking shows the Touch ID unlock button and clicking it unlocks the vault.
+  await page.getByRole("button", { name: "Lock vault" }).click();
+  const bioButton = page.getByRole("button", { name: /Unlock with Touch ID/ });
+  await bioButton.waitFor();
+  await bioButton.click();
+  await page.locator(".entry-row", { hasText: "Proton Mail" }).waitFor();
+
+  // Changing this device's password automatically turns Touch ID unlock off.
+  await page.getByRole("button", { name: /Settings/ }).click();
+  await page.getByRole("button", { name: "Disable Touch ID unlock" }).waitFor();
+  await page.getByLabel("Current device password", { exact: true }).fill("owner-device-password");
+  await page.getByLabel("New device password", { exact: true }).fill("brand-new-device-pass");
+  await page.getByLabel("New device password again", { exact: true }).fill("brand-new-device-pass");
+  await page.getByRole("button", { name: "Change this device's password" }).click();
+  await page.getByRole("button", { name: "Enable Touch ID unlock" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("invalidated biometric unlock clears the lock-screen button and explains why", async () => {
+  const { page, errors } = await window.open("?biometric-invalidated");
+  await page.getByRole("button", { name: "Lock vault" }).click();
+  const bioButton = page.getByRole("button", { name: /Unlock with Touch ID/ });
+  await bioButton.waitFor();
+  await bioButton.click();
+  await page.locator(".toast", { hasText: "enrolled biometrics changed" }).waitFor();
+  assert.equal(await bioButton.count(), 0);
+  // Password unlock still works right away.
+  await page.getByLabel("Vault password").fill("owner-device-password");
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.locator(".entry-row", { hasText: "Proton Mail" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("Windows Hello label renders cleanly in Settings when available", async () => {
+  const { page, errors } = await window.open("?biometric=windows");
+  await page.getByRole("button", { name: /Settings/ }).click();
+  await page.getByRole("heading", { name: "Windows Hello unlock" }).waitFor();
+  await page.getByRole("button", { name: "Enable Windows Hello unlock" }).waitFor();
+  assert.deepEqual(errors, []);
+});

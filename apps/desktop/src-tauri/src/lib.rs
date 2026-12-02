@@ -5,6 +5,7 @@ mod away;
 mod backup;
 #[cfg(test)]
 mod backup_tests;
+mod biometric;
 mod browser;
 #[cfg(all(test, unix))]
 mod browser_tests;
@@ -61,6 +62,8 @@ struct AppState {
     /// Rate limit on `password_health` calls from the window, preventing
     /// automated oracle probing of stored passwords across the bridge.
     health_budget: std::sync::Mutex<HealthBudget>,
+    /// Opt-in biometric / Windows Hello vault unlock backed by the OS keystore.
+    biometric: biometric::BiometricUnlock,
 }
 
 struct HealthCache {
@@ -221,7 +224,10 @@ async fn change_password(
     .map_err(|error| CommandError {
         code: "storage",
         message: error.to_string(),
-    })?
+    })??;
+    // The stored biometric password was for the old password and must be wiped.
+    state.biometric.disable(&state.path);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1206,6 +1212,7 @@ async fn create_vault<R: tauri::Runtime>(
                 message: error.to_string(),
             })??;
         state.rows_seen.keep_up(&created);
+        state.biometric.disable(&state.path);
         *vault = Some(created);
         recovery
     };
@@ -1396,6 +1403,7 @@ pub fn run() {
                 rows_seen::KeychainRowsSeen::default(),
             )),
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
+            biometric: biometric::BiometricUnlock::system(),
         })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -1421,6 +1429,10 @@ pub fn run() {
             copy_field,
             create_vault,
             unlock_vault,
+            biometric::biometric_unlock_status,
+            biometric::enable_biometric_unlock,
+            biometric::disable_biometric_unlock,
+            biometric::unlock_with_biometrics,
             get_entry,
             create_entry,
             update_entry,

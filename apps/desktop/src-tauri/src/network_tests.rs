@@ -53,6 +53,7 @@ fn shell_with(
             import: Mutex::new(None),
             rows_seen: crate::rows_seen::Checkpoint::new(rows),
             health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
+            biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
         })
         .build(mock_context(noop_assets()))
         .unwrap()
