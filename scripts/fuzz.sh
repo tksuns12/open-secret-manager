@@ -87,6 +87,9 @@ seed("passkey_options", "passkey", bytes([4]) + json.dumps(passkeys["passkey"]).
 seed("import", "chrome", b"\x01name,url,username,password,note\nBank,https://bank.example,a,p,\"multi\nline\"\n")
 seed("import", "firefox", b"\x02url,username,password,httpRealm,formActionOrigin,guid,timeCreated,timeLastUsed,timePasswordChanged\n"
      b"https://bank.example,a,p,,https://bank.example,{x},1,2,3\n")
+seed("import", "keepassxc", b"\x03Group,Title,Username,Password,URL,Notes,TOTP\nRoot/Work,Bank,a,p,https://bank.example,n,otpauth://totp/B?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256\n")
+seed("import", "1password", b"\x04Title,Url,Username,Password,OTPAuth,Favorite,Tags,Notes\nBank,https://bank.example,a,p,otpauth://totp/B?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512,true,work;dev,n\n")
+seed("import", "totp-sha512", b"\x05otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA&digits=8&period=30&algorithm=SHA512")
 for frozen in ["crates/vault-peer/fixtures/members.json", "crates/vault-peer/fixtures/pairing-replies.json"]:
     for name, value in json.load(open(frozen)).items():
         if isinstance(value, dict) and "body" in value:

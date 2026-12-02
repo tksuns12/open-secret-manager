@@ -60,6 +60,12 @@ fn format_of(name: &str) -> Result<(ImportFormat, &'static str, &'static str), C
         )),
         "chrome" => Ok((ImportFormat::ChromeCsv, "Chrome passwords (CSV)", "csv")),
         "firefox" => Ok((ImportFormat::FirefoxCsv, "Firefox logins (CSV)", "csv")),
+        "keepassxc" => Ok((ImportFormat::KeePassXcCsv, "KeePassXC export (CSV)", "csv")),
+        "1password" => Ok((
+            ImportFormat::OnePasswordCsv,
+            "1Password export (CSV)",
+            "csv",
+        )),
         _ => Err(CommandError {
             code: "invalid_import",
             message: "that is not a kind of export this app reads".into(),

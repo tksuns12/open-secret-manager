@@ -97,6 +97,8 @@ const DIALOGS = [
   ["the settings", "", (page) => page.getByRole("button", { name: /Settings/ }).click()],
   ["an import's summary", "", async (page) => {
     await page.getByTitle("Import").click();
+    await page.getByRole("button", { name: /1Password/ }).waitFor();
+    await page.getByRole("button", { name: /KeePassXC/ }).waitFor();
     await page.getByRole("button", { name: /Bitwarden/ }).click();
     await page.getByLabel("What the import adds").waitFor();
   }],

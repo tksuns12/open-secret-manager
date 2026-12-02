@@ -595,6 +595,8 @@ pub enum ImportFormat {
     BitwardenJson,
     ChromeCsv,
     FirefoxCsv,
+    KeePassXcCsv,
+    OnePasswordCsv,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

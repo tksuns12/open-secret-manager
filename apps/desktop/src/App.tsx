@@ -1129,6 +1129,7 @@ function FillPanel({
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [newUsePassphrase, setNewUsePassphrase] = useState(Boolean(generator?.passphrase));
   const [left, setLeft] = useState(asked.secondsLeft);
   const [sending, setSending] = useState(false);
   const [cooling, setCooling] = useState(true);
@@ -1143,16 +1144,23 @@ function FillPanel({
     return () => window.clearInterval(timer);
   }, [asked.secondsLeft]);
 
+  async function generateForCreate(usePassphrase: boolean) {
+    if (!generator) return;
+    try {
+      setNewPassword(await bridge.generatePassword({ ...generator, passphrase: usePassphrase }));
+    } catch { /* keep current */ }
+  }
+
   async function openCreate() {
     setCreating(true);
     if (!newPassword && generator) {
-      try { setNewPassword(await bridge.generatePassword(generator)); } catch { /* manual entry */ }
+      await generateForCreate(newUsePassphrase);
     }
   }
 
-  async function regenerate() {
-    if (!generator) return;
-    try { setNewPassword(await bridge.generatePassword(generator)); } catch { /* keep current */ }
+  async function switchCreateMode(usePassphrase: boolean) {
+    setNewUsePassphrase(usePassphrase);
+    await generateForCreate(usePassphrase);
   }
 
   const exactLogin = !chosenIsOther ? asked.logins.find((candidate) => candidate.id === chosen) ?? null : null;
@@ -1179,9 +1187,13 @@ function FillPanel({
           <div className="password-row">
             <input aria-label="Password" type={showNewPassword ? "text" : "password"} value={newPassword} autoComplete="off" onChange={(event) => setNewPassword(event.target.value)} />
             <button type="button" className="secondary" onClick={() => setShowNewPassword((shown) => !shown)}>{showNewPassword ? "Hide" : "Show"}</button>
-            {generator && <button type="button" className="secondary" onClick={() => void regenerate()}>Generate</button>}
+            {generator && <button type="button" className="secondary" onClick={() => void generateForCreate(newUsePassphrase)}>Generate</button>}
           </div>
         </label>
+        {generator && <div className="form-actions" role="group" aria-label="New login password mode">
+          <button type="button" className={newUsePassphrase ? "secondary" : "generate-button"} aria-pressed={!newUsePassphrase} onClick={() => void switchCreateMode(false)}>Password</button>
+          <button type="button" className={newUsePassphrase ? "generate-button" : "secondary"} aria-pressed={newUsePassphrase} onClick={() => void switchCreateMode(true)}>Passphrase</button>
+        </div>}
       </div>
       <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
       <div className="form-actions">
@@ -1969,6 +1981,8 @@ function ChangePassword({ onNotice }: { onNotice: (text: string) => void }) {
 
 const importSources: { format: ImportFormat; name: string; detail: string }[] = [
   { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
+  { format: "1password", name: "1Password", detail: "Logins and notes exported as CSV" },
+  { format: "keepassxc", name: "KeePassXC", detail: "Entries exported as CSV" },
   { format: "chrome", name: "Chrome", detail: "Passwords exported as CSV" },
   { format: "firefox", name: "Firefox", detail: "Logins exported as CSV" },
 ];

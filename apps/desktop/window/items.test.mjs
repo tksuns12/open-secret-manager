@@ -575,10 +575,15 @@ test("a page with no exact login lets the owner create and fill a new login for 
   await dialog.getByLabel("Title").waitFor();
   assert.equal(await dialog.getByLabel("Title").inputValue(), "auth.github.com");
   await dialog.getByLabel("User name").fill("new@northstar.dev");
-  // Password is pre-generated automatically.
+  // Password is pre-generated automatically, and can switch to Passphrase mode inline.
   await page.waitForFunction(() => {
     const input = document.querySelector('[role="dialog"] input[aria-label="Password"]');
     return input && input.value.length >= 8;
+  });
+  await dialog.getByRole("button", { name: "Passphrase" }).click();
+  await page.waitForFunction(() => {
+    const input = document.querySelector('[role="dialog"] input[aria-label="Password"]');
+    return input && input.value.split("-").length >= 4;
   });
   await dialog.getByRole("button", { name: "Save & fill" }).click();
   await dialog.waitFor({ state: "detached" });

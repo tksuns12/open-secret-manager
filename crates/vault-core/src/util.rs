@@ -1,6 +1,7 @@
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 use sha1::Sha1;
+use sha2::{Sha256, Sha512};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -137,26 +138,47 @@ pub fn totp_code(secret_or_uri: &str, unix_time: u64) -> Result<String> {
         return Err(Error::InvalidItem("TOTP secret is too short".into()));
     }
     let counter = (unix_time / config.period).to_be_bytes();
-    let mut mac = Hmac::<Sha1>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
-    mac.update(&counter);
-    let digest = mac.finalize().into_bytes();
-    let offset = (digest[19] & 0x0f) as usize;
+    match config.algorithm {
+        TotpAlgorithm::Sha1 => {
+            let mut mac = Hmac::<Sha1>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
+            mac.update(&counter);
+            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+        }
+        TotpAlgorithm::Sha256 => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
+            mac.update(&counter);
+            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+        }
+        TotpAlgorithm::Sha512 => {
+            let mut mac = Hmac::<Sha512>::new_from_slice(&secret).map_err(|_| Error::Crypto)?;
+            mac.update(&counter);
+            Ok(truncate_hotp(&mac.finalize().into_bytes(), config.digits))
+        }
+    }
+}
+
+fn truncate_hotp(digest: &[u8], digits: u32) -> String {
+    let offset = (digest[digest.len() - 1] & 0x0f) as usize;
     let binary = (u32::from(digest[offset] & 0x7f) << 24)
         | (u32::from(digest[offset + 1]) << 16)
         | (u32::from(digest[offset + 2]) << 8)
         | u32::from(digest[offset + 3]);
-    let modulus = 10_u32.pow(config.digits);
-    Ok(format!(
-        "{:0width$}",
-        binary % modulus,
-        width = config.digits as usize
-    ))
+    let modulus = 10_u32.pow(digits);
+    format!("{:0width$}", binary % modulus, width = digits as usize)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TotpAlgorithm {
+    Sha1,
+    Sha256,
+    Sha512,
 }
 
 struct TotpConfig {
     secret: String,
     digits: u32,
     period: u64,
+    algorithm: TotpAlgorithm,
 }
 
 impl Drop for TotpConfig {
@@ -171,6 +193,7 @@ fn parse_totp(value: &str) -> Result<TotpConfig> {
             secret: value.to_owned(),
             digits: 6,
             period: 30,
+            algorithm: TotpAlgorithm::Sha1,
         });
     }
     let url = Url::parse(value).map_err(|_| Error::InvalidItem("invalid otpauth URI".into()))?;
@@ -182,6 +205,7 @@ fn parse_totp(value: &str) -> Result<TotpConfig> {
     let mut secret: Option<Zeroizing<String>> = None;
     let mut digits = 6;
     let mut period = 30;
+    let mut algorithm = TotpAlgorithm::Sha1;
     for (name, value) in url.query_pairs() {
         match name.as_ref() {
             "secret" => secret = Some(Zeroizing::new(value.into_owned())),
@@ -195,8 +219,23 @@ fn parse_totp(value: &str) -> Result<TotpConfig> {
                     .parse()
                     .map_err(|_| Error::InvalidItem("invalid TOTP period".into()))?
             }
-            "algorithm" if !value.eq_ignore_ascii_case("SHA1") => {
-                return Err(Error::InvalidItem("only SHA1 TOTP is supported".into()))
+            "algorithm" => {
+                algorithm =
+                    if value.eq_ignore_ascii_case("SHA1") || value.eq_ignore_ascii_case("SHA-1") {
+                        TotpAlgorithm::Sha1
+                    } else if value.eq_ignore_ascii_case("SHA256")
+                        || value.eq_ignore_ascii_case("SHA-256")
+                    {
+                        TotpAlgorithm::Sha256
+                    } else if value.eq_ignore_ascii_case("SHA512")
+                        || value.eq_ignore_ascii_case("SHA-512")
+                    {
+                        TotpAlgorithm::Sha512
+                    } else {
+                        return Err(Error::InvalidItem(
+                            "only SHA1, SHA256, and SHA512 TOTP are supported".into(),
+                        ));
+                    };
             }
             _ => {}
         }
@@ -206,6 +245,7 @@ fn parse_totp(value: &str) -> Result<TotpConfig> {
         secret: std::mem::take(&mut *secret),
         digits,
         period,
+        algorithm,
     })
 }
 

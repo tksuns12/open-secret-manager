@@ -112,7 +112,7 @@ export type DeletedEntry = {
 };
 
 /** The exports the app imports. */
-export type ImportFormat = "bitwarden" | "chrome" | "firefox";
+export type ImportFormat = "bitwarden" | "chrome" | "firefox" | "keepassxc" | "1password";
 
 /** What an import would add, shown before the owner confirms. No secret. */
 export type ImportSummary = {

@@ -7,7 +7,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use osm_origin::Origin;
-use osm_vault_core::passkey::{rp_id_allowed, rp_id_valid, Registering, Signing};
+use osm_vault_core::passkey::{rp_id_allowed, rp_id_valid, Registering, Signing, UserVerification};
 use osm_vault_core::Passkey;
 
 fuzz_target!(|data: &[u8]| {
@@ -58,6 +58,46 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(passkey) = serde_json::from_str::<Passkey>(text) {
             let written = serde_json::to_string(&passkey).unwrap();
             assert!(serde_json::from_str::<Passkey>(&written).unwrap() == passkey);
+        }
+    }
+    if how & 8 != 0 {
+        // Also exercise OS-parsed passkey inputs (iOS `ASPasskeyCredentialRequest`).
+        let mut parts = text.splitn(3, '\0');
+        let rp = parts.next().unwrap_or_default().to_owned();
+        let user = parts.next().unwrap_or_default();
+        let raw = parts.next().unwrap_or_default().as_bytes();
+        let uv = match how % 3 {
+            0 => UserVerification::Required,
+            1 => UserVerification::Preferred,
+            _ => UserVerification::Discouraged,
+        };
+        if let Ok(reg) = Registering::from_parts(
+            rp.clone(),
+            raw.to_vec(),
+            user,
+            &[-7],
+            if raw.is_empty() {
+                vec![]
+            } else {
+                vec![raw.to_vec()]
+            },
+            uv,
+        ) {
+            assert!(rp_id_valid(&reg.rp_id));
+            assert!((1..=64).contains(&reg.user_handle.len()));
+            assert!(reg.user_name.chars().count() <= 256);
+        }
+        if let Ok(sign) = Signing::from_parts(
+            rp,
+            if raw.is_empty() {
+                vec![]
+            } else {
+                vec![raw.to_vec()]
+            },
+            uv,
+        ) {
+            assert!(rp_id_valid(&sign.rp_id));
+            assert!(sign.allowed.iter().all(|id| (1..=1023).contains(&id.len())));
         }
     }
 });

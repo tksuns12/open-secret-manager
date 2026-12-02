@@ -24,6 +24,8 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
         ImportFormat::BitwardenJson => parse_bitwarden(bytes)?,
         ImportFormat::ChromeCsv => parse_csv(bytes, CsvFlavor::Chrome)?,
         ImportFormat::FirefoxCsv => parse_csv(bytes, CsvFlavor::Firefox)?,
+        ImportFormat::KeePassXcCsv => parse_csv(bytes, CsvFlavor::KeePassXc)?,
+        ImportFormat::OnePasswordCsv => parse_csv(bytes, CsvFlavor::OnePassword)?,
     };
     if items.is_empty() {
         return Err(Error::InvalidImport("no valid entries found".into()));
@@ -576,6 +578,8 @@ fn flatten_values(
 enum CsvFlavor {
     Chrome,
     Firefox,
+    KeePassXc,
+    OnePassword,
 }
 
 fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
@@ -592,8 +596,12 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
         .map(|(index, name)| (name.trim().to_ascii_lowercase(), index))
         .collect();
     let url_key = match flavor {
-        CsvFlavor::Chrome => "url",
-        CsvFlavor::Firefox => "url",
+        CsvFlavor::OnePassword
+            if !indices.contains_key("url") && indices.contains_key("website") =>
+        {
+            "website"
+        }
+        _ => "url",
     };
     require_header(&indices, url_key)?;
     require_header(&indices, "username")?;
@@ -606,10 +614,32 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
         if items.len() >= MAX_IMPORT_ITEMS {
             return Err(too_many());
         }
-        let url = field(&record, &indices, "url");
+        let kind = match flavor {
+            CsvFlavor::OnePassword => {
+                let raw_type = field(&record, &indices, "type");
+                let normalized = raw_type.trim();
+                if normalized.is_empty() || normalized.eq_ignore_ascii_case("login") {
+                    ItemKind::Login
+                } else if normalized.eq_ignore_ascii_case("secure note") {
+                    ItemKind::SecureNote
+                } else {
+                    warnings.push(ImportWarning {
+                        row,
+                        message: "unsupported 1Password entry type; skipped".into(),
+                    });
+                    continue;
+                }
+            }
+            _ => ItemKind::Login,
+        };
+        let url = field(&record, &indices, url_key);
         let username = field(&record, &indices, "username");
         let password = field(&record, &indices, "password");
-        let mut title = field(&record, &indices, "name");
+        let title_key = match flavor {
+            CsvFlavor::KeePassXc | CsvFlavor::OnePassword => "title",
+            CsvFlavor::Chrome | CsvFlavor::Firefox => "name",
+        };
+        let mut title = field(&record, &indices, title_key);
         // An item needs a title that is more than blanks.
         if title.trim().is_empty() {
             title = if !url.trim().is_empty() {
@@ -644,19 +674,84 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                 .collect::<Vec<_>>()
                 .join("\n")
             }
+            CsvFlavor::KeePassXc | CsvFlavor::OnePassword => field(&record, &indices, "notes"),
         };
+        let totp_secret = if kind == ItemKind::Login {
+            let raw = match flavor {
+                CsvFlavor::KeePassXc => field(&record, &indices, "totp"),
+                CsvFlavor::OnePassword => {
+                    let otpauth = field(&record, &indices, "otpauth");
+                    if !otpauth.trim().is_empty() {
+                        otpauth
+                    } else {
+                        field(&record, &indices, "one-time password")
+                    }
+                }
+                CsvFlavor::Chrome | CsvFlavor::Firefox => String::new(),
+            };
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        } else {
+            None
+        };
+        let favorite = match flavor {
+            CsvFlavor::OnePassword => {
+                let raw = field(&record, &indices, "favorite");
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes"
+                )
+            }
+            _ => false,
+        };
+        let mut tags = Vec::new();
+        match flavor {
+            CsvFlavor::KeePassXc => {
+                let raw_group = field(&record, &indices, "group");
+                let trimmed = raw_group.trim();
+                let stripped = trimmed
+                    .strip_prefix("Root/")
+                    .or_else(|| trimmed.strip_prefix("root/"))
+                    .unwrap_or(trimmed);
+                if !stripped.is_empty() && !stripped.eq_ignore_ascii_case("root") {
+                    tags.push(stripped.to_owned());
+                }
+            }
+            CsvFlavor::OnePassword => {
+                let raw_tags = field(&record, &indices, "tags");
+                for part in raw_tags.split([';', ',']) {
+                    let tag = part.trim();
+                    if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+                        tags.push(tag.to_owned());
+                    }
+                }
+            }
+            CsvFlavor::Chrome | CsvFlavor::Firefox => {}
+        }
         items.push(Item {
             id: Uuid::new_v4().to_string(),
             title,
-            kind: ItemKind::Login,
-            username,
-            password,
-            url,
+            kind,
+            username: if kind == ItemKind::Login {
+                username
+            } else {
+                String::new()
+            },
+            password: if kind == ItemKind::Login {
+                password
+            } else {
+                String::new()
+            },
+            url: if kind == ItemKind::Login {
+                url
+            } else {
+                String::new()
+            },
             notes,
-            totp_secret: None,
+            totp_secret,
             custom_fields: BTreeMap::new(),
-            tags: Vec::new(),
-            favorite: false,
+            tags,
+            favorite,
             passkeys: Vec::new(),
             unknown_fields: BTreeMap::new(),
         });

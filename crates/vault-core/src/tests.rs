@@ -769,22 +769,45 @@ fn backup_tampering_is_detected() {
 }
 
 #[test]
-fn totp_matches_rfc_6238_sha1_vectors() {
-    let uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA1";
-    assert_eq!(totp_code(uri, 59).unwrap(), "94287082");
+fn totp_matches_rfc_6238_sha1_sha256_and_sha512_vectors() {
+    let sha1_uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA1";
+    let sha256_uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&digits=8&period=30&algorithm=SHA256";
+    let sha512_uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA&digits=8&period=30&algorithm=SHA512";
+
+    let vectors = [
+        (59_u64, "94287082", "46119246", "90693936"),
+        (1_111_111_109, "07081804", "68084774", "25091201"),
+        (1_111_111_111, "14050471", "67062674", "99943326"),
+        (1_234_567_890, "89005924", "91819424", "93441116"),
+        (2_000_000_000, "69279037", "90698825", "38618901"),
+        (20_000_000_000, "65353130", "77737706", "47863826"),
+    ];
+    for (time, expected_sha1, expected_sha256, expected_sha512) in vectors {
+        assert_eq!(totp_code(sha1_uri, time).unwrap(), expected_sha1);
+        assert_eq!(totp_code(sha256_uri, time).unwrap(), expected_sha256);
+        assert_eq!(totp_code(sha512_uri, time).unwrap(), expected_sha512);
+    }
     assert_eq!(
         totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap(),
         "287082"
     );
+    // Hyphenated aliases work; unknown algorithms are rejected.
+    let hyphen_sha256 = sha256_uri.replace("SHA256", "sha-256");
+    assert_eq!(totp_code(&hyphen_sha256, 59).unwrap(), "46119246");
+    let bad_alg = sha1_uri.replace("SHA1", "MD5");
+    assert!(matches!(
+        totp_code(&bad_alg, 59),
+        Err(Error::InvalidItem(_))
+    ));
 
     let dir = tempdir().unwrap();
     let path = dir.path().join("vault.db");
     let (mut vault, _) = Vault::create(&path, "password").unwrap();
     let mut item = login("TOTP login");
-    item.totp_secret = Some(uri.into());
+    item.totp_secret = Some(sha256_uri.into());
     let item_id = item.id.clone();
     vault.put(item).unwrap();
-    assert_eq!(vault.item_totp_code(&item_id, 59).unwrap(), "94287082");
+    assert_eq!(vault.item_totp_code(&item_id, 59).unwrap(), "46119246");
     vault.lock();
     assert!(matches!(
         vault.item_totp_code(&item_id, 59),
@@ -984,6 +1007,51 @@ fn import_requires_preview_then_consuming_confirmation() {
     assert!(firefox_preview.items()[0].notes.contains("HTTP realm"));
     vault.confirm_import(firefox_preview).unwrap();
     assert_eq!(vault.list().unwrap().len(), 3);
+}
+
+#[test]
+fn keepassxc_and_onepassword_csv_imports_preserve_totp_tags_and_notes() {
+    let keepassxc = b"Group,Title,Username,Password,URL,Notes,TOTP\n\
+        Root/Banking,My Bank,alice, p@ss ,https://bank.example,Branch 42,\"otpauth://totp/Bank?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&algorithm=SHA256&digits=8\"\n\
+        Root,Plain,bob,pw2,https://plain.example,,\n";
+    let kp = preview_import(ImportFormat::KeePassXcCsv, keepassxc).unwrap();
+    assert_eq!(kp.valid_count(), 2);
+    assert_eq!(kp.items()[0].title, "My Bank");
+    assert_eq!(kp.items()[0].password, " p@ss ");
+    assert_eq!(kp.items()[0].tags, ["Banking"]);
+    assert_eq!(
+        totp_code(kp.items()[0].totp_secret.as_deref().unwrap(), 59).unwrap(),
+        "46119246"
+    );
+    assert!(kp.items()[1].tags.is_empty());
+
+    // 1Password 8 CSV (Url, OTPAuth, Favorite, Tags)
+    let op8 = b"Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes\n\
+        GitHub,https://github.com,octo,sec!1,otpauth://totp/GH?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ,true,false,\"work; dev, work\",SSH key note\n";
+    let p8 = preview_import(ImportFormat::OnePasswordCsv, op8).unwrap();
+    assert_eq!(p8.valid_count(), 1);
+    assert_eq!(p8.items()[0].title, "GitHub");
+    assert_eq!(p8.items()[0].url, "https://github.com");
+    assert!(p8.items()[0].favorite);
+    assert_eq!(p8.items()[0].tags, ["work", "dev"]);
+    assert_eq!(
+        totp_code(p8.items()[0].totp_secret.as_deref().unwrap(), 59).unwrap(),
+        "287082"
+    );
+
+    // 1Password 7 CSV (Website, Type: Login / Secure Note / unsupported)
+    let op7 = b"Title,Website,Username,Password,Notes,Type\n\
+        Mail,https://mail.example,u,p,n,Login\n\
+        Recovery,https://ignored.example,u2,p2,secret note body,Secure Note\n\
+        License,,,,key,Software License\n";
+    let p7 = preview_import(ImportFormat::OnePasswordCsv, op7).unwrap();
+    assert_eq!(p7.valid_count(), 2);
+    assert_eq!(p7.items()[0].kind, crate::ItemKind::Login);
+    assert_eq!(p7.items()[1].kind, crate::ItemKind::SecureNote);
+    assert!(p7.items()[1].password.is_empty());
+    assert_eq!(p7.items()[1].notes, "secret note body");
+    assert_eq!(p7.warnings().len(), 1);
+    assert!(!p7.warnings()[0].message.contains("Software License"));
 }
 
 #[test]

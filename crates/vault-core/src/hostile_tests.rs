@@ -26,6 +26,8 @@ fn formats() -> impl Strategy<Value = ImportFormat> {
         Just(ImportFormat::BitwardenJson),
         Just(ImportFormat::ChromeCsv),
         Just(ImportFormat::FirefoxCsv),
+        Just(ImportFormat::KeePassXcCsv),
+        Just(ImportFormat::OnePasswordCsv),
     ]
 }
 
@@ -176,7 +178,12 @@ proptest! {
 
     #[test]
     fn a_malformed_csv_export_is_refused_without_repeating_what_it_held(
-        format in prop_oneof![Just(ImportFormat::ChromeCsv), Just(ImportFormat::FirefoxCsv)],
+        format in prop_oneof![
+            Just(ImportFormat::ChromeCsv),
+            Just(ImportFormat::FirefoxCsv),
+            Just(ImportFormat::KeePassXcCsv),
+            Just(ImportFormat::OnePasswordCsv),
+        ],
         bytes in csv_like(),
     ) {
         match preview_import(format, &bytes) {
