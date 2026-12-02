@@ -46,7 +46,6 @@ async fn two_devices_that_each_lack_many_of_the_others_revisions_finish() {
     let ((from_a, _), (from_b, _)) = (from_a.unwrap(), from_b.unwrap());
     assert_eq!((from_a.sent, from_b.sent), (1_200, 1_200));
     assert_eq!((from_a.applied, from_b.applied), (1_200, 1_200));
-    drop((a_vault, b_vault));
     assert_eq!(a.vault.list().unwrap().len(), 2_400);
     assert_eq!(
         a.vault.revision_ids().unwrap().len(),
@@ -132,7 +131,6 @@ async fn a_large_batch_on_a_slow_path_arrives() {
     assert!(started.elapsed() > Duration::from_secs(120));
     assert_eq!(from_a.unwrap().0.sent, 1);
     assert_eq!(from_b.unwrap().0.applied, 1);
-    drop((a_vault, b_vault));
     assert_eq!(
         b.vault.get(&large.id).unwrap().item.notes.len(),
         2 * 1024 * 1024
@@ -233,7 +231,6 @@ async fn a_peer_that_may_no_longer_take_part_is_cut_off() {
         "{:?}",
         started.elapsed()
     );
-    drop((a_vault, b_vault));
     assert!(a.vault.list().unwrap().len() < 400);
 
     let (here, _silent) = tokio::io::duplex(64 * 1024);

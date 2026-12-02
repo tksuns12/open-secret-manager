@@ -2299,7 +2299,6 @@ async fn a_removal_committed_while_locked_is_applied_before_what_waited_is_judge
     );
     served.unwrap();
     dialed.unwrap();
-    drop(unlocking);
     assert!(b.vault.is_unlocked());
     assert_eq!(b.vault.get(&base.item_id).unwrap().revision, base.revision);
     assert!(b

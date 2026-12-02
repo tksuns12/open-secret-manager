@@ -308,7 +308,7 @@ pub async fn delete_archive<R: Runtime>(
                     message: "unlock the vault first".into(),
                 });
             }
-            None if !archive.as_ref().is_some_and(|opened| opened.name == name) => {
+            None if archive.as_ref().is_none_or(|opened| opened.name != name) => {
                 return Err(CommandError {
                     code: "locked",
                     message: "open this archived copy with its password first".into(),

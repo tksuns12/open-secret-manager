@@ -908,7 +908,9 @@ pub(crate) mod tests {
 
         // Tampering with ciphertext invalidates and removes the record and keystore entry.
         let mut tampered = record.clone();
-        tampered.ciphertext = format!("ff{}", &tampered.ciphertext[2..]);
+        let mut raw_ct = hex_decode(&tampered.ciphertext).unwrap();
+        raw_ct[0] ^= 0xff;
+        tampered.ciphertext = hex_encode(&raw_ct);
         let err = biometric
             .unseal_password(&vault_path, &tampered, "Windows Hello", None)
             .unwrap_err();
