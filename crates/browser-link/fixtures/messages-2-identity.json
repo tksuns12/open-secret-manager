@@ -1,0 +1,31 @@
+{
+  "about": "The messages of a non-secret contact/address identity fill, which came with version 2 of the protocol (2026-12-03), as the Rust code wrote them when they were frozen. Government ID numbers (SSN, passport, license) are excluded from the wire format by type; `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+  "from_extension": {
+    "identity_request": "{\"type\":\"identity_request\",\"version\":2,\"requestId\":\"3f9d117f-0b9c-4f5d-9a57-2f1f8f6c0a1e\",\"tabId\":16,\"frameId\":0,\"documentId\":\"6a520d3b-6b1c-4c0e-8a6e-0a7d6c1b2e3f\",\"origin\":\"https://shop.example\",\"fields\":[\"full_name\",\"email\",\"phone\",\"address1\",\"city\",\"postal_code\",\"country\"]}"
+  },
+  "host_to_session": {
+    "from_chromium": "{\"caller\":{\"browser\":\"chromium\",\"extension\":\"chrome-extension://hjgekjgkjnakgmiopldddikdkcjhnmge/\"},\"identity\":{\"version\":2,\"requestId\":\"3f9d117f-0b9c-4f5d-9a57-2f1f8f6c0a1e\",\"tabId\":16,\"frameId\":0,\"documentId\":\"6a520d3b-6b1c-4c0e-8a6e-0a7d6c1b2e3f\",\"origin\":\"https://shop.example\",\"fields\":[\"full_name\",\"email\",\"phone\",\"address1\",\"city\",\"postal_code\",\"country\"]}}",
+    "from_firefox": "{\"caller\":{\"browser\":\"firefox\",\"extension\":\"extension@opensecretmanager.org\"},\"identity\":{\"version\":2,\"requestId\":\"3f9d117f-0b9c-4f5d-9a57-2f1f8f6c0a1e\",\"tabId\":16,\"frameId\":0,\"documentId\":\"6a520d3b-6b1c-4c0e-8a6e-0a7d6c1b2e3f\",\"origin\":\"https://shop.example\",\"fields\":[\"full_name\",\"email\",\"phone\",\"address1\",\"city\",\"postal_code\",\"country\"]}}"
+  },
+  "identity_fields": [
+    "full_name",
+    "title_prefix",
+    "first_name",
+    "middle_name",
+    "last_name",
+    "company",
+    "email",
+    "phone",
+    "address1",
+    "address2",
+    "address3",
+    "city",
+    "state",
+    "postal_code",
+    "country"
+  ],
+  "to_extension": {
+    "identity_reply": "{\"type\":\"identity_reply\",\"requestId\":\"3f9d117f-0b9c-4f5d-9a57-2f1f8f6c0a1e\",\"tabId\":16,\"frameId\":0,\"documentId\":\"6a520d3b-6b1c-4c0e-8a6e-0a7d6c1b2e3f\",\"origin\":\"https://shop.example\",\"fields\":[\"full_name\",\"email\",\"phone\",\"address1\",\"city\",\"postal_code\",\"country\"],\"identity\":{\"fullName\":\"Ms Ada Lovelace\",\"titlePrefix\":\"\",\"firstName\":\"\",\"middleName\":\"\",\"lastName\":\"\",\"company\":\"\",\"email\":\"ada@example.test\",\"phone\":\"+44-1234\",\"address1\":\"12 Oak St\",\"address2\":\"\",\"address3\":\"\",\"city\":\"London\",\"state\":\"\",\"postalCode\":\"SW1A 1AA\",\"country\":\"United Kingdom\"}}"
+  },
+  "version": 2
+}

@@ -10,9 +10,11 @@ use serde_json::{json, Value};
 use crate::{
     frame::{encode, Prefix},
     Caller, Cancel, CardField, CardFrame, CardReply, CardRequest, CardValues, Ceremony, Failure,
-    FillReply, FillRequest, Forwarded, ForwardedCard, ForwardedPasskey, PasskeyReply,
-    PasskeyRequest, Refusal, Request, Response, Waiting, CARD_VERSION, CHROMIUM_EXTENSION_ID,
-    FIREFOX_EXTENSION_ID, HOST_NAME, PASSKEY_VERSION, VERSION,
+    FillReply, FillRequest, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey,
+    ForwardedSignup, IdentityField, IdentityReply, IdentityRequest, IdentityValues, PasskeyReply,
+    PasskeyRequest, Refusal, Request, Response, SignupReply, SignupRequest, Waiting, CARD_VERSION,
+    CHROMIUM_EXTENSION_ID, FIREFOX_EXTENSION_ID, HOST_NAME, IDENTITY_VERSION, PASSKEY_VERSION,
+    SIGNUP_VERSION, VERSION,
 };
 
 const REFUSALS: [Refusal; 12] = [
@@ -510,4 +512,250 @@ fn the_messages_of_a_passkey_are_the_frozen_ones() {
     large.options = SIGN_IN.into();
     large.origin = "http://login.example.com".into();
     assert_eq!(large.check(), Err(Refusal::OriginRejected));
+}
+
+fn signup_request() -> SignupRequest {
+    SignupRequest {
+        version: SIGNUP_VERSION,
+        request_id: "9d117f6c-0b9c-4f5d-9a57-2f1f8f3f0a1e".into(),
+        tab_id: 15,
+        frame_id: 0,
+        document_id: "2e3f0d3b-6b1c-4c0e-8a6e-0a7d6c1b6a52".into(),
+        origin: "https://signup.example.com".into(),
+        max_length: 24,
+        has_current_password: true,
+    }
+}
+
+fn signup_reply() -> SignupReply {
+    let request = signup_request();
+    SignupReply {
+        request_id: request.request_id,
+        tab_id: request.tab_id,
+        frame_id: request.frame_id,
+        document_id: request.document_id,
+        origin: request.origin,
+        username: "new@signup.example.com".into(),
+        password: "StrongPassword#123".into(),
+    }
+}
+
+fn signup_messages() -> Value {
+    let request = signup_request();
+    json!({
+        "about": "The messages of a sign-up or change-password fill, which came with version 2 of the protocol (2026-12-03), as the Rust code wrote them when they were frozen. An older desktop app refuses version 2 as unsupported_message or unsupported_version and the extension falls back to a version 1 fill_request; `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+        "version": SIGNUP_VERSION,
+        "from_extension": {
+            "signup_request": text(&Request::SignupRequest(request.clone())),
+        },
+        "to_extension": {
+            "signup_reply": text(&Response::SignupReply(signup_reply())),
+        },
+        "host_to_session": {
+            "from_chromium": text(&ForwardedSignup {
+                caller: Caller::Chromium(format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/")),
+                signup: request.clone(),
+            }),
+            "from_firefox": text(&ForwardedSignup {
+                caller: Caller::Firefox(FIREFOX_EXTENSION_ID.into()),
+                signup: request,
+            }),
+        },
+    })
+}
+
+#[test]
+fn the_messages_of_a_signup_are_the_frozen_ones() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/messages-2-signup.json");
+    let made = signup_messages();
+    if !path.exists() && std::env::var_os("OSM_WRITE_NEW_FIXTURES").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
+    }
+    let frozen: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut found = Vec::new();
+    differences("messages-2-signup", &frozen, &made, &mut found);
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "these no longer match the frozen values: {found:#?}"
+    );
+
+    let frozen_text =
+        |section: &str, name: &str| frozen[section][name].as_str().unwrap().as_bytes().to_vec();
+    assert_eq!(
+        Request::read(&frozen_text("from_extension", "signup_request")).unwrap(),
+        Request::SignupRequest(signup_request())
+    );
+    let reply = Response::read(&frozen_text("to_extension", "signup_reply")).unwrap();
+    assert_eq!(reply, Response::SignupReply(signup_reply()));
+    assert!(reply.answers_signup(&signup_request()) && !reply.answers(&request()));
+    for (name, browser) in [("from_chromium", "Chromium"), ("from_firefox", "Firefox")] {
+        let forwarded: ForwardedSignup =
+            serde_json::from_slice(&frozen_text("host_to_session", name)).unwrap();
+        #[cfg(any(debug_assertions, feature = "allow-unpacked-chromium"))]
+        assert!(forwarded.caller.is_allowed());
+        #[cfg(not(any(debug_assertions, feature = "allow-unpacked-chromium")))]
+        assert_eq!(forwarded.caller.is_allowed(), browser == "Firefox");
+        assert_eq!(forwarded.caller.browser(), browser);
+        assert_eq!(forwarded.signup, signup_request());
+        assert!(
+            serde_json::from_slice::<Forwarded>(&frozen_text("host_to_session", name)).is_err()
+        );
+        assert!(
+            serde_json::from_slice::<ForwardedCard>(&frozen_text("host_to_session", name)).is_err()
+        );
+    }
+    let earlier = String::from_utf8(frozen_text("from_extension", "signup_request"))
+        .unwrap()
+        .replace("\"version\":2", "\"version\":1");
+    assert_eq!(
+        Request::read(earlier.as_bytes()),
+        Err(Failure::new(
+            &signup_request().request_id,
+            Refusal::UnsupportedVersion
+        ))
+    );
+}
+
+fn identity_request() -> IdentityRequest {
+    IdentityRequest {
+        version: IDENTITY_VERSION,
+        request_id: "3f9d117f-0b9c-4f5d-9a57-2f1f8f6c0a1e".into(),
+        tab_id: 16,
+        frame_id: 0,
+        document_id: "6a520d3b-6b1c-4c0e-8a6e-0a7d6c1b2e3f".into(),
+        origin: "https://shop.example".into(),
+        fields: vec![
+            IdentityField::FullName,
+            IdentityField::Email,
+            IdentityField::Phone,
+            IdentityField::Address1,
+            IdentityField::City,
+            IdentityField::PostalCode,
+            IdentityField::Country,
+        ],
+    }
+}
+
+fn identity_reply() -> IdentityReply {
+    let request = identity_request();
+    let mut identity = IdentityValues::default();
+    identity.full_name = "Ms Ada Lovelace".into();
+    identity.email = "ada@example.test".into();
+    identity.phone = "+44-1234".into();
+    identity.address1 = "12 Oak St".into();
+    identity.city = "London".into();
+    identity.postal_code = "SW1A 1AA".into();
+    identity.country = "United Kingdom".into();
+    IdentityReply {
+        request_id: request.request_id,
+        tab_id: request.tab_id,
+        frame_id: request.frame_id,
+        document_id: request.document_id,
+        origin: request.origin,
+        fields: request.fields,
+        identity,
+    }
+}
+
+fn identity_messages() -> Value {
+    let request = identity_request();
+    json!({
+        "about": "The messages of a non-secret contact/address identity fill, which came with version 2 of the protocol (2026-12-03), as the Rust code wrote them when they were frozen. Government ID numbers (SSN, passport, license) are excluded from the wire format by type; `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+        "version": IDENTITY_VERSION,
+        "identity_fields": [
+            IdentityField::FullName,
+            IdentityField::TitlePrefix,
+            IdentityField::FirstName,
+            IdentityField::MiddleName,
+            IdentityField::LastName,
+            IdentityField::Company,
+            IdentityField::Email,
+            IdentityField::Phone,
+            IdentityField::Address1,
+            IdentityField::Address2,
+            IdentityField::Address3,
+            IdentityField::City,
+            IdentityField::State,
+            IdentityField::PostalCode,
+            IdentityField::Country,
+        ],
+        "from_extension": {
+            "identity_request": text(&Request::IdentityRequest(request.clone())),
+        },
+        "to_extension": {
+            "identity_reply": text(&Response::IdentityReply(Box::new(identity_reply()))),
+        },
+        "host_to_session": {
+            "from_chromium": text(&ForwardedIdentity {
+                caller: Caller::Chromium(format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/")),
+                identity: request.clone(),
+            }),
+            "from_firefox": text(&ForwardedIdentity {
+                caller: Caller::Firefox(FIREFOX_EXTENSION_ID.into()),
+                identity: request,
+            }),
+        },
+    })
+}
+
+#[test]
+fn the_messages_of_an_identity_fill_are_the_frozen_ones() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/messages-2-identity.json");
+    let made = identity_messages();
+    if !path.exists() && std::env::var_os("OSM_WRITE_NEW_FIXTURES").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
+    }
+    let frozen: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut found = Vec::new();
+    differences("messages-2-identity", &frozen, &made, &mut found);
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "these no longer match the frozen values: {found:#?}"
+    );
+
+    let frozen_text =
+        |section: &str, name: &str| frozen[section][name].as_str().unwrap().as_bytes().to_vec();
+    assert_eq!(
+        Request::read(&frozen_text("from_extension", "identity_request")).unwrap(),
+        Request::IdentityRequest(identity_request())
+    );
+    let reply = Response::read(&frozen_text("to_extension", "identity_reply")).unwrap();
+    assert_eq!(reply, Response::IdentityReply(Box::new(identity_reply())));
+    assert!(
+        reply.answers_identity(&identity_request())
+            && !reply.answers(&request())
+            && !reply.answers_card(&card_request())
+    );
+    for (name, browser) in [("from_chromium", "Chromium"), ("from_firefox", "Firefox")] {
+        let forwarded: ForwardedIdentity =
+            serde_json::from_slice(&frozen_text("host_to_session", name)).unwrap();
+        #[cfg(any(debug_assertions, feature = "allow-unpacked-chromium"))]
+        assert!(forwarded.caller.is_allowed());
+        #[cfg(not(any(debug_assertions, feature = "allow-unpacked-chromium")))]
+        assert_eq!(forwarded.caller.is_allowed(), browser == "Firefox");
+        assert_eq!(forwarded.caller.browser(), browser);
+        assert_eq!(forwarded.identity, identity_request());
+        assert!(
+            serde_json::from_slice::<Forwarded>(&frozen_text("host_to_session", name)).is_err()
+        );
+        assert!(
+            serde_json::from_slice::<ForwardedCard>(&frozen_text("host_to_session", name)).is_err()
+        );
+    }
+    let earlier = String::from_utf8(frozen_text("from_extension", "identity_request"))
+        .unwrap()
+        .replace("\"version\":2", "\"version\":1");
+    assert_eq!(
+        Request::read(earlier.as_bytes()),
+        Err(Failure::new(
+            &identity_request().request_id,
+            Refusal::UnsupportedVersion
+        ))
+    );
 }

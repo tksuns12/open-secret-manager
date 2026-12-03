@@ -1,0 +1,14 @@
+{
+  "about": "The messages of a sign-up or change-password fill, which came with version 2 of the protocol (2026-12-03), as the Rust code wrote them when they were frozen. An older desktop app refuses version 2 as unsupported_message or unsupported_version and the extension falls back to a version 1 fill_request; `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+  "from_extension": {
+    "signup_request": "{\"type\":\"signup_request\",\"version\":2,\"requestId\":\"9d117f6c-0b9c-4f5d-9a57-2f1f8f3f0a1e\",\"tabId\":15,\"frameId\":0,\"documentId\":\"2e3f0d3b-6b1c-4c0e-8a6e-0a7d6c1b6a52\",\"origin\":\"https://signup.example.com\",\"maxLength\":24,\"hasCurrentPassword\":true}"
+  },
+  "host_to_session": {
+    "from_chromium": "{\"caller\":{\"browser\":\"chromium\",\"extension\":\"chrome-extension://hjgekjgkjnakgmiopldddikdkcjhnmge/\"},\"signup\":{\"version\":2,\"requestId\":\"9d117f6c-0b9c-4f5d-9a57-2f1f8f3f0a1e\",\"tabId\":15,\"frameId\":0,\"documentId\":\"2e3f0d3b-6b1c-4c0e-8a6e-0a7d6c1b6a52\",\"origin\":\"https://signup.example.com\",\"maxLength\":24,\"hasCurrentPassword\":true}}",
+    "from_firefox": "{\"caller\":{\"browser\":\"firefox\",\"extension\":\"extension@opensecretmanager.org\"},\"signup\":{\"version\":2,\"requestId\":\"9d117f6c-0b9c-4f5d-9a57-2f1f8f3f0a1e\",\"tabId\":15,\"frameId\":0,\"documentId\":\"2e3f0d3b-6b1c-4c0e-8a6e-0a7d6c1b6a52\",\"origin\":\"https://signup.example.com\",\"maxLength\":24,\"hasCurrentPassword\":true}}"
+  },
+  "to_extension": {
+    "signup_reply": "{\"type\":\"signup_reply\",\"requestId\":\"9d117f6c-0b9c-4f5d-9a57-2f1f8f3f0a1e\",\"tabId\":15,\"frameId\":0,\"documentId\":\"2e3f0d3b-6b1c-4c0e-8a6e-0a7d6c1b6a52\",\"origin\":\"https://signup.example.com\",\"username\":\"new@signup.example.com\",\"password\":\"StrongPassword#123\"}"
+  },
+  "version": 2
+}

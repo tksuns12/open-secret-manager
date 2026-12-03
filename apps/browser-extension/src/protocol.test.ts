@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, IDENTITY_VERSION, identityRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type IdentityReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
+import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, IDENTITY_FIELDS, IDENTITY_VERSION, identityRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type IdentityReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
 import { outcomeOf } from "./passkey.ts";
 
 test("only an https page has an origin to ask for", () => {
@@ -287,5 +287,54 @@ test("identity requests and replies enforce exact matching and strict non-secret
   assert.equal(answersIdentity({ ...idRep, origin: "https://evil.example" }, asked), false);
   assert.equal(answersIdentity({ ...idRep, fields: ["full_name", "email", "address1"] }, asked), false);
   assert.equal(readResponse({ ...idRep, extra: true }), null);
+});
+
+const frozenSignup = JSON.parse(readFileSync(new URL("../../../crates/browser-link/fixtures/messages-2-signup.json", import.meta.url), "utf8"));
+
+test("the extension writes and reads the frozen messages of a sign-up fill", () => {
+  assert.equal(SIGNUP_VERSION, frozenSignup.version);
+  const asked = JSON.parse(frozenSignup.from_extension.signup_request);
+  assert.equal(
+    JSON.stringify(signupRequest(asked.requestId, asked.tabId, asked.documentId, asked.origin, asked.maxLength, asked.hasCurrentPassword)),
+    frozenSignup.from_extension.signup_request,
+  );
+  const reply = readResponse(JSON.parse(frozenSignup.to_extension.signup_reply));
+  assert.ok(reply !== null && reply.type === "signup_reply");
+  assert.ok(answersSignup(reply as SignupReply, asked));
+  assert.equal((reply as SignupReply).username, "new@signup.example.com");
+  const changed = JSON.parse(frozenSignup.to_extension.signup_reply) as SignupReply;
+  changed.origin = "https://other.example";
+  assert.equal(answersSignup(changed, asked), false);
+});
+
+const frozenIdentity = JSON.parse(readFileSync(new URL("../../../crates/browser-link/fixtures/messages-2-identity.json", import.meta.url), "utf8"));
+
+test("the extension writes and reads the frozen messages of an identity fill", () => {
+  assert.equal(IDENTITY_VERSION, frozenIdentity.version);
+  assert.deepEqual([...IDENTITY_FIELDS], frozenIdentity.identity_fields);
+  const asked = JSON.parse(frozenIdentity.from_extension.identity_request);
+  assert.equal(
+    JSON.stringify(identityRequest(asked.requestId, asked.tabId, asked.documentId, asked.origin, asked.fields)),
+    frozenIdentity.from_extension.identity_request,
+  );
+  const reply = readResponse(JSON.parse(frozenIdentity.to_extension.identity_reply));
+  assert.ok(reply !== null && reply.type === "identity_reply");
+  assert.ok(answersIdentity(reply as IdentityReply, asked));
+  assert.equal((reply as IdentityReply).identity.fullName, "Ms Ada Lovelace");
+  // Government IDs or unknown fields injected into an identity reply are rejected.
+  const other = (change: (reply: IdentityReply) => void) => {
+    const copy = JSON.parse(frozenIdentity.to_extension.identity_reply) as IdentityReply;
+    change(copy);
+    return copy;
+  };
+  for (const bad of [
+    other((r) => { (r.identity as Record<string, string>).ssn = "123-45-6789"; }),
+    other((r) => { (r.identity as Record<string, string>).passportNumber = "P-987654"; }),
+    other((r) => { (r.identity as Record<string, string>).licenseNumber = "DL-55555"; }),
+    other((r) => { delete (r.identity as Partial<IdentityReply["identity"]>).country; }),
+    other((r) => { (r as unknown as Record<string, unknown>).fields = ["ssn"]; }),
+  ]) {
+    assert.equal(readResponse(bad), null);
+  }
 });
 
