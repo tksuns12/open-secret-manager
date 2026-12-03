@@ -21,22 +21,22 @@ has not been reviewed by anyone outside the project; this is the request.
 
 ## The code
 
-About 103,000 lines of Rust, TypeScript, Kotlin, and Swift, tests included. Each part below counts the lines of the source files `git ls-files` lists in its folders (`.rs`, `.ts`, `.tsx`, `.mjs`, `.kt`, `.swift`), tests included, frozen fixtures and generated bindings left out, rounded to the hundred (Phase 21; recounted on 2026-12-01); `apps/desktop/src-tauri` is counted without its `session` folder, which has its own row.
+About 111,200 lines of Rust, TypeScript, Kotlin, and Swift, tests included. Each part below counts the lines of the source files `git ls-files` lists in its folders (`.rs`, `.ts`, `.tsx`, `.mjs`, `.kt`, `.swift`), tests included, frozen fixtures and generated bindings left out, rounded to the hundred (recounted on 2026-12-03); `apps/desktop/src-tauri` is counted without its `session` folder, which has its own row.
 
 | Part | Lines | What it does | Look at |
 | --- | --- | --- | --- |
-| `crates/vault-core` | 19,900 | The encrypted vault: keys, revisions, signatures, the history of each item, held revisions, backups, recovery, imports, on-device password health, and passkeys: making and signing with one, and which sites it is for | `src/crypto.rs` (every primitive and each AAD); `src/storage.rs`: `verify_revision`, `validate_shape`, `is_active_author`, `apply_encrypted_revision`, `restore_backup`, `fork`, `reset_password`; `src/health.rs`: `Check` (ephemeral-key HMAC-SHA256 reuse check with no plaintext retention); `src/passkey.rs`: `rp_id_allowed` (which sites a passkey is for), `Registering::from_options` and `Signing::from_options` (what a request may ask), `Passkey::assert`, `check_written` (what this device may write) and `keep_all` (no passkey lost to a resolution or a restore); `src/util.rs`: `generate_password` (the system's random source, each kind chosen at least once, and the look-alikes left out) |
+| `crates/vault-core` | 20,900 | The encrypted vault: keys, revisions, signatures, the history of each item, held revisions, backups, recovery, imports (Bitwarden JSON, Chrome/Firefox/KeePassXC/1Password CSV), tags (`normalize_tags`), on-device password health, RFC 6238 SHA-1/256/512 TOTP with TTL (`TotpCode`), and passkeys: making and signing with one (browser JSON & iOS `from_parts`), and which sites it is for | `src/crypto.rs` (every primitive and each AAD); `src/storage.rs`: `verify_revision`, `validate_shape`, `is_active_author`, `apply_encrypted_revision`, `restore_backup`, `fork`, `reset_password`; `src/model.rs`: `normalize_tags`; `src/health.rs`: `Check` (ephemeral-key HMAC-SHA256 reuse check with no plaintext retention); `src/passkey.rs`: `rp_id_allowed` (which sites a passkey is for), `Registering::{from_options,from_parts}` and `Signing::{from_options,from_parts}` (what a request may ask), `Passkey::assert`, `check_written` (what this device may write) and `keep_all` (no passkey lost to a resolution or a restore); `src/util.rs`: `generate_password`, `generate_passphrase`, `totp_code_with_ttl`, `validate_totp_input` |
 | `crates/vault-membership` | 8,100 | Which devices belong to a vault, decided by a Raft majority (OpenRaft 0.9) over signed requests | `src/state.rs`: `is_enrolled`, `complete`, and how keys and authority follow signed enrollment rather than Raft membership |
-| `crates/vault-peer` | 16,600 | Pairing with a six-digit code the owner compares on both screens (including v2 invitations carrying a relay), sync, and the members' channel, over TLS 1.3 with pinned certificates; the relay (`osm-relay`) and a device's way through it | `src/pairing.rs`: `pre_transcript_v2`, `transcript_v2`, `short_code_v2`, `Invitation::decode` (v1/v2 relay binding), `PairingConnection::take_relay`; `src/transport.rs`: frame limits before authentication, and `run_session` (it reads the peer's frames while it sends); `src/session/inventory.rs`: how two devices compare what they hold, and what a peer's IDs must be; `src/control.rs`: what a vault takes from committed membership; `src/members.rs`: `take_in` and `AddressBook::claim` (which addresses a roster may change, and whose); `src/relay.rs`: what the relay checks, and that a device registers only under its own certificate's pin |
+| `crates/vault-peer` | 16,500 | Pairing with a six-digit code the owner compares on both screens (including v2 invitations carrying a relay), sync, and the members' channel, over TLS 1.3 with pinned certificates; the relay (`osm-relay`) and a device's way through it | `src/pairing.rs`: `pre_transcript_v2`, `transcript_v2`, `short_code_v2`, `Invitation::decode` (v1/v2 relay binding), `PairingConnection::take_relay`; `src/transport.rs`: frame limits before authentication, and `run_session` (it reads the peer's frames while it sends); `src/session/inventory.rs`: how two devices compare what they hold, and what a peer's IDs must be; `src/control.rs`: what a vault takes from committed membership; `src/members.rs`: `take_in` and `AddressBook::claim` (which addresses a roster may change, and whose); `src/relay.rs`: what the relay checks, and that a device registers only under its own certificate's pin |
 | `crates/vault-sync` | 2,800 | Key envelopes (HPKE) and one-use invitation tokens | the envelope and token code and its fixtures |
 | `crates/origin` | 290 | The rule for which page a login may be filled into: the exact origin (a passkey's sites follow another rule, in `vault-core`'s `src/passkey.rs`) | all of it |
-| `crates/browser-link`, `apps/native-host`, `crates/vault-browser` | 8,900 | The browser path for logins, cards, and passkeys: messages and frames, the host a browser starts (it holds no vault), Unix socket and Windows named-pipe transport ([ADR 0001](adr/0001-windows-browser-link.md)), and the desktop's end where a request waits for the owner | `crates/vault-browser/src/desk.rs`: `approve`, `approve_card`, `approve_passkey_create`, `approve_passkey_get`, and `submit` (a page's request gives way to the owner's); `crates/vault-browser/src/broker.rs`: `check`; `apps/native-host/src/host.rs`: what it checks before passing a request on, and which answers it hands back |
-| `apps/desktop/src-tauri` | 13,700 | The desktop app's native side: commands, devices and sync (including away-from-network relay invitations), password health, manual update check, the browser socket/pipe, archives, backups, imports, settings, and the count in the keystore that finds the vault's file set back (`src/rows_seen.rs`) | `src/lib.rs` (which secrets cross to the window: the stored password, one-time secret, and other fields' values never do), `src/import.rs` (an export is read here and only counts reach the window), `src/browser.rs` (`approve_fill`, `approve_card`, and `approve_passkey`: when the owner counts as verified), `src/network.rs` (`start_invite`'s `away`, `recover_vault`, `restore`), `src/settings.rs` (what `settings.json` may hold: the wait before locking and the generator's choice, each read on its own, a value it does not allow read as the default) |
-| `apps/desktop/src-tauri/session` | 2,300 | `unsafe` code, with `crates/unix-peer-cred` (a socket peer's account) and `crates/win-pipe-acl` (the browser pipe's access list): registering for macOS and Windows session notifications to lock on sleep/screen lock, concealing copied secrets from clipboard history/cloud sync, and asking macOS (Touch ID or password) or Windows (Windows Hello `UserConsentVerifier`) to verify the owner for a passkey | `src/macos.rs`, `src/windows.rs`, `crates/unix-peer-cred/src/lib.rs`, `crates/win-pipe-acl/src/lib.rs` |
-| `apps/desktop/src`, `apps/browser-extension/src` | 5,700 | The window, and the extension (0.1.2) | `apps/browser-extension/src/background.ts` (what a reply must match before it is filled; `servePasskey`: which page's passkey request is taken, and with what origin; `followAccess`: the scripts it puts into pages only while it has access to all sites); `passkey-bridge.ts` and `passkey-page.ts` (isolated passkey page/content IPC: what a page can tell the extension, and what it cannot) |
-| `crates/mobile` | 6,700 | The phone apps' one interface to the shared code (UniFFI bindings for Kotlin and Swift): a device of a vault that joins without a vote (direct or via v2 relay invitation), unlocks, reads, writes, checks password health, fills, saves, and syncs while the app is open | `src/fill.rs` (what a phone offers, fills, and saves into, and for whom: a page only its own origins' logins, an app only those chosen for it): `offer`, `fill` (`owner_chose`: a login the owner picked on the phone just now), `update_saved`, `save_new`, `fill_card`, and the choices kept in `app-logins.json`; `src/lib.rs`: what crosses into Kotlin and Swift, `password_health`, `check_passkey_request`, `passkey_creation`, `create_passkey`, `passkey_sign_in`, `sign_in_with_passkey`; `src/runtime.rs`: relay-join persistence only after enrollment completes |
-| `apps/mobile/android` | 13,000 | The Android app, its autofill service, and its passkey provider | `app/.../Attention.kt`, `VaultSession.kt` (health checks narrowed to unlock/writes/syncs/list changes/60s timer, excluded from reads, app switches, and `forPasskey`), `autofill/Requester.kt` (when a page's domain is believed), `Form.kt` (which fields take the username and the password, and which a new password: `newPasswords`), `LinkedSites.kt` (which sites name an app as their own), `OtherFieldService.kt` (what the accessibility service reads, for which app, and which field it fills), `FillActivity.kt`, `SaveActivity.kt` and `PendingSave.kt` (what a save may change, and where the form's password waits), `GenerateActivity.kt` (a password made at a sign-up: what it may change, written before the form is sent, and which fields it fills), `BiometricUnlock.kt`, `FingerprintPrompts.kt` and `VaultSession.takeAskAtOnce` (when the fingerprint is asked for without a tap, and never after the owner's Lock), `VaultApp.kt` and `VaultSession.onBackground` (locking when the app is left, at once or after the time chosen), `VaultAutofillService.kt` and `VaultSession.offer` (what the system's list and the keyboard's strip name while the vault is unlocked, read beside the app's other calls), `ScanInvitation.kt` (what a scanned QR code may be, and that no frame is kept), `CardForm.kt` and `CardFillActivity.kt` (which fields take a card's, and that a hidden one takes none), `passkey/PasskeyAsker.kt` (whose origin is believed, and whose client data is signed), `passkey/PasskeyProviderService.kt` (what the system's list names while locked and unlocked), `passkey/PasskeyActivity.kt` |
-| `apps/mobile/ios` | 5,200 | The iOS app and its AutoFill extension | `App/Attention.swift`, `App/VaultModel.swift` (`wentToBackground`, `becameActive`: when Face ID or Touch ID is asked for without a tap, and health checks narrowed to unlock/writes/syncs/list changes/60s timer), `Shared/FillRequester.swift` (who asks, from what iOS says), `AutoFill/FillModel.swift` (`fill`, `saveNew`, `update`, and what of an item can be inserted as text), `Shared/BiometricUnlock.swift`, `App/ScanInvitation.swift` |
+| `crates/browser-link`, `apps/native-host`, `crates/vault-browser` | 9,400 | The browser path for logins, sign-up/change-password forms (`signup_request` / `signup_reply` v2), cards, and passkeys: messages and frames, the host a browser starts (it holds no vault), Unix socket and Windows named-pipe transport ([ADR 0001](adr/0001-windows-browser-link.md)), and the desktop's end where a request waits for the owner | `crates/browser-link/src/message.rs`: `SignupRequest::check`, `Response::answers_signup`, strict duplicate-key rejection; `crates/vault-browser/src/desk.rs`: `approve`, `approve_other`, `approve_new_login`, `approve_update_password`, `approve_card`, `approve_passkey_create`, `approve_passkey_get`, and `submit` (a page's request gives way to the owner's); `crates/vault-browser/src/broker.rs`: `check`; `apps/native-host/src/host.rs`: what it checks before passing a request on, and which answers it hands back |
+| `apps/desktop/src-tauri` | 15,800 | The desktop app's native side: commands, devices and sync (including away-from-network relay invitations), opt-in biometric vault unlock (`src/biometric.rs`), live TOTP code + TTL (`current_totp`), tags, password health, manual update check, the browser socket/pipe, archives, backups, imports, settings, and the count in the keystore that finds the vault's file set back (`src/rows_seen.rs`) | `src/lib.rs` (which secrets cross to the window: the stored password, one-time secret, and other fields' values never do), `src/biometric.rs` (XChaCha20-Poly1305 sealing into `biometric-unlock.json` under OS keystore key, macOS `evaluatedPolicyDomainState` AAD binding, invalidation on password/vault changes), `src/import.rs` (an export is read here and only counts reach the window), `src/browser.rs` (`approve_fill`, `approve_fill_other`, `approve_new_login`, `approve_update_password`, `approve_card`, and `approve_passkey`: when the owner counts as verified), `src/network.rs` (`start_invite`'s `away`, `recover_vault`, `restore`), `src/settings.rs` (what `settings.json` may hold) |
+| `apps/desktop/src-tauri/session` | 2,700 | `unsafe` code, with `crates/unix-peer-cred` (a socket peer's account) and `crates/win-pipe-acl` (the browser pipe's access list): registering for macOS and Windows session notifications to lock on sleep/screen lock, concealing copied secrets from clipboard history/cloud sync, and asking macOS (Touch ID / `evaluatedPolicyDomainState` or password) or Windows (Windows Hello `UserConsentVerifier`) to verify the owner for passkeys or biometric vault unlock | `src/macos.rs`, `src/windows.rs`, `crates/unix-peer-cred/src/lib.rs`, `crates/win-pipe-acl/src/lib.rs` |
+| `apps/desktop/src`, `apps/browser-extension/src` | 6,900 | The window (tags, live TOTP countdown, biometric unlock settings/lock UI, sign-up/change-password `FillPanel`), and the extension (0.1.3) | `apps/browser-extension/src/background.ts` (what a reply must match before it is filled, transparent `signup_request` → `fill_request` v1 fallback on older apps; `servePasskey`: which page's passkey request is taken, and with what origin; `followAccess`: the scripts it puts into pages only while it has access to all sites); `content.ts` (`findNewPasswords`, multi-field confirmation filling, `maxlength` hint); `passkey-bridge.ts` and `passkey-page.ts` (isolated passkey page/content IPC) |
+| `crates/mobile` | 7,500 | The phone apps' one interface to the shared code (UniFFI bindings for Kotlin and Swift): a device of a vault that joins without a vote (direct or via v2 relay invitation), unlocks, reads, writes (including tags), live TOTP + `is_valid_totp_uri`, checks password health, fills, saves, Android & iOS passkeys, and syncs while the app is open | `src/fill.rs` (what a phone offers, fills, and saves into, and for whom: a page only its own origins' logins, an app only those chosen for it, sealed in `app-logins.json`): `offer`, `fill`, `update_saved`, `save_new`, `fill_card`; `src/lib.rs`: what crosses into Kotlin and Swift, `one_time_code_with_ttl`, `is_valid_totp_uri`, `password_health`, `check_passkey_request`, `passkey_creation`, `create_passkey`, `passkey_sign_in`, `sign_in_with_passkey`, `ios_passkey_creation`, `ios_create_passkey`, `ios_passkey_sign_in`, `ios_sign_in_with_passkey`; `src/runtime.rs`: relay-join persistence only after enrollment completes |
+| `apps/mobile/android` | 13,700 | The Android app, its autofill service (with sign-up strong-password generation), live TOTP + `otpauth://` QR scanner, tags, and its Android 14+ Credential Manager provider (passkeys + `TYPE_PASSWORD_CREDENTIAL`) | `app/.../Attention.kt`, `VaultSession.kt` (health checks narrowed to unlock/writes/syncs/list changes/60s timer), `autofill/Requester.kt`, `Form.kt`, `LinkedSites.kt`, `OtherFieldService.kt`, `FillActivity.kt`, `SaveActivity.kt` and `PendingSave.kt`, `GenerateActivity.kt`, `BiometricUnlock.kt`, `FingerprintPrompts.kt`, `VaultApp.kt`, `VaultAutofillService.kt`, `ScanInvitation.kt` (invitations + 2FA `otpauth://` QR), `CardForm.kt`, `CardFillActivity.kt`, `passkey/PasskeyAsker.kt`, `passkey/PasskeyProviderService.kt` (passkeys + Credential Manager passwords with locked zero-leakage), `passkey/PasskeyActivity.kt` |
+| `apps/mobile/ios` | 6,600 | The iOS app and its AutoFill extension (passwords, inline sign-up strong-password generation, iOS 17+ Passkeys, iOS 18+ text insertion, iOS 26.2+ save), live TOTP + `otpauth://` QR scanner, and tags | `App/Attention.swift`, `App/VaultModel.swift`, `Shared/FillRequester.swift`, `Shared/Generator.swift`, `Shared/GeneratorOptions.swift`, `AutoFill/CredentialProviderViewController.swift`, `AutoFill/FillModel.swift` (`fill`, `saveNew`, `update`, `saveAndFillNew`, `updateAndFill`, `createPasskey`, `signInWithPasskey`, fresh-unlock/biometrics-only UV + fail-closed password verification), `AutoFill/FillView.swift`, `Shared/BiometricUnlock.swift`, `App/ScanInvitation.swift` |
 
 Everything else in the Rust workspaces forbids `unsafe`; those three crates
 allow it only in their platform calls, and `crates/mobile` denies it in its
@@ -52,7 +52,14 @@ per-device root key, which unwraps the rest. Since format 8 (Phase 10) a
 seal under the root key covers which rows the file holds; rows a file
 writer takes out or changes are reported at the next unlock. A file
 writer can still roll the file back, whole or the sealed rows together with
-their seal, without detection; that is a published risk.
+their seal, without detection; that is a published risk. Opt-in desktop
+biometric vault unlock (macOS Touch ID / Windows Hello, since 2026-12-02)
+seals this device's password into `biometric-unlock.json` with
+XChaCha20-Poly1305 under a random wrapping key kept in the OS keystore
+(`org.opensecretmanager.biometric-unlock`, binding macOS
+`evaluatedPolicyDomainState` in AAD); unlike phone hardware-gated keys, the
+biometric check is enforced by the app process while the keystore protects
+the wrapping key at rest.
 
 **Devices.** Every revision is signed by its device and verified against
 the vault's authorized authors before it joins the history; anything else
@@ -80,15 +87,23 @@ releases API on user click, with no automatic download or telemetry.
 
 **Browser.** The extension asks only when the owner presses its button; the
 host relays and checks; the desktop app releases a login only when the
-owner picks it in the app, for the page's exact origin, and only under the
-unlock the choice was made in. A card goes to any `https` page the owner
-chooses it for, and to a frame of another site only once the owner gave
-the extension access to all sites, a switch off by default. With it on, a
-page can also start a request, for a passkey, by calling WebAuthn while the
-owner is using it: the extension takes it only from the page itself, with
-the origin the browser reports, and the app signs only for a site the page
-is under, after the owner chooses, verified by Touch ID or a password when
-the site asks.
+owner picks it in the app, for the page's exact origin (or another login
+only after an explicit mismatch warning and confirmation), and only under
+the unlock the choice was made in. On a sign-up or change-password page
+(since 2026-12-03), the extension sends a `signup_request` (version 2,
+falling back transparently to `fill_request` v1 on older apps) with any
+`maxlength` cap; the desktop app generates a strong password (refusing
+fields under 8 characters), saves a new login or updates an existing
+exact-origin login's password first, and fills all visible new-password and
+confirmation fields (`signup_reply`) without submitting the form. A card
+goes to any `https` page the owner chooses it for, and to a frame of
+another site only once the owner gave the extension access to all sites, a
+switch off by default. With it on, a page can also start a request, for a
+passkey, by calling WebAuthn while the owner is using it: the extension
+takes it only from the page itself, with the origin the browser reports,
+and the app signs only for a site the page is under, after the owner
+chooses, verified by Touch ID, Windows Hello, or a password when the site
+asks.
 
 **Phones.** A phone runs the same shared code as a member without a vote,
 locks when its app leaves the screen, and can keep its password behind the
@@ -111,48 +126,52 @@ whose links Android verified for it. On iOS the system says who
 asks; an app it names by nothing gets a choice the owner makes after a
 warning. A save of what another app's form sent can change only the
 password of a login that form could be filled with; anything else is a new
-login, and nothing is written before the owner unlocks and chooses. On
-Android a sign-up or a change of password is also offered a password made
-for it: once the owner unlocks and chooses, it is written to the vault
-before the form is sent, under the same rule (a new login, or the new
-password of a login that form could be filled with, the old one kept in
-its history), and filled only into the form's new password fields. On
-Android 14 and later the app also answers passkey requests through
-Android's Credential Manager: it signs a browser's client data only for a
-browser on Google's list, and for any other app makes the client data for
-that app's own origin (`android:apk-key-hash:`), after warning the owner
-the first time it asks for a site's passkeys.
+login, and nothing is written before the owner unlocks and chooses. On both
+Android (Phase 19) and iOS AutoFill (since 2026-12-03), a sign-up or change
+of password offers a strong password made with the owner's generator
+settings: once the owner unlocks and chooses, it is written to the vault
+before filling under the same `Requester` rules (a new login, or updating
+the password of a login that form could be filled with, keeping the old one
+in history). On Android 14 and later the app answers both passkey and
+password (`TYPE_PASSWORD_CREDENTIAL`, since 2026-12-02) requests through
+Android's Credential Manager with locked-vault zero-leakage: it signs a
+browser's passkey client data only for a browser on Google's list, and for
+any other app makes the client data for that app's own origin
+(`android:apk-key-hash:`), after warning the owner the first time it asks
+for a site's passkeys. On iOS 17 and later (since 2026-12-02), the AutoFill
+extension likewise answers passkey registration and sign-in requests
+(`ProvidesPasskeys`) with zero `ASCredentialIdentityStore` pre-registration
+and strict fresh-unlock / biometrics-only / fail-closed vault-password user
+verification.
 
 ## The evidence
 
 - `scripts/check.sh --network --browsers` runs every check: formatting,
-  lints with warnings as errors, 555 Rust tests (6 ignored worker helpers;
-  covering the vault, membership, pairing and sync in process, between
-  processes, and in desktop shells), the extension's 30 tests in headless
-  Chromium and Firefox (Firefox skips one, of its own passkeys), and the
-  dependency policy and advisory audits. `.github/workflows/windows.yml`
-  runs the Rust/desktop MSVC build and tests (including the Windows
-  named-pipe browser link) on `windows-latest` on every push and pull
-  request. With `--mobile` `scripts/check.sh` also runs the phone tests:
-  the bindings in an iOS simulator and on an Android emulator, and the two
-  apps' UI and autofill tests through the real shared code. With `--linux`
+  lints with warnings as errors, Rust unit/integration/property tests
+  across the vault, membership, pairing and sync (in process, between
+  processes, and in desktop shells), browser link/host/broker, and desktop
+  biometric sealing; the extension's headless Chromium and Firefox E2E
+  tests (including sign-up/change-password generation and v1 fallback;
+  Firefox skips one test of its own passkeys); and the dependency policy
+  and advisory audits. Automated CI runs across all three desktop OSes on
+  every push and pull request: `.github/workflows/ci.yml` (`ubuntu-22.04`
+  and `macos-15`, including 58 Playwright WebKit desktop window tests) and
+  `.github/workflows/windows.yml` (`windows-latest` MSVC build and tests,
+  including the Windows named-pipe browser link). With `--mobile`
+  `scripts/check.sh` also runs the phone tests: the bindings in an iOS
+  simulator and on an Android emulator, and the two apps' UI, AutoFill,
+  and Credential Manager tests through the real shared code. With `--linux`
   it runs the desktop's Linux code in a container, and drives the real app
-  there end to end (pairing, backup and restore, archive, a conflict
-  settled through its review). The desktop window's own tests
-  (`apps/desktop/window/`) run in headless WebKit on its browser preview
-  every time, and the fuzz targets are linted and audited; with `--fuzz`
-  they also run, five minutes each by default.
+  there end to end. The fuzz targets are linted and audited every run; with
+  `--fuzz` they also run, five minutes each by default.
 - Frozen formats: files every build reads, in each crate's `fixtures/`.
 - Property tests on every parser that takes outside input, and crash tests
   that kill a process writing to a vault (Phase 6a stop 2); coverage-guided
-  fuzzing of eleven targets over those parsers, `scripts/fuzz.sh` (Phase 13;
-  a site's passkey options since Phase 18; since 2026-11-28 also the
-  members' opening exchange, an inviter's last answer, the relay's messages
-  and code, the control-plane JSON, a backup file, and a vault file; since
-  2026-12-01 also seeded with frozen v2 relay invitations and v2 pairing
-  wire messages), with the inputs it has found kept in `fuzz/corpus/`
-  (Phase 14; 1.42M runs across all 11 targets on 2026-12-01 with 0
-  failures).
+  fuzzing of eleven targets over those parsers, `scripts/fuzz.sh` (including
+  `import` across 5 formats + SHA-256/512 TOTP, `passkey_options` across
+  browser JSON and iOS `from_parts`, and `browser_messages` covering
+  `Request::read` including `signup_request` v2 and `Response::read`
+  including `signup_reply`), with minimized corpora kept in `fuzz/corpus/`.
 - The release scripts and the reproducibility check: see
   [release.md](release.md).
 
@@ -165,8 +184,8 @@ the first time it asks for a site's passkeys.
    accepted or be given a key, by any sequence of Raft entries, requests,
    or sync messages? (A property test found one such path in Phase 6a and
    it was fixed; see `is_enrolled`.)
-3. Are the AAD and signature domains in `crypto.rs` enough to keep values
-   from one place being accepted in another?
+3. Are the AAD and signature domains in `crypto.rs` and `biometric.rs`
+   enough to keep values from one place being accepted in another?
 4. Is the pairing transcript and its six-digit code a sound way to bind the
    two devices, given that the owner compares it by eye?
 5. Is anything in the frozen formats a mistake that will be costly to keep?
@@ -180,15 +199,22 @@ the first time it asks for a site's passkeys.
 8. Are passkeys sound as kept here: their keys in the vault, synced and
    backed up as passwords are; user verification claimed only when the
    owner was verified in that request; a site's passkeys given only to
-   pages under it, by the public suffix list; a counter of 0; and, on
-   Android, a browser's client data signed only for a browser on Google's
-   list?
+   pages under it, by the public suffix list; a counter of 0; on Android, a
+   browser's client data signed only for a browser on Google's list; and on
+   iOS, `ProvidesPasskeys` with zero `ASCredentialIdentityStore`
+   pre-registration and 60-second fresh-unlock / biometrics-only /
+   fail-closed vault-password UV?
 9. With the extension's access to all sites turned on, can a page, a frame
    in it, or another site get a passkey signed, or a card's fields, that
    the owner did not choose for it?
-10. On Android, can a form, by how it names or hides its fields, get a
-    password made for it filled where the owner would not see it, or a
-    login's password changed that the owner did not mean to change?
+10. On Android, desktop browsers, and iOS AutoFill, can a sign-up or
+    change-password form, by how it names or hides its fields, get a
+    generated password filled where the owner would not see it, or update
+    a login's password that the owner did not mean to change?
+11. For opt-in desktop biometric vault unlock (`biometric-unlock.json` + OS
+    keystore wrapping key + macOS `evaluatedPolicyDomainState` AAD), is the
+    threat-model boundary and automatic invalidation sound given ad-hoc
+    macOS signing and unpackaged Windows binaries?
 
 ## What is known to be missing
 
@@ -202,18 +228,19 @@ a screen lock and a sleep (Phase 14), and after a screen saver and a user
 switch the app was found locked without saying by what (Phase 15), on
 Linux only in a container, and on Windows session locking, clipboard
 history/cloud exclusion, Credential Manager rollback counts, and Windows
-Hello passkey verification are implemented and built/tested in CI
-(`.github/workflows/windows.yml`) but not yet manually tried for real
-sleep, screen lock, or Windows Hello prompts on a Windows desktop; the backup screens and the system's file
-dialogs were driven in the real app only on Linux; the desktop app
-(`desktop-v0.1.5`, macOS/Linux/Windows), browser extension (`0.1.2`,
-Chrome Web Store and Firefox Add-ons), and signed Android APK
-(`android-v0.1.5`, GitHub and submitted to F-Droid) are published, while
-the iOS app has no release and has run only in a simulator; passkeys are
-not on iOS and cannot be exported; a password is made at a sign-up only
-in Android's autofill, and the Mac unlocks only with the password, not
-Touch ID, until its app is signed by a developer team; a Mac's Touch ID
-for passkeys was not driven by a test; the iOS app's AutoFill tests pass
+Hello prompts are implemented and built/tested in CI
+(`.github/workflows/windows.yml`) but not yet manually tried on a physical
+Windows desktop; live interactive Touch ID prompts on a packaged macOS
+`.app` (for vault unlock and passkeys) were not driven by an automated
+test; the backup screens and the system's file dialogs were driven in the
+real app only on Linux; the desktop app (`desktop-v0.1.8`,
+macOS/Linux/Windows), browser extension (`0.1.3`, Chrome Web Store and
+Firefox Add-ons), and signed Android APK (`android-v0.1.7`, GitHub and
+F-Droid) are published, while the iOS app has no release and has run only
+in a simulator (live Safari/app WebAuthn passkeys and physical-camera QR
+scans on iPhone and Android remain untested on real phones); passkeys and
+vault items cannot yet be exported in standard plaintext/portable formats
+(only encrypted `.osmbak` backups exist); the iOS app's AutoFill tests pass
 on the iOS 26.5 simulator only with AutoFill turned on by the script, as
 neither 26.5 nor 27.0 simulators here show the system's prompts for it
 reliably; and Phase 21's version 2 relay invitations have not yet been
