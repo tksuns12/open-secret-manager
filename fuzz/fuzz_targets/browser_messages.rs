@@ -6,7 +6,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use osm_browser_link::frame::Prefix;
-use osm_browser_link::Request;
+use osm_browser_link::{Request, Response};
 
 fn is_id(text: &str) -> bool {
     (1..=64).contains(&text.len())
@@ -22,6 +22,15 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(origin.to_string(), request.origin);
             assert!(is_id(&request.request_id) && is_id(&request.document_id));
             assert_eq!(request.frame_id, 0);
+        }
+        Ok(Request::SignupRequest(signup)) => {
+            let origin = signup
+                .check()
+                .expect("a signup request read is a valid one");
+            assert_eq!(origin.to_string(), signup.origin);
+            assert!(is_id(&signup.request_id) && is_id(&signup.document_id));
+            assert_eq!(signup.frame_id, 0);
+            assert!(signup.max_length <= osm_browser_link::MAX_PASSWORD_LENGTH_HINT);
         }
         Ok(Request::Cancel(cancel)) => assert!(is_id(&cancel.request_id)),
         Ok(Request::CardRequest(card)) => {
@@ -45,6 +54,11 @@ fuzz_target!(|data: &[u8]| {
                 assert!(is_id(id));
             }
         }
+    }
+    if let Ok(response) = Response::read(data) {
+        let encoded = serde_json::to_vec(&response).expect("parsed response serializes");
+        let reparsed = Response::read(&encoded).expect("serialized response reparses");
+        assert_eq!(response, reparsed);
     }
     for prefix in [Prefix::Browser, Prefix::Socket] {
         let _ = prefix.read(&mut &data[..]);

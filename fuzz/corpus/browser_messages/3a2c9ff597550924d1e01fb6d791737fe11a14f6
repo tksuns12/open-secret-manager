@@ -1,0 +1,1 @@
+{"type": "signup_request", "version": 2, "requestId": "tps://signup.example", "maxLength": 24, "hasCurrentPassword": true}

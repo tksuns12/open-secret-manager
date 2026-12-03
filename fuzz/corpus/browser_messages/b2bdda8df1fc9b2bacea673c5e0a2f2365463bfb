@@ -1,0 +1,1 @@
+{"type": "signup_request", "version": 2, "requestId": "req-1", "tabId": 1, "frameId": 0, "docume.tId": "doc-1", "origin": "https://signup.example", "maxLength": 24, "hasCurrentPassword": true}
