@@ -260,7 +260,8 @@ From a commit with nothing uncommitted:
    others once downloaded. The result is in `dist/macos/<commit>/`.
 3. `scripts/reproduce-macos.sh` builds the commit twice, each time from a
    fresh export with nothing kept from the build before, and fails unless
-   the two apps are the same, file for file.
+   the two apps are the same, file for file (re-verified on 2026-12-03 on
+   commit `d2f841ca`: two fresh builds matched across all 4 `.app` entries).
 4. `scripts/package-linux.sh` builds the Linux package in a container
    (`OSM_DOCKER_CONTEXT` picks the Docker context); the result is in
    `dist/linux/<commit>/`.
