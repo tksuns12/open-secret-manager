@@ -1,0 +1,103 @@
+# Scheduled weekly security audits (Rust + npm advisories, dependency policy)
+# and coverage-guided fuzzing across all 11 libFuzzer targets. Also runnable
+# on demand via workflow_dispatch with custom duration or target subset.
+name: Security audits & fuzzing
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds per fuzz target (1-600)'
+        required: false
+        default: '60'
+        type: string
+      targets:
+        description: 'Space-separated fuzz targets (blank for all 11)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Dependency policy & advisory audits
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - name: Install Rust toolchain and cargo-audit
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          cargo install cargo-audit --locked
+      - name: Dependency policy and lockfile checks
+        run: node scripts/dependencies.mjs
+      - name: Rust security advisories
+        run: |
+          cargo audit --deny warnings --file Cargo.lock
+          cargo audit --deny warnings --file apps/desktop/src-tauri/Cargo.lock
+          cargo audit --deny warnings --file fuzz/Cargo.lock
+      - name: npm security advisories
+        run: |
+          (cd apps/desktop && npm audit)
+          (cd apps/browser-extension && npm audit)
+
+  fuzz:
+    name: Coverage-guided fuzzing (11 targets)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Run libFuzzer targets
+        env:
+          INPUT_SECONDS: ${{ inputs.seconds || '60' }}
+          INPUT_TARGETS: ${{ inputs.targets || '' }}
+        run: |
+          case "$INPUT_SECONDS" in
+            ''|*[!0-9]*)
+              echo "Invalid seconds value: $INPUT_SECONDS" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$INPUT_SECONDS" -lt 1 ] || [ "$INPUT_SECONDS" -gt 600 ]; then
+            echo "seconds must be between 1 and 600" >&2
+            exit 1
+          fi
+          allowed="origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file"
+          validated=""
+          for target in $INPUT_TARGETS; do
+            matched=no
+            for ok in $allowed; do
+              if [ "$target" = "$ok" ]; then matched=yes; break; fi
+            done
+            if [ "$matched" != yes ]; then
+              echo "Unknown fuzz target: $target" >&2
+              exit 1
+            fi
+            validated="$validated $target"
+          done
+          # shellcheck disable=SC2086
+          scripts/fuzz.sh "$INPUT_SECONDS" $validated
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14

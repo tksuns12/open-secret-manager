@@ -118,6 +118,7 @@ EOF
 host=$(rustc +nightly -vV | sed -n 's/^host: //p')
 sysroot=$(rustc +nightly --print sysroot)
 export DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib"
+export LD_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 for target in $targets; do
     echo "== $target, $seconds seconds"
