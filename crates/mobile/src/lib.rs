@@ -14,9 +14,8 @@
 //! them only in the vault.
 //!
 //! On a phone the owner creates, edits, deletes, and restores logins, secure
-//! notes, and cards, and saves what another app's login form submitted;
-//! identities are read there and edited on a computer, as are conflicts
-//! between devices.
+//! notes, cards, and identities, and saves what another app's login form
+//! submitted; conflicts between devices stay on a computer.
 //!
 //! This crate's own code has no `unsafe`; the foreign function interface
 //! that UniFFI generates around it is made of it.
@@ -108,7 +107,7 @@ pub enum MobileError {
     /// Two devices changed the item at once; a computer resolves that.
     #[error("two devices changed the item at once")]
     InConflict,
-    /// Identities are edited on a computer.
+    /// Reserved for item kinds edited on a computer only.
     #[error("that kind of item is edited on a computer")]
     NotEditableHere,
     // Not `message`: in Kotlin every exception has one already.
@@ -421,12 +420,15 @@ pub struct ItemDetail {
     pub has_password: bool,
     pub has_one_time_code: bool,
     /// The names of the item's other fields, in the vault's order (by
-    /// name): an identity's name and address, or a login's own extra
-    /// fields. Their values are not here; `Device::field` gives one to
-    /// copy. A card's own fields are in `card` instead.
+    /// name): any extra custom fields beyond a card's or identity's own
+    /// structured fields. Their values are not here; `Device::field` gives
+    /// one to copy.
     pub fields: Vec<String>,
     /// For a card, its fields.
     pub card: Option<CardDetail>,
+    /// For an identity, its structured fields (government ID numbers are
+    /// write-only presence flags here, copied via `Device::field`).
+    pub identity: Option<IdentityDetail>,
     /// A login's passkeys.
     pub passkeys: Vec<PasskeyDetail>,
     pub conflict: bool,
@@ -663,9 +665,171 @@ impl From<CardDraft> for osm_vault_core::card::CardChange {
     }
 }
 
-/// What the owner writes into a login, a secure note, or a card. A password
-/// or a one-time code secret of `None` keeps what the item has; an empty
-/// one removes it. A card's fields are in `card`, for a card only.
+/// An identity's fields as its page shows them. Sensitive government ID
+/// numbers (`Social security number`, `Passport number`, `License number`)
+/// are not here: only whether each is set. `Device::field` gives one to
+/// copy by its name.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct IdentityDetail {
+    pub title_prefix: String,
+    pub first_name: String,
+    pub middle_name: String,
+    pub last_name: String,
+    pub company: String,
+    pub email: String,
+    pub phone: String,
+    pub address1: String,
+    pub address2: String,
+    pub address3: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+    pub has_ssn: bool,
+    pub has_passport_number: bool,
+    pub has_license_number: bool,
+}
+
+impl IdentityDetail {
+    fn of(item: &osm_vault_core::Item) -> Self {
+        use osm_vault_core::identity;
+        let field = |name: &str| item.custom_fields.get(name).cloned().unwrap_or_default();
+        Self {
+            title_prefix: field(identity::TITLE),
+            first_name: field(identity::FIRST_NAME),
+            middle_name: field(identity::MIDDLE_NAME),
+            last_name: field(identity::LAST_NAME),
+            company: field(identity::COMPANY),
+            email: field(identity::EMAIL),
+            phone: field(identity::PHONE),
+            address1: field(identity::ADDRESS_1),
+            address2: field(identity::ADDRESS_2),
+            address3: field(identity::ADDRESS_3),
+            city: field(identity::CITY),
+            state: field(identity::STATE),
+            postal_code: field(identity::POSTAL_CODE),
+            country: field(identity::COUNTRY),
+            has_ssn: item.custom_fields.contains_key(identity::SSN),
+            has_passport_number: item.custom_fields.contains_key(identity::PASSPORT_NUMBER),
+            has_license_number: item.custom_fields.contains_key(identity::LICENSE_NUMBER),
+        }
+    }
+}
+
+/// What the owner writes into an identity's fields. A government ID number
+/// of `None` keeps what the identity has, and an empty one removes it. Any
+/// other custom fields on the item are left untouched.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IdentityDraft {
+    pub title_prefix: String,
+    pub first_name: String,
+    pub middle_name: String,
+    pub last_name: String,
+    pub company: String,
+    pub email: String,
+    pub phone: String,
+    pub address1: String,
+    pub address2: String,
+    pub address3: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+    pub ssn: Option<String>,
+    pub passport_number: Option<String>,
+    pub license_number: Option<String>,
+}
+
+impl IdentityDraft {
+    fn wipe(&mut self) {
+        use zeroize::Zeroize;
+        self.title_prefix.zeroize();
+        self.first_name.zeroize();
+        self.middle_name.zeroize();
+        self.last_name.zeroize();
+        self.company.zeroize();
+        self.email.zeroize();
+        self.phone.zeroize();
+        self.address1.zeroize();
+        self.address2.zeroize();
+        self.address3.zeroize();
+        self.city.zeroize();
+        self.state.zeroize();
+        self.postal_code.zeroize();
+        self.country.zeroize();
+        if let Some(value) = self.ssn.as_mut() {
+            value.zeroize();
+        }
+        if let Some(value) = self.passport_number.as_mut() {
+            value.zeroize();
+        }
+        if let Some(value) = self.license_number.as_mut() {
+            value.zeroize();
+        }
+    }
+
+    fn rebased(self, read: &osm_vault_core::Item, now: &osm_vault_core::Item) -> IdentityDraft {
+        use osm_vault_core::identity;
+        let field = |item: &osm_vault_core::Item, name: &str| {
+            item.custom_fields.get(name).cloned().unwrap_or_default()
+        };
+        let pick = |mine: String, name: &str| {
+            let trimmed = mine.trim();
+            if trimmed != field(read, name) {
+                trimmed.to_owned()
+            } else {
+                field(now, name)
+            }
+        };
+        IdentityDraft {
+            title_prefix: pick(self.title_prefix, identity::TITLE),
+            first_name: pick(self.first_name, identity::FIRST_NAME),
+            middle_name: pick(self.middle_name, identity::MIDDLE_NAME),
+            last_name: pick(self.last_name, identity::LAST_NAME),
+            company: pick(self.company, identity::COMPANY),
+            email: pick(self.email, identity::EMAIL),
+            phone: pick(self.phone, identity::PHONE),
+            address1: pick(self.address1, identity::ADDRESS_1),
+            address2: pick(self.address2, identity::ADDRESS_2),
+            address3: pick(self.address3, identity::ADDRESS_3),
+            city: pick(self.city, identity::CITY),
+            state: pick(self.state, identity::STATE),
+            postal_code: pick(self.postal_code, identity::POSTAL_CODE),
+            country: pick(self.country, identity::COUNTRY),
+            ssn: self.ssn,
+            passport_number: self.passport_number,
+            license_number: self.license_number,
+        }
+    }
+}
+
+impl From<IdentityDraft> for osm_vault_core::identity::IdentityChange {
+    fn from(draft: IdentityDraft) -> Self {
+        Self {
+            title_prefix: Some(draft.title_prefix),
+            first_name: Some(draft.first_name),
+            middle_name: Some(draft.middle_name),
+            last_name: Some(draft.last_name),
+            company: Some(draft.company),
+            email: Some(draft.email),
+            phone: Some(draft.phone),
+            address1: Some(draft.address1),
+            address2: Some(draft.address2),
+            address3: Some(draft.address3),
+            city: Some(draft.city),
+            state: Some(draft.state),
+            postal_code: Some(draft.postal_code),
+            country: Some(draft.country),
+            ssn: draft.ssn,
+            passport_number: draft.passport_number,
+            license_number: draft.license_number,
+        }
+    }
+}
+
+/// What the owner writes into a login, a secure note, a card, or an
+/// identity. A password, one-time code secret, or sensitive card/identity
+/// number of `None` keeps what the item has; an empty one removes it.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ItemDraft {
     pub title: String,
@@ -678,6 +842,7 @@ pub struct ItemDraft {
     pub password: Option<String>,
     pub one_time_code_secret: Option<String>,
     pub card: Option<CardDraft>,
+    pub identity: Option<IdentityDraft>,
 }
 
 impl std::fmt::Debug for ItemDraft {
@@ -719,6 +884,9 @@ impl ItemDraft {
                 code.zeroize();
             }
         }
+        if let Some(identity) = self.identity.as_mut() {
+            identity.wipe();
+        }
     }
 
     /// Writes the draft over `item`, keeping what the draft leaves alone.
@@ -757,6 +925,7 @@ impl ItemDraft {
             password: self.password,
             one_time_code_secret: self.one_time_code_secret,
             card: self.card.map(|card| card.rebased(read, now)),
+            identity: self.identity.map(|identity| identity.rebased(read, now)),
         }
     }
 
@@ -779,6 +948,14 @@ impl ItemDraft {
         }
         if let Some(change) = self.card.map(osm_vault_core::card::CardChange::from) {
             if item.kind == osm_vault_core::ItemKind::Card {
+                change.apply_to(item);
+            }
+        }
+        if let Some(change) = self
+            .identity
+            .map(osm_vault_core::identity::IdentityChange::from)
+        {
+            if item.kind == osm_vault_core::ItemKind::Identity {
                 change.apply_to(item);
             }
         }
@@ -815,7 +992,10 @@ impl Drop for DraftGuard {
 impl ItemKind {
     /// Whether a phone edits items of this kind.
     fn editable_here(self) -> bool {
-        matches!(self, Self::Login | Self::SecureNote | Self::Card)
+        matches!(
+            self,
+            Self::Login | Self::SecureNote | Self::Card | Self::Identity
+        )
     }
 }
 

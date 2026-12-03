@@ -32,7 +32,9 @@ use std::{
     sync::Arc,
 };
 
-use osm_vault_core::{card, Item, ItemKind, ItemSummary, PasskeySummary, Vault, VaultItem};
+use osm_vault_core::{
+    card, identity, Item, ItemKind, ItemSummary, PasskeySummary, Vault, VaultItem,
+};
 use serde::{Deserialize, Serialize};
 use tauri::Manager as _;
 use tokio::sync::Mutex;
@@ -620,14 +622,64 @@ struct EntryDetail {
     tags: Vec<String>,
     has_password: bool,
     has_totp: bool,
-    /// The names of the item's other fields, such as an identity's
-    /// address; their values are copied, never sent to the window. A
-    /// card's own fields are in `card` instead.
+    /// The names of the item's other fields, beyond a card's or identity's
+    /// structured fields; their values are copied, never sent to the window.
     fields: Vec<String>,
     card: Option<CardDetail>,
+    identity: Option<IdentityDetail>,
     /// A login's passkeys, by site and account: never a key.
     passkeys: Vec<PasskeySummary>,
     revision: String,
+}
+
+/// An identity's fields as the window shows them. Government ID numbers
+/// (`Social security number`, `Passport number`, `License number`) never
+/// cross the bridge: only whether each is set, copied through the shell.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityDetail {
+    title_prefix: String,
+    first_name: String,
+    middle_name: String,
+    last_name: String,
+    company: String,
+    email: String,
+    phone: String,
+    address1: String,
+    address2: String,
+    address3: String,
+    city: String,
+    state: String,
+    postal_code: String,
+    country: String,
+    has_ssn: bool,
+    has_passport_number: bool,
+    has_license_number: bool,
+}
+
+impl IdentityDetail {
+    fn of(item: &Item) -> Self {
+        let field = |name: &str| item.custom_fields.get(name).cloned().unwrap_or_default();
+        Self {
+            title_prefix: field(identity::TITLE),
+            first_name: field(identity::FIRST_NAME),
+            middle_name: field(identity::MIDDLE_NAME),
+            last_name: field(identity::LAST_NAME),
+            company: field(identity::COMPANY),
+            email: field(identity::EMAIL),
+            phone: field(identity::PHONE),
+            address1: field(identity::ADDRESS_1),
+            address2: field(identity::ADDRESS_2),
+            address3: field(identity::ADDRESS_3),
+            city: field(identity::CITY),
+            state: field(identity::STATE),
+            postal_code: field(identity::POSTAL_CODE),
+            country: field(identity::COUNTRY),
+            has_ssn: item.custom_fields.contains_key(identity::SSN),
+            has_passport_number: item.custom_fields.contains_key(identity::PASSPORT_NUMBER),
+            has_license_number: item.custom_fields.contains_key(identity::LICENSE_NUMBER),
+        }
+    }
 }
 
 /// A card's fields as the window shows them. Its number and security code
@@ -680,6 +732,9 @@ struct EntryInput {
     /// A card's fields, for a card only.
     #[serde(default)]
     card: Option<CardInput>,
+    /// An identity's fields, for an identity only.
+    #[serde(default)]
+    identity: Option<IdentityInput>,
 }
 
 impl Drop for EntryInput {
@@ -688,8 +743,90 @@ impl Drop for EntryInput {
         self.notes.zeroize();
         self.password.zeroize();
         self.totp_secret.zeroize();
-        // A card's change wipes its fields when it goes.
+        // A card's or identity's change wipes its fields when it goes.
         drop(self.card.take().map(card::CardChange::from));
+        drop(self.identity.take().map(identity::IdentityChange::from));
+    }
+}
+
+/// An identity's fields from the form. Government ID numbers of `None` keep
+/// the stored value; an empty field removes what it names.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityInput {
+    #[serde(default)]
+    title_prefix: String,
+    #[serde(default)]
+    first_name: String,
+    #[serde(default)]
+    middle_name: String,
+    #[serde(default)]
+    last_name: String,
+    #[serde(default)]
+    company: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    phone: String,
+    #[serde(default)]
+    address1: String,
+    #[serde(default)]
+    address2: String,
+    #[serde(default)]
+    address3: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    postal_code: String,
+    #[serde(default)]
+    country: String,
+    ssn: Option<String>,
+    passport_number: Option<String>,
+    license_number: Option<String>,
+}
+
+impl From<IdentityInput> for identity::IdentityChange {
+    fn from(input: IdentityInput) -> Self {
+        let IdentityInput {
+            title_prefix,
+            first_name,
+            middle_name,
+            last_name,
+            company,
+            email,
+            phone,
+            address1,
+            address2,
+            address3,
+            city,
+            state,
+            postal_code,
+            country,
+            ssn,
+            passport_number,
+            license_number,
+        } = input;
+        Self {
+            title_prefix: Some(title_prefix),
+            first_name: Some(first_name),
+            middle_name: Some(middle_name),
+            last_name: Some(last_name),
+            company: Some(company),
+            email: Some(email),
+            phone: Some(phone),
+            address1: Some(address1),
+            address2: Some(address2),
+            address3: Some(address3),
+            city: Some(city),
+            state: Some(state),
+            postal_code: Some(postal_code),
+            country: Some(country),
+            ssn,
+            passport_number,
+            license_number,
+        }
     }
 }
 
@@ -806,6 +943,11 @@ impl EntryInput {
                 change.apply_to(item);
             }
         }
+        if let Some(change) = self.identity.take().map(identity::IdentityChange::from) {
+            if item.kind == ItemKind::Identity {
+                change.apply_to(item);
+            }
+        }
     }
 }
 
@@ -835,11 +977,14 @@ async fn get_entry(
             .custom_fields
             .keys()
             .filter(|name| {
-                item.kind != ItemKind::Card || !card::CARD_FIELDS.contains(&name.as_str())
+                (item.kind != ItemKind::Card || !card::CARD_FIELDS.contains(&name.as_str()))
+                    && (item.kind != ItemKind::Identity
+                        || !identity::IDENTITY_FIELDS.contains(&name.as_str()))
             })
             .cloned()
             .collect(),
         card: (item.kind == ItemKind::Card).then(|| CardDetail::of(&item)),
+        identity: (item.kind == ItemKind::Identity).then(|| IdentityDetail::of(&item)),
         passkeys: item
             .passkeys
             .iter()
@@ -1536,6 +1681,7 @@ mod tests {
             password: password.map(Into::into),
             totp_secret: totp_secret.map(Into::into),
             card: None,
+            identity: None,
         }
     }
 
@@ -1703,6 +1849,83 @@ mod tests {
         input.apply_to(&mut item);
         assert!(!item.custom_fields.contains_key(card::NUMBER));
         assert!(!item.custom_fields.contains_key(card::CARDHOLDER));
+    }
+
+    #[test]
+    fn identity_input_sets_keeps_removes_and_redacts_government_ids() {
+        let mut item = Item::new("Passport");
+        item.kind = ItemKind::Identity;
+        item.custom_fields.insert("Extra".into(), "kept".into());
+
+        let mut create: EntryInput = serde_json::from_str(
+            r#"{
+                "title": "Passport",
+                "kind": "identity",
+                "username": "",
+                "url": "",
+                "notes": "",
+                "favorite": false,
+                "identity": {
+                    "titlePrefix": "Dr",
+                    "firstName": "Ada",
+                    "lastName": "Lovelace",
+                    "email": "ada@example.test",
+                    "ssn": "123-45-6789",
+                    "passportNumber": "X1234567"
+                }
+            }"#,
+        )
+        .unwrap();
+        create.apply_to(&mut item);
+
+        let detail = IdentityDetail::of(&item);
+        let serialized = serde_json::to_string(&detail).unwrap();
+        assert_eq!(detail.first_name, "Ada");
+        assert!(detail.has_ssn && detail.has_passport_number && !detail.has_license_number);
+        assert!(!serialized.contains("123-45-6789"));
+        assert!(!serialized.contains("X1234567"));
+
+        // Omitting passportNumber keeps it; blank ssn removes it; extra field stays.
+        let mut update: EntryInput = serde_json::from_str(
+            r#"{
+                "title": "Passport",
+                "kind": "identity",
+                "username": "",
+                "url": "",
+                "notes": "",
+                "favorite": false,
+                "identity": {
+                    "firstName": "Augusta",
+                    "ssn": "",
+                    "licenseNumber": "DL-99"
+                }
+            }"#,
+        )
+        .unwrap();
+        update.apply_to(&mut item);
+        assert_eq!(
+            item.custom_fields
+                .get(identity::FIRST_NAME)
+                .map(String::as_str),
+            Some("Augusta")
+        );
+        assert!(!item.custom_fields.contains_key(identity::SSN));
+        assert_eq!(
+            item.custom_fields
+                .get(identity::PASSPORT_NUMBER)
+                .map(String::as_str),
+            Some("X1234567")
+        );
+        assert_eq!(
+            item.custom_fields
+                .get(identity::LICENSE_NUMBER)
+                .map(String::as_str),
+            Some("DL-99")
+        );
+        assert_eq!(
+            item.custom_fields.get("Extra").map(String::as_str),
+            Some("kept")
+        );
     }
 
     /// The editor opens a new item with a password made for it, which it

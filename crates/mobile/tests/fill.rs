@@ -42,6 +42,7 @@ fn login(device: &Device, title: &str, url: &str, username: &str) -> String {
             password: Some(format!("password of {title}")),
             one_time_code_secret: None,
             card: None,
+            identity: None,
         })
         .unwrap()
 }
@@ -252,6 +253,7 @@ fn an_app_is_filled_only_a_login_the_owner_chose_for_it_and_this_phone_remembers
         password: None,
         one_time_code_secret: None,
         card: None,
+        identity: None,
     };
     let note = device.create_item(note).unwrap();
     assert!(matches!(
@@ -459,6 +461,7 @@ fn a_form_is_filled_only_what_it_asks_for_and_a_code_only_where_its_login_would_
         password: Some("app password".into()),
         one_time_code_secret: Some(TOTP.into()),
         card: None,
+        identity: None,
     };
     let id = device.create_item(with_code).unwrap();
     assert!(matches!(
@@ -502,6 +505,7 @@ fn any_requester_is_offered_and_filled_the_cards_not_in_conflict() {
                 number: Some("4111 1111 1111 1111".into()),
                 security_code: Some("123".into()),
             }),
+            identity: None,
         })
         .unwrap();
     let cards = device.offer_cards().unwrap();
@@ -680,6 +684,7 @@ fn a_save_goes_only_into_a_login_the_same_form_could_be_filled_with() {
             password: None,
             one_time_code_secret: None,
             card: None,
+            identity: None,
         })
         .unwrap();
     let note = device.item(note).unwrap();

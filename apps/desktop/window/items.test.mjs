@@ -890,3 +890,33 @@ test("Windows Hello label renders cleanly in Settings when available", async () 
   await page.getByRole("button", { name: "Enable Windows Hello unlock" }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test("an identity is created and edited by its structured fields with government IDs kept masked", async () => {
+  const { page, errors } = await window.open();
+  const editor = page.locator(".entry-editor");
+  await page.getByRole("button", { name: /New item/ }).click();
+  await editor.getByLabel("Title").fill("Passport");
+  await editor.getByLabel("Type").selectOption("identity");
+  await editor.getByLabel("First name").fill("Ada");
+  await editor.getByLabel("Last name").fill("Lovelace");
+  await editor.getByLabel("Email").fill("ada@example.test");
+  await editor.getByLabel("City").fill("London");
+  await editor.getByLabel("Passport number").fill("P-987654");
+  await editor.getByRole("button", { name: "Create item" }).click();
+
+  await page.locator(".entry-row.selected", { hasText: "Passport" }).waitFor();
+  await page.locator(".record-card", { hasText: "Ada Lovelace" }).waitFor();
+  await page.locator(".record-card", { hasText: "ada@example.test" }).waitFor();
+  await page.locator(".record-card", { hasText: "Passport number" }).waitFor();
+  // Government ID number is masked, never shown in plaintext.
+  assert.equal(await page.locator(".record-card", { hasText: "P-987654" }).count(), 0);
+
+  // Editing keeps the stored passport number when left blank and updates non-secret fields.
+  await page.getByRole("button", { name: "Edit" }).click();
+  assert.equal(await editor.getByLabel("Passport number", { exact: true }).getAttribute("placeholder"), "Unchanged");
+  await editor.getByLabel("Phone").fill("+44-1234");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await page.locator(".record-card", { hasText: "+44-1234" }).waitFor();
+  await page.locator(".record-card", { hasText: "Passport number" }).waitFor();
+  assert.deepEqual(errors, []);
+});

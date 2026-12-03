@@ -462,6 +462,7 @@ fn draft(title: &str, username: &str, password: Option<&str>) -> ItemDraft {
         password: password.map(Into::into),
         one_time_code_secret: None,
         card: None,
+        identity: None,
     }
 }
 
@@ -582,21 +583,24 @@ fn what_a_phone_writes_reaches_the_desktop_and_a_change_made_on_both_waits_for_t
             .is_ok_and(|item| !item.conflict && item.username == "renamed on the phone")
     });
 
-    // An identity is read on the phone, and edited on a computer.
+    // An identity is also editable on the phone, and its edit syncs to the desktop.
     let identity = phone.item(passport_id.clone()).unwrap();
     assert_eq!(identity.kind, ItemKind::Identity);
-    assert!(matches!(
-        phone.update_item(
+    let mut updated_passport = draft("Passport", "", None);
+    updated_passport.kind = ItemKind::Identity;
+    updated_passport.url = String::new();
+    updated_passport.notes = "updated on phone".into();
+    phone
+        .update_item(
             passport_id.clone(),
             identity.revision.clone(),
-            draft("Passport", "", None)
-        ),
-        Err(MobileError::NotEditableHere)
-    ));
-    assert!(matches!(
-        phone.delete_item(passport_id, identity.revision),
-        Err(MobileError::NotEditableHere)
-    ));
+            updated_passport,
+        )
+        .unwrap();
+    eventually("the phone's identity edit reaches the desktop", || {
+        let _ = phone.sync_now();
+        on_desktop(&passport_id).is_some_and(|item| item.item.notes == "updated on phone")
+    });
 
     // Deleted on the phone, it is gone from the desktop.
     let read = phone.item(forum.clone()).unwrap();

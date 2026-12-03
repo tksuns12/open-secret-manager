@@ -415,4 +415,49 @@ final class EditTests: UITestCase {
         XCTAssert(app.buttons["item:Cloud 2FA"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["item:Mail"].exists)
     }
+
+    func testAnIdentityIsMadeAndEditedByItsOwnFields() {
+        let app = unlocked()
+        func scrollUp() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)))
+        }
+        func scrollDown() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+        }
+        app.buttons["new-item"].waitAndTap()
+        XCTAssert(field("edit-title", in: app).waitForExistence(timeout: 10))
+        app.segmentedControls["edit-kind"].buttons["Identity"].tap()
+        type("Travel Passport", into: "edit-title", in: app)
+        type("Ada", into: "edit-id-first-name", in: app)
+        type("Lovelace", into: "edit-id-last-name", in: app)
+        let email = field("edit-id-email", in: app)
+        for _ in 0..<8 where !(email.exists && email.isHittable) { scrollUp() }
+        type("ada@example.test", into: "edit-id-email", in: app)
+        let passport = field("edit-id-passport", in: app)
+        for _ in 0..<16 where !(passport.exists && passport.isHittable) { scrollUp() }
+        type("P-987654", into: "edit-id-passport", in: app)
+        app.buttons["save"].tap()
+
+        XCTAssert(app.staticTexts["identity-name"].waitForLabel("Ada Lovelace", timeout: 15))
+        XCTAssert(app.staticTexts["identity-email"].waitForLabel("ada@example.test", timeout: 10))
+        let masked = app.staticTexts["identity-passport"]
+        for _ in 0..<6 where !masked.exists { scrollUp() }
+        XCTAssert(masked.waitForLabel("••••••••", timeout: 10))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "P-987654")).firstMatch.exists)
+
+        // Editing keeps the stored passport number when left blank and updates phone.
+        let edit = app.buttons["edit"]
+        for _ in 0..<6 where !(edit.exists && edit.isHittable) { scrollDown() }
+        edit.waitAndTap()
+        let phone = field("edit-id-phone", in: app)
+        for _ in 0..<10 where !(phone.exists && phone.isHittable) { scrollUp() }
+        type("+44-1234", into: "edit-id-phone", in: app)
+        app.buttons["save"].tap()
+        XCTAssert(app.staticTexts["identity-phone"].waitForLabel("+44-1234", timeout: 15))
+        let stillMasked = app.staticTexts["identity-passport"]
+        for _ in 0..<6 where !stillMasked.exists { scrollUp() }
+        XCTAssert(stillMasked.waitForLabel("••••••••", timeout: 10))
+    }
 }

@@ -99,7 +99,7 @@ do {
     check(fails({ try device.fill(requester: .page(origins: ["https://bank.example.test"]), id: "fixture-bank", asks: .oneTimeCode) }) { if case .NotForThisPage = $0 { true } else { false } }, "a code fills no other page")
     check(fails({ try device.fill(requester: mailPage, id: "fixture-mail", asks: .oneTimeCode) }) { if case .NoOneTimeCode = $0 { true } else { false } }, "a login without a code fills none")
     // The owner's edits cross the other way, unicode and all.
-    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil)
+    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil, identity: nil)
     let created = try device.createItem(draft: draft)
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "a new login keeps its password intact")
     let read = try device.item(id: created)
@@ -116,7 +116,21 @@ do {
     check(fails({ try device.updateItem(id: created, revision: read.revision, draft: renamed) }) { if case .ChangedElsewhere = $0 { true } else { false } }, "an edit of an older reading is refused")
     var passport = draft
     passport.kind = .identity
-    check(fails({ try device.createItem(draft: passport) }) { if case .NotEditableHere = $0 { true } else { false } }, "an identity is made on a computer")
+    passport.title = "Passport"
+    passport.username = ""
+    passport.url = ""
+    passport.password = nil
+    passport.identity = IdentityDraft(
+        titlePrefix: "Dr", firstName: "Ada", middleName: "", lastName: "Lovelace",
+        company: "", email: "ada@example.test", phone: "",
+        address1: "", address2: "", address3: "", city: "London", state: "", postalCode: "", country: "",
+        ssn: nil, passportNumber: "P-987654", licenseNumber: nil
+    )
+    let passportId = try device.createItem(draft: passport)
+    let passportDetail = try device.item(id: passportId)
+    check(passportDetail.identity?.firstName == "Ada" && passportDetail.identity?.hasPassportNumber == true, "an identity is made here with structured fields")
+    check(try device.field(id: passportId, name: "Passport number") == "P-987654", "an identity's passport number is copied via field()")
+    try device.deleteItem(id: passportId, revision: passportDetail.revision)
     // A card is made here, by its own fields, and listed without its number.
     var card = draft
     card.kind = .card

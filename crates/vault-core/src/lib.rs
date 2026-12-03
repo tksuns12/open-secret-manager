@@ -4,6 +4,7 @@ pub mod card;
 mod crypto;
 mod error;
 pub mod health;
+pub mod identity;
 mod import;
 mod model;
 pub mod passkey;

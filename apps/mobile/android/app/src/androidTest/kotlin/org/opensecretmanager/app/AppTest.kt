@@ -347,14 +347,16 @@ class AppTest {
         copies("Number", "4111111111111111", shown = "•••• 1111")
         compose.onNodeWithTag("back").performClick()
 
-        // An identity: every field by name, none shown, and edited on a computer.
+        // An identity: non-secret fields shown, government ID masked and copied, and edited here.
         waitFor("search")
         open("Passport")
         waitFor("copy-field:Passport number")
+        compose.onNodeWithTag("identity-name").assertTextEquals("Ada Owner")
+        compose.onNodeWithTag("identity-passport").assertTextEquals("••••••••")
         compose.onAllNodesWithText("X1234567", substring = true).assertCountEquals(0)
-        compose.onNodeWithTag("edit-elsewhere").assertExists()
-        compose.onNodeWithTag("edit").assertDoesNotExist()
-        copies("Passport number", "X1234567")
+        compose.onNodeWithTag("edit").assertExists()
+        compose.onNodeWithTag("edit-elsewhere").assertDoesNotExist()
+        copies("Passport number", "X1234567", shown = "••••••••")
         compose.onNodeWithTag("back").performClick()
 
         // A login's passkey: its site and account, never its key, and

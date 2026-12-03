@@ -52,12 +52,55 @@ export type EntryDetail = {
   favorite: boolean;
   hasPassword: boolean;
   hasTotp: boolean;
-  /** The names of the item's other fields, such as an identity's address; their values are copied, never sent here. A card's own fields are in `card`. */
+  /** The names of the item's other fields, beyond a card's or identity's structured fields; their values are copied, never sent here. */
   fields: string[];
   card?: CardDetail | null;
+  identity?: IdentityDetail | null;
   passkeys?: PasskeySummary[];
   tags: string[];
   revision: string;
+};
+
+/** An identity's fields. Sensitive government ID numbers are never sent here: only whether each is set. */
+export type IdentityDetail = {
+  titlePrefix: string;
+  firstName: string;
+  middleName: string;
+  lastName: string;
+  company: string;
+  email: string;
+  phone: string;
+  address1: string;
+  address2: string;
+  address3: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  hasSsn: boolean;
+  hasPassportNumber: boolean;
+  hasLicenseNumber: boolean;
+};
+
+/** An identity's fields from the form. Government ID numbers omitted keep the stored values, and an empty one removes it. */
+export type IdentityInput = {
+  titlePrefix: string;
+  firstName: string;
+  middleName: string;
+  lastName: string;
+  company: string;
+  email: string;
+  phone: string;
+  address1: string;
+  address2: string;
+  address3: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  ssn?: string;
+  passportNumber?: string;
+  licenseNumber?: string;
 };
 
 /** A card's fields. Its number and security code are never sent here: only the number's last four digits, and whether each is set. */
@@ -206,6 +249,8 @@ export type EntryInput = {
   totpSecret?: string;
   /** For a card only. */
   card?: CardInput;
+  /** For an identity only. */
+  identity?: IdentityInput;
   /** Owner-assigned tags; omitted keeps the stored tags. */
   tags?: string[];
 };

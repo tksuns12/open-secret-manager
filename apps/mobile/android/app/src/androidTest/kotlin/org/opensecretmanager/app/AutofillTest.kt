@@ -1285,6 +1285,7 @@ class AutofillTest {
                         url = "https://codes.example.test", notes = "", favorite = false, password = "x",
                         oneTimeCodeSecret = BANK_CODE_SECRET,
                         card = null,
+                        identity = null,
                         tags = emptyList(),
                     ),
                 )

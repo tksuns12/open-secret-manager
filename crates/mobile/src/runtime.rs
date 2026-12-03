@@ -34,11 +34,11 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IosPasskeyAssertion,
-    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
-    ItemDraft, ItemSummary, MobileError, OneTimeCode, PasskeyCaller, PasskeyChoice,
-    PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword,
-    SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
+    CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail,
+    IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
+    IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
+    PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth,
+    RebasedEdit, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -398,12 +398,16 @@ impl Runtime {
                 .custom_fields
                 .keys()
                 .filter(|name| {
-                    item.kind != osm_vault_core::ItemKind::Card
-                        || !osm_vault_core::card::CARD_FIELDS.contains(&name.as_str())
+                    (item.kind != osm_vault_core::ItemKind::Card
+                        || !osm_vault_core::card::CARD_FIELDS.contains(&name.as_str()))
+                        && (item.kind != osm_vault_core::ItemKind::Identity
+                            || !osm_vault_core::identity::IDENTITY_FIELDS.contains(&name.as_str()))
                 })
                 .cloned()
                 .collect(),
             card: (item.kind == osm_vault_core::ItemKind::Card).then(|| CardDetail::of(item)),
+            identity: (item.kind == osm_vault_core::ItemKind::Identity)
+                .then(|| IdentityDetail::of(item)),
             passkeys: item
                 .passkeys
                 .iter()

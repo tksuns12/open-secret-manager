@@ -87,13 +87,15 @@ final class AppTests: UITestCase {
         copies("Number", shown: "•••• 1111")
         app.buttons["back"].tap()
 
-        // An identity: every field by name, none shown, and edited on a computer.
+        // An identity: non-secret fields shown, government ID masked and copied, and edited here.
         open("Passport")
         XCTAssert(app.buttons["copy-field:Passport number"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.staticTexts["identity-name"].label, "Ada Owner")
+        XCTAssertEqual(app.staticTexts["identity-passport"].label, "••••••••")
         XCTAssertFalse(shows("X1234567"))
-        XCTAssert(app.staticTexts["edit-elsewhere"].exists)
-        XCTAssertFalse(app.buttons["edit"].exists)
-        copies("Passport number")
+        XCTAssertFalse(app.staticTexts["edit-elsewhere"].exists)
+        XCTAssert(app.buttons["edit"].exists)
+        copies("Passport number", shown: "••••••••")
         app.buttons["back"].tap()
 
         // A login's passkey: its site and account, never its key, and

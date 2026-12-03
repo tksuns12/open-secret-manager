@@ -266,7 +266,7 @@ private struct JoinConfirm: View {
 
 /// Which items the list shows.
 private enum ItemFilter: CaseIterable {
-    case all, favorites, logins, cards, notes, attention
+    case all, favorites, logins, cards, notes, attention, identities
 
     var label: String {
         switch self {
@@ -276,6 +276,7 @@ private enum ItemFilter: CaseIterable {
         case .cards: "Cards"
         case .notes: "Notes"
         case .attention: "Needs attention"
+        case .identities: "Identities"
         }
     }
 
@@ -287,6 +288,7 @@ private enum ItemFilter: CaseIterable {
         case .cards: "filter-cards"
         case .notes: "filter-notes"
         case .attention: "filter-attention"
+        case .identities: "filter-identities"
         }
     }
 
@@ -298,6 +300,7 @@ private enum ItemFilter: CaseIterable {
         case .cards: item.kind == .card
         case .notes: item.kind == .secureNote
         case .attention: attention[item.id] != nil
+        case .identities: item.kind == .identity
         }
     }
 }
@@ -526,7 +529,7 @@ private struct Detail: View {
     @State private var removing: PasskeyDetail?
 
     private var editable: Bool {
-        detail.kind != .identity && !detail.conflict
+        !detail.conflict
     }
 
     var body: some View {
@@ -560,8 +563,6 @@ private struct Detail: View {
                     .buttonStyle(.bordered)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 8, trailing: 4))
-                } else if !detail.conflict {
-                    Text("Identities are edited on your computer.").accessibilityIdentifier("edit-elsewhere")
                 }
                 // A card's own fields: its number by its last four digits
                 // only, and the number and code copied rather than shown,
@@ -586,6 +587,59 @@ private struct Detail: View {
                         }
                     }
                     if !card.brand.isEmpty { Field(label: "Brand", value: card.brand, identifier: "card-brand") {} }
+                }
+                // An identity's structured fields: non-secret fields shown with copy,
+                // government ID numbers masked and copied on demand.
+                if let identity = detail.identity {
+                    let fullName = [identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    if !fullName.isEmpty {
+                        let copyTarget = identity.firstName.isEmpty ? "Last name" : "First name"
+                        Field(label: "Name", value: fullName, identifier: "identity-name") {
+                            Button("Copy") { model.copyField(detail.id, copyTarget) }.accessibilityIdentifier("copy-field:\(copyTarget)")
+                        }
+                    }
+                    if !identity.company.isEmpty {
+                        Field(label: "Company", value: identity.company, identifier: "identity-company") {
+                            Button("Copy") { model.copyField(detail.id, "Company") }.accessibilityIdentifier("copy-field:Company")
+                        }
+                    }
+                    if !identity.email.isEmpty {
+                        Field(label: "Email", value: identity.email, identifier: "identity-email") {
+                            Button("Copy") { model.copyField(detail.id, "Email") }.accessibilityIdentifier("copy-field:Email")
+                        }
+                    }
+                    if !identity.phone.isEmpty {
+                        Field(label: "Phone", value: identity.phone, identifier: "identity-phone") {
+                            Button("Copy") { model.copyField(detail.id, "Phone") }.accessibilityIdentifier("copy-field:Phone")
+                        }
+                    }
+                    let cityLine = [identity.city, identity.state, identity.postalCode].filter { !$0.isEmpty }.joined(separator: ", ")
+                    let address = [identity.address1, identity.address2, identity.address3, cityLine, identity.country]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · ")
+                    if !address.isEmpty {
+                        let copyTarget = identity.address1.isEmpty ? "Postal code" : "Address line 1"
+                        Field(label: "Address", value: address, identifier: "identity-address") {
+                            Button("Copy") { model.copyField(detail.id, copyTarget) }.accessibilityIdentifier("copy-field:\(copyTarget)")
+                        }
+                    }
+                    if identity.hasSsn {
+                        Field(label: "Social security number", value: "••••••••", identifier: "identity-ssn") {
+                            Button("Copy") { model.copyField(detail.id, "Social security number") }.accessibilityIdentifier("copy-field:Social security number")
+                        }
+                    }
+                    if identity.hasPassportNumber {
+                        Field(label: "Passport number", value: "••••••••", identifier: "identity-passport") {
+                            Button("Copy") { model.copyField(detail.id, "Passport number") }.accessibilityIdentifier("copy-field:Passport number")
+                        }
+                    }
+                    if identity.hasLicenseNumber {
+                        Field(label: "License number", value: "••••••••", identifier: "identity-license") {
+                            Button("Copy") { model.copyField(detail.id, "License number") }.accessibilityIdentifier("copy-field:License number")
+                        }
+                    }
                 }
                 if !detail.username.isEmpty {
                     Field(label: "Username", value: detail.username, identifier: "detail-username") {
@@ -654,9 +708,9 @@ private func passkeyAccount(_ passkey: PasskeyDetail) -> String {
     return "\(account) · made \(Date(timeIntervalSince1970: TimeInterval(passkey.createdAt)).formatted(date: .abbreviated, time: .omitted))"
 }
 
-/// Whether a phone restores items of `kind`: all but identities.
+/// Whether a phone restores items of `kind`: all kinds, when not in conflict.
 private func restoresHere(_ kind: ItemKind) -> Bool {
-    kind != .identity
+    true
 }
 
 
@@ -689,7 +743,7 @@ private struct HistoryList: View {
             Section {
                 Text("Newest first. Restoring a version makes it the newest; the others stay. Each time is by the clock of the device that saved the version; versions saved before times were kept have none.")
                 if !restorable {
-                    Text("Identities, and items in conflict, are restored on your computer.")
+                    Text("Items in conflict are restored on your computer.")
                         .accessibilityIdentifier("restore-elsewhere")
                 }
             }
@@ -858,6 +912,26 @@ private struct ItemEditor: View {
     @State private var removeSecurityCode: Bool
     /// The brand the owner typed; `nil` until then, for the one the number names.
     @State private var brand: String?
+    @State private var idTitlePrefix: String
+    @State private var idFirstName: String
+    @State private var idMiddleName: String
+    @State private var idLastName: String
+    @State private var idCompany: String
+    @State private var idEmail: String
+    @State private var idPhone: String
+    @State private var idAddress1: String
+    @State private var idAddress2: String
+    @State private var idAddress3: String
+    @State private var idCity: String
+    @State private var idState: String
+    @State private var idPostalCode: String
+    @State private var idCountry: String
+    @State private var idSsn: String
+    @State private var removeIdSsn: Bool
+    @State private var idPassport: String
+    @State private var removeIdPassport: Bool
+    @State private var idLicense: String
+    @State private var removeIdLicense: Bool
 
     /// Starts from the editor's draft when it has one, otherwise from the
     /// item as it was read (or empty, for a new item).
@@ -887,6 +961,26 @@ private struct ItemEditor: View {
         _securityCode = State(initialValue: draft?.card?.securityCode ?? "")
         _removeSecurityCode = State(initialValue: draft?.card?.securityCode == "")
         _brand = State(initialValue: draft?.card?.brand)
+        _idTitlePrefix = State(initialValue: draft?.identity?.titlePrefix ?? detail?.identity?.titlePrefix ?? "")
+        _idFirstName = State(initialValue: draft?.identity?.firstName ?? detail?.identity?.firstName ?? "")
+        _idMiddleName = State(initialValue: draft?.identity?.middleName ?? detail?.identity?.middleName ?? "")
+        _idLastName = State(initialValue: draft?.identity?.lastName ?? detail?.identity?.lastName ?? "")
+        _idCompany = State(initialValue: draft?.identity?.company ?? detail?.identity?.company ?? "")
+        _idEmail = State(initialValue: draft?.identity?.email ?? detail?.identity?.email ?? "")
+        _idPhone = State(initialValue: draft?.identity?.phone ?? detail?.identity?.phone ?? "")
+        _idAddress1 = State(initialValue: draft?.identity?.address1 ?? detail?.identity?.address1 ?? "")
+        _idAddress2 = State(initialValue: draft?.identity?.address2 ?? detail?.identity?.address2 ?? "")
+        _idAddress3 = State(initialValue: draft?.identity?.address3 ?? detail?.identity?.address3 ?? "")
+        _idCity = State(initialValue: draft?.identity?.city ?? detail?.identity?.city ?? "")
+        _idState = State(initialValue: draft?.identity?.state ?? detail?.identity?.state ?? "")
+        _idPostalCode = State(initialValue: draft?.identity?.postalCode ?? detail?.identity?.postalCode ?? "")
+        _idCountry = State(initialValue: draft?.identity?.country ?? detail?.identity?.country ?? "")
+        _idSsn = State(initialValue: draft?.identity?.ssn ?? "")
+        _removeIdSsn = State(initialValue: draft?.identity?.ssn == "")
+        _idPassport = State(initialValue: draft?.identity?.passportNumber ?? "")
+        _removeIdPassport = State(initialValue: draft?.identity?.passportNumber == "")
+        _idLicense = State(initialValue: draft?.identity?.licenseNumber ?? "")
+        _removeIdLicense = State(initialValue: draft?.identity?.licenseNumber == "")
     }
 
     private func generate() {
@@ -914,6 +1008,25 @@ private struct ItemEditor: View {
                 brand: brand,
                 number: number.isEmpty ? nil : number,
                 securityCode: removeSecurityCode ? "" : securityCode.trimmingCharacters(in: .whitespaces).isEmpty ? nil : securityCode
+            ),
+            identity: kind != .identity ? nil : IdentityDraft(
+                titlePrefix: idTitlePrefix,
+                firstName: idFirstName,
+                middleName: idMiddleName,
+                lastName: idLastName,
+                company: idCompany,
+                email: idEmail,
+                phone: idPhone,
+                address1: idAddress1,
+                address2: idAddress2,
+                address3: idAddress3,
+                city: idCity,
+                state: idState,
+                postalCode: idPostalCode,
+                country: idCountry,
+                ssn: removeIdSsn ? "" : idSsn.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idSsn,
+                passportNumber: removeIdPassport ? "" : idPassport.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idPassport,
+                licenseNumber: removeIdLicense ? "" : idLicense.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idLicense
             )
         )
     }
@@ -940,6 +1053,7 @@ private struct ItemEditor: View {
                     Text("Login").tag(ItemKind.login)
                     Text("Secure note").tag(ItemKind.secureNote)
                     Text("Card").tag(ItemKind.card)
+                    Text("Identity").tag(ItemKind.identity)
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("edit-kind")
@@ -1084,6 +1198,106 @@ private struct ItemEditor: View {
                     }
                 } footer: {
                     if detail?.card?.hasNumber == true { Text("Left blank, the number and the security code stay as they are.") }
+                }
+            }
+            if kind == .identity {
+                Section("Name & contact") {
+                    LabeledContent("Prefix") {
+                        TextField("Mr / Ms / Dr", text: $idTitlePrefix)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-prefix")
+                    }
+                    LabeledContent("First name") {
+                        TextField("First name", text: $idFirstName)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-first-name")
+                    }
+                    LabeledContent("Middle name") {
+                        TextField("Middle name", text: $idMiddleName)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-middle-name")
+                    }
+                    LabeledContent("Last name") {
+                        TextField("Last name", text: $idLastName)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-last-name")
+                    }
+                    LabeledContent("Company") {
+                        TextField("Company", text: $idCompany)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-company")
+                    }
+                    LabeledContent("Email") {
+                        TextField("Email", text: $idEmail)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("edit-id-email")
+                    }
+                    LabeledContent("Phone") {
+                        TextField("Phone", text: $idPhone)
+                            .keyboardType(.phonePad)
+                            .accessibilityIdentifier("edit-id-phone")
+                    }
+                }
+                Section("Address") {
+                    LabeledContent("Address 1") {
+                        TextField("Address line 1", text: $idAddress1)
+                            .accessibilityIdentifier("edit-id-address1")
+                    }
+                    LabeledContent("Address 2") {
+                        TextField("Address line 2", text: $idAddress2)
+                            .accessibilityIdentifier("edit-id-address2")
+                    }
+                    LabeledContent("Address 3") {
+                        TextField("Address line 3", text: $idAddress3)
+                            .accessibilityIdentifier("edit-id-address3")
+                    }
+                    LabeledContent("City") {
+                        TextField("City", text: $idCity)
+                            .accessibilityIdentifier("edit-id-city")
+                    }
+                    LabeledContent("State") {
+                        TextField("State or province", text: $idState)
+                            .accessibilityIdentifier("edit-id-state")
+                    }
+                    LabeledContent("Postal code") {
+                        TextField("Postal code", text: $idPostalCode)
+                            .accessibilityIdentifier("edit-id-postal")
+                    }
+                    LabeledContent("Country") {
+                        TextField("Country", text: $idCountry)
+                            .accessibilityIdentifier("edit-id-country")
+                    }
+                }
+                Section {
+                    SecureField(detail?.identity?.hasSsn == true ? "Unchanged" : "Social security number", text: $idSsn)
+                        .textContentType(.oneTimeCode)
+                        .disabled(removeIdSsn)
+                        .accessibilityIdentifier("edit-id-ssn")
+                    if detail?.identity?.hasSsn == true {
+                        Toggle("Remove social security number", isOn: $removeIdSsn).accessibilityIdentifier("remove-id-ssn")
+                    }
+                    SecureField(detail?.identity?.hasPassportNumber == true ? "Unchanged" : "Passport number", text: $idPassport)
+                        .textContentType(.oneTimeCode)
+                        .disabled(removeIdPassport)
+                        .accessibilityIdentifier("edit-id-passport")
+                    if detail?.identity?.hasPassportNumber == true {
+                        Toggle("Remove passport number", isOn: $removeIdPassport).accessibilityIdentifier("remove-id-passport")
+                    }
+                    SecureField(detail?.identity?.hasLicenseNumber == true ? "Unchanged" : "License number", text: $idLicense)
+                        .textContentType(.oneTimeCode)
+                        .disabled(removeIdLicense)
+                        .accessibilityIdentifier("edit-id-license")
+                    if detail?.identity?.hasLicenseNumber == true {
+                        Toggle("Remove license number", isOn: $removeIdLicense).accessibilityIdentifier("remove-id-license")
+                    }
+                } header: {
+                    Text("Identification numbers")
+                } footer: {
+                    if detail?.identity?.hasSsn == true || detail?.identity?.hasPassportNumber == true || detail?.identity?.hasLicenseNumber == true {
+                        Text("Left blank, stored identification numbers stay as they are.")
+                    }
                 }
             }
             Section {

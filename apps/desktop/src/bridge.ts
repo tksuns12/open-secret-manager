@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -336,6 +336,28 @@ function previewCard(input: NonNullable<EntryInput["card"]>, previous?: CardDeta
   };
 }
 
+function previewIdentity(input: NonNullable<EntryInput["identity"]>, previous?: IdentityDetail | null): IdentityDetail {
+  return {
+    titlePrefix: input.titlePrefix.trim(),
+    firstName: input.firstName.trim(),
+    middleName: input.middleName.trim(),
+    lastName: input.lastName.trim(),
+    company: input.company.trim(),
+    email: input.email.trim(),
+    phone: input.phone.trim(),
+    address1: input.address1.trim(),
+    address2: input.address2.trim(),
+    address3: input.address3.trim(),
+    city: input.city.trim(),
+    state: input.state.trim(),
+    postalCode: input.postalCode.trim(),
+    country: input.country.trim(),
+    hasSsn: input.ssn === undefined ? Boolean(previous?.hasSsn) : input.ssn.trim().length > 0,
+    hasPassportNumber: input.passportNumber === undefined ? Boolean(previous?.hasPassportNumber) : input.passportNumber.trim().length > 0,
+    hasLicenseNumber: input.licenseNumber === undefined ? Boolean(previous?.hasLicenseNumber) : input.licenseNumber.trim().length > 0,
+  };
+}
+
 /** Preview writes stay in memory and never retain the password or TOTP secret. */
 function savePreview(id: string, input: EntryInput, previous?: EntryDetail): VaultEntry {
   const revision = crypto.randomUUID();
@@ -346,6 +368,7 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     hasTotp: input.totpSecret !== undefined ? input.totpSecret.trim().length > 0 : Boolean(previous?.hasTotp),
     fields: previous?.fields ?? [],
     card: input.kind === "card" && input.card ? previewCard(input.card, previous?.card) : input.kind === "card" ? previous?.card ?? null : null,
+    identity: input.kind === "identity" && input.identity ? previewIdentity(input.identity, previous?.identity) : input.kind === "identity" ? previous?.identity ?? null : null,
     passkeys: previous?.passkeys ?? [],
     tags,
     revision,

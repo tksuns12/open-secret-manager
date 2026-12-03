@@ -483,6 +483,7 @@ pub(crate) fn save_new(
         password: Some(std::mem::take(&mut *password)),
         one_time_code_secret: None,
         card: None,
+        identity: None,
     };
     let mut item = Item::default();
     draft.apply_to(&mut item);

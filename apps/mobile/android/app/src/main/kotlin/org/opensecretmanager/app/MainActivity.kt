@@ -105,6 +105,7 @@ import org.opensecretmanager.app.autofill.SaveActivity
 import org.opensecretmanager.vault.CardDraft
 import org.opensecretmanager.vault.DeletedEntry
 import org.opensecretmanager.vault.HistoryEntry
+import org.opensecretmanager.vault.IdentityDraft
 import org.opensecretmanager.vault.ItemDetail
 import org.opensecretmanager.vault.OneTimeCode
 import org.opensecretmanager.vault.PasskeyDetail
@@ -563,6 +564,7 @@ private enum class ItemFilter(val label: String, val tag: String) {
     CARDS("Cards", "filter-cards"),
     NOTES("Notes", "filter-notes"),
     ATTENTION("Needs attention", "filter-attention"),
+    IDENTITIES("Identities", "filter-identities"),
 }
 
 @Composable
@@ -594,6 +596,7 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
                 ItemFilter.CARDS -> it.kind == ItemKind.CARD
                 ItemFilter.NOTES -> it.kind == ItemKind.SECURE_NOTE
                 ItemFilter.ATTENTION -> state.attention.containsKey(it.id)
+                ItemFilter.IDENTITIES -> it.kind == ItemKind.IDENTITY
             }
     }
     Column(Modifier.fillMaxSize()) {
@@ -892,7 +895,7 @@ internal fun cardLine(brand: String?, ending: String?): String =
 private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSession) {
     var confirmingDelete by remember(detail.id) { mutableStateOf(false) }
     var removing by remember(detail.id) { mutableStateOf<PasskeyDetail?>(null) }
-    val editable = detail.kind != ItemKind.IDENTITY && !detail.conflict
+    val editable = !detail.conflict
     BackHandler(onBack = session::close)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -926,12 +929,6 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                 Button(onClick = { session.startEdit(detail) }, modifier = Modifier.weight(1f).height(48.dp).testTag("edit")) { Text("Edit") }
                 OutlinedButton(onClick = { confirmingDelete = true }, modifier = Modifier.weight(1f).height(48.dp).testTag("delete")) { Text("Delete…") }
             }
-        } else if (!detail.conflict) {
-            Text(
-                "Identities are edited on your computer.",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.testTag("edit-elsewhere"),
-            )
         }
         // A card's own fields: its number by its last four digits only, and
         // the number and code copied rather than shown, as on the computer.
@@ -947,6 +944,31 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
             }
             if (card.hasSecurityCode) Field("Security code", "•••", "card-code") { CopyField(detail, "Security code", session) }
             if (card.brand.isNotEmpty()) Field("Brand", card.brand, "card-brand")
+        }
+        // An identity's own fields: non-secret fields shown with copy, and
+        // government ID numbers masked and copied on demand.
+        detail.identity?.let { identity ->
+            val name = listOf(identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName)
+                .filter { it.isNotEmpty() }
+                .joinToString(" ")
+            if (name.isNotEmpty()) {
+                val copyTarget = if (identity.firstName.isNotEmpty()) "First name" else "Last name"
+                Field("Name", name, "identity-name") { CopyField(detail, copyTarget, session) }
+            }
+            if (identity.company.isNotEmpty()) Field("Company", identity.company, "identity-company") { CopyField(detail, "Company", session) }
+            if (identity.email.isNotEmpty()) Field("Email", identity.email, "identity-email") { CopyField(detail, "Email", session) }
+            if (identity.phone.isNotEmpty()) Field("Phone", identity.phone, "identity-phone") { CopyField(detail, "Phone", session) }
+            val cityLine = listOf(identity.city, identity.state, identity.postalCode).filter { it.isNotEmpty() }.joinToString(", ")
+            val address = listOf(identity.address1, identity.address2, identity.address3, cityLine, identity.country)
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+            if (address.isNotEmpty()) {
+                val copyTarget = if (identity.address1.isNotEmpty()) "Address line 1" else "Postal code"
+                Field("Address", address, "identity-address") { CopyField(detail, copyTarget, session) }
+            }
+            if (identity.hasSsn) Field("Social security number", "••••••••", "identity-ssn") { CopyField(detail, "Social security number", session) }
+            if (identity.hasPassportNumber) Field("Passport number", "••••••••", "identity-passport") { CopyField(detail, "Passport number", session) }
+            if (identity.hasLicenseNumber) Field("License number", "••••••••", "identity-license") { CopyField(detail, "License number", session) }
         }
         if (detail.username.isNotEmpty()) {
             Field("Username", detail.username, "detail-username") {
@@ -1044,8 +1066,8 @@ private fun passkeyAccount(passkey: PasskeyDetail): String {
     return "$account · made $made"
 }
 
-/** Whether a phone restores items of [kind]: all but identities. */
-private fun restoresHere(kind: ItemKind) = kind != ItemKind.IDENTITY
+/** Whether a phone restores items of [kind]: all kinds, when not in conflict. */
+private fun restoresHere(@Suppress("UNUSED_PARAMETER") kind: ItemKind) = true
 
 /** A time a device recorded, in seconds since 1970, as this phone writes dates. */
 private fun savedTime(seconds: ULong): String =
@@ -1081,7 +1103,7 @@ private fun HistoryList(history: History, session: VaultSession) {
             )
             if (!restorable) {
                 Text(
-                    "Identities, and items in conflict, are restored on your computer.",
+                    "Items in conflict are restored on your computer.",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).testTag("restore-elsewhere"),
                 )
@@ -1237,6 +1259,26 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
     var removeSecurityCode by mutableStateOf(draft?.card?.securityCode == "")
     /** The brand the owner typed; `null` until then, for the one the number names. */
     var brand by mutableStateOf(draft?.card?.brand)
+    var idTitlePrefix by mutableStateOf(draft?.identity?.titlePrefix ?: detail?.identity?.titlePrefix ?: "")
+    var idFirstName by mutableStateOf(draft?.identity?.firstName ?: detail?.identity?.firstName ?: "")
+    var idMiddleName by mutableStateOf(draft?.identity?.middleName ?: detail?.identity?.middleName ?: "")
+    var idLastName by mutableStateOf(draft?.identity?.lastName ?: detail?.identity?.lastName ?: "")
+    var idCompany by mutableStateOf(draft?.identity?.company ?: detail?.identity?.company ?: "")
+    var idEmail by mutableStateOf(draft?.identity?.email ?: detail?.identity?.email ?: "")
+    var idPhone by mutableStateOf(draft?.identity?.phone ?: detail?.identity?.phone ?: "")
+    var idAddress1 by mutableStateOf(draft?.identity?.address1 ?: detail?.identity?.address1 ?: "")
+    var idAddress2 by mutableStateOf(draft?.identity?.address2 ?: detail?.identity?.address2 ?: "")
+    var idAddress3 by mutableStateOf(draft?.identity?.address3 ?: detail?.identity?.address3 ?: "")
+    var idCity by mutableStateOf(draft?.identity?.city ?: detail?.identity?.city ?: "")
+    var idState by mutableStateOf(draft?.identity?.state ?: detail?.identity?.state ?: "")
+    var idPostalCode by mutableStateOf(draft?.identity?.postalCode ?: detail?.identity?.postalCode ?: "")
+    var idCountry by mutableStateOf(draft?.identity?.country ?: detail?.identity?.country ?: "")
+    var idSsn by mutableStateOf(draft?.identity?.ssn?.takeIf { it.isNotEmpty() } ?: "")
+    var removeIdSsn by mutableStateOf(draft?.identity?.ssn == "")
+    var idPassport by mutableStateOf(draft?.identity?.passportNumber?.takeIf { it.isNotEmpty() } ?: "")
+    var removeIdPassport by mutableStateOf(draft?.identity?.passportNumber == "")
+    var idLicense by mutableStateOf(draft?.identity?.licenseNumber?.takeIf { it.isNotEmpty() } ?: "")
+    var removeIdLicense by mutableStateOf(draft?.identity?.licenseNumber == "")
 
     fun draft(): ItemDraft {
         val login = kind == ItemKind.LOGIN
@@ -1266,6 +1308,41 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
                     securityCode = when {
                         removeSecurityCode -> ""
                         securityCode.isNotBlank() -> securityCode
+                        else -> null
+                    },
+                )
+            } else {
+                null
+            },
+            identity = if (kind == ItemKind.IDENTITY) {
+                IdentityDraft(
+                    titlePrefix = idTitlePrefix,
+                    firstName = idFirstName,
+                    middleName = idMiddleName,
+                    lastName = idLastName,
+                    company = idCompany,
+                    email = idEmail,
+                    phone = idPhone,
+                    address1 = idAddress1,
+                    address2 = idAddress2,
+                    address3 = idAddress3,
+                    city = idCity,
+                    state = idState,
+                    postalCode = idPostalCode,
+                    country = idCountry,
+                    ssn = when {
+                        removeIdSsn -> ""
+                        idSsn.isNotBlank() -> idSsn
+                        else -> null
+                    },
+                    passportNumber = when {
+                        removeIdPassport -> ""
+                        idPassport.isNotBlank() -> idPassport
+                        else -> null
+                    },
+                    licenseNumber = when {
+                        removeIdLicense -> ""
+                        idLicense.isNotBlank() -> idLicense
                         else -> null
                     },
                 )
@@ -1328,7 +1405,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = fields.kind == ItemKind.LOGIN,
                 onClick = { fields.kind = ItemKind.LOGIN },
@@ -1346,6 +1423,12 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                 onClick = { fields.kind = ItemKind.CARD },
                 label = { Text("Card") },
                 modifier = Modifier.testTag("kind-card"),
+            )
+            FilterChip(
+                selected = fields.kind == ItemKind.IDENTITY,
+                onClick = { fields.kind = ItemKind.IDENTITY },
+                label = { Text("Identity") },
+                modifier = Modifier.testTag("kind-identity"),
             )
         }
         EditField(fields.title, { fields.title = it }, "Title", "edit-title")
@@ -1436,6 +1519,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             }
         }
         if (fields.kind == ItemKind.CARD) CardEditor(fields, detail)
+        if (fields.kind == ItemKind.IDENTITY) IdentityEditor(fields, detail)
         EditField(fields.tagsText, { fields.tagsText = it }, "Tags (comma-separated)", "edit-tags")
         OutlinedTextField(
             value = fields.notes,
@@ -1531,6 +1615,86 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
         "Brand",
         "edit-brand",
     )
+}
+
+/** An identity's own structured fields in the editor. */
+@Composable
+private fun IdentityEditor(fields: EditorFields, detail: ItemDetail?) {
+    val stored = detail?.identity
+    EditField(fields.idTitlePrefix, { fields.idTitlePrefix = it }, "Prefix (Mr / Ms / Dr)", "edit-id-prefix")
+    EditField(fields.idFirstName, { fields.idFirstName = it }, "First name", "edit-id-first-name")
+    EditField(fields.idMiddleName, { fields.idMiddleName = it }, "Middle name", "edit-id-middle-name")
+    EditField(fields.idLastName, { fields.idLastName = it }, "Last name", "edit-id-last-name")
+    EditField(fields.idCompany, { fields.idCompany = it }, "Company", "edit-id-company")
+    EditField(fields.idEmail, { fields.idEmail = it }, "Email", "edit-id-email", keyboard = KeyboardType.Email)
+    EditField(fields.idPhone, { fields.idPhone = it }, "Phone", "edit-id-phone", keyboard = KeyboardType.Phone)
+    EditField(fields.idAddress1, { fields.idAddress1 = it }, "Address line 1", "edit-id-address1")
+    EditField(fields.idAddress2, { fields.idAddress2 = it }, "Address line 2", "edit-id-address2")
+    EditField(fields.idAddress3, { fields.idAddress3 = it }, "Address line 3", "edit-id-address3")
+    EditField(fields.idCity, { fields.idCity = it }, "City", "edit-id-city")
+    EditField(fields.idState, { fields.idState = it }, "State or province", "edit-id-state")
+    EditField(fields.idPostalCode, { fields.idPostalCode = it }, "Postal code", "edit-id-postal")
+    EditField(fields.idCountry, { fields.idCountry = it }, "Country", "edit-id-country")
+    IdentitySecretField(
+        value = fields.idSsn,
+        onChange = { fields.idSsn = it },
+        label = "Social security number",
+        hasStored = stored?.hasSsn == true,
+        removing = fields.removeIdSsn,
+        onRemovingChange = { fields.removeIdSsn = it },
+        fieldTag = "edit-id-ssn",
+        removeTag = "remove-id-ssn",
+    )
+    IdentitySecretField(
+        value = fields.idPassport,
+        onChange = { fields.idPassport = it },
+        label = "Passport number",
+        hasStored = stored?.hasPassportNumber == true,
+        removing = fields.removeIdPassport,
+        onRemovingChange = { fields.removeIdPassport = it },
+        fieldTag = "edit-id-passport",
+        removeTag = "remove-id-passport",
+    )
+    IdentitySecretField(
+        value = fields.idLicense,
+        onChange = { fields.idLicense = it },
+        label = "License number",
+        hasStored = stored?.hasLicenseNumber == true,
+        removing = fields.removeIdLicense,
+        onRemovingChange = { fields.removeIdLicense = it },
+        fieldTag = "edit-id-license",
+        removeTag = "remove-id-license",
+    )
+}
+
+@Composable
+private fun IdentitySecretField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    hasStored: Boolean,
+    removing: Boolean,
+    onRemovingChange: (Boolean) -> Unit,
+    fieldTag: String,
+    removeTag: String,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        placeholder = { if (hasStored) Text("Unchanged") },
+        supportingText = { if (hasStored) Text("Left blank, the stored value stays as it is") },
+        singleLine = true,
+        enabled = !removing,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().testTag(fieldTag),
+    )
+    if (hasStored) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = removing, onCheckedChange = onRemovingChange, modifier = Modifier.testTag(removeTag))
+            Text("Remove $label")
+        }
+    }
 }
 
 @Composable

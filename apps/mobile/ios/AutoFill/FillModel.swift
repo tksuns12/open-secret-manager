@@ -687,6 +687,25 @@ struct InsertField: Identifiable, Equatable {
             if !card.expiryMonth.isEmpty { fields.append(InsertField(label: "Expiry month", source: .shown(card.expiryMonth))) }
             if !card.expiryYear.isEmpty { fields.append(InsertField(label: "Expiry year", source: .shown(card.expiryYear))) }
         }
+        if let identity = detail.identity {
+            let fullName = [identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !fullName.isEmpty { fields.append(InsertField(label: "Name", source: .shown(fullName))) }
+            if !identity.company.isEmpty { fields.append(InsertField(label: "Company", source: .shown(identity.company))) }
+            if !identity.email.isEmpty { fields.append(InsertField(label: "Email", source: .shown(identity.email))) }
+            if !identity.phone.isEmpty { fields.append(InsertField(label: "Phone", source: .shown(identity.phone))) }
+            if !identity.address1.isEmpty { fields.append(InsertField(label: "Address line 1", source: .shown(identity.address1))) }
+            if !identity.address2.isEmpty { fields.append(InsertField(label: "Address line 2", source: .shown(identity.address2))) }
+            if !identity.address3.isEmpty { fields.append(InsertField(label: "Address line 3", source: .shown(identity.address3))) }
+            if !identity.city.isEmpty { fields.append(InsertField(label: "City", source: .shown(identity.city))) }
+            if !identity.state.isEmpty { fields.append(InsertField(label: "State or province", source: .shown(identity.state))) }
+            if !identity.postalCode.isEmpty { fields.append(InsertField(label: "Postal code", source: .shown(identity.postalCode))) }
+            if !identity.country.isEmpty { fields.append(InsertField(label: "Country", source: .shown(identity.country))) }
+            if identity.hasSsn { fields.append(InsertField(label: "Social security number", source: .field("Social security number"))) }
+            if identity.hasPassportNumber { fields.append(InsertField(label: "Passport number", source: .field("Passport number"))) }
+            if identity.hasLicenseNumber { fields.append(InsertField(label: "License number", source: .field("License number"))) }
+        }
         if !detail.username.isEmpty { fields.append(InsertField(label: "Username", source: .shown(detail.username))) }
         if detail.hasPassword { fields.append(InsertField(label: "Password", source: .password)) }
         if detail.hasOneTimeCode { fields.append(InsertField(label: "One-time code", source: .oneTimeCode)) }

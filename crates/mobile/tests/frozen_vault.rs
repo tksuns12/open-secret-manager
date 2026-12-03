@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use osm_mobile::{
-    Asks, CardDraft, Device, DeviceState, ItemDraft, ItemKind, MobileError, Requester, SyncState,
-    Weakness,
+    Asks, CardDraft, Device, DeviceState, IdentityDraft, ItemDraft, ItemKind, MobileError,
+    Requester, SyncState, Weakness,
 };
 
 const PASSWORD: &str = "fixture password, not a secret";
@@ -26,6 +26,29 @@ fn draft(title: &str, kind: ItemKind) -> ItemDraft {
         password: Some("first password".into()),
         one_time_code_secret: None,
         card: None,
+        identity: None,
+    }
+}
+
+fn empty_identity() -> IdentityDraft {
+    IdentityDraft {
+        title_prefix: String::new(),
+        first_name: String::new(),
+        middle_name: String::new(),
+        last_name: String::new(),
+        company: String::new(),
+        email: String::new(),
+        phone: String::new(),
+        address1: String::new(),
+        address2: String::new(),
+        address3: String::new(),
+        city: String::new(),
+        state: String::new(),
+        postal_code: String::new(),
+        country: String::new(),
+        ssn: None,
+        passport_number: None,
+        license_number: None,
     }
 }
 
@@ -313,11 +336,38 @@ fn logins_notes_and_cards_are_created_edited_and_deleted_and_the_rest_is_left_to
         "5555555555554444"
     );
 
-    // Identities and conflicts are for a computer.
-    assert!(matches!(
-        device.create_item(draft("Passport", ItemKind::Identity)),
-        Err(MobileError::NotEditableHere)
-    ));
+    // Identities are made and edited here too, with government ID numbers write-only.
+    let mut passport = draft("Passport", ItemKind::Identity);
+    passport.username = String::new();
+    passport.url = String::new();
+    passport.password = None;
+    passport.identity = Some(IdentityDraft {
+        first_name: "Ada".into(),
+        last_name: "Lovelace".into(),
+        email: "ada@example.test".into(),
+        passport_number: Some("P-987654".into()),
+        ..empty_identity()
+    });
+    let passport_id = device.create_item(passport).unwrap();
+    let passport_shown = device.item(passport_id.clone()).unwrap();
+    let id_fields = passport_shown.identity.unwrap();
+    assert_eq!(
+        (
+            id_fields.first_name.as_str(),
+            id_fields.last_name.as_str(),
+            id_fields.email.as_str(),
+            id_fields.has_passport_number,
+            id_fields.has_ssn,
+        ),
+        ("Ada", "Lovelace", "ada@example.test", true, false)
+    );
+    assert!(!format!("{id_fields:?}").contains("P-987654"));
+    assert_eq!(
+        device.field(passport_id, "Passport number".into()).unwrap(),
+        "P-987654"
+    );
+
+    // Conflicts are still settled on a computer.
     let conflicted = device
         .items()
         .unwrap()
@@ -433,6 +483,7 @@ fn an_edit_that_met_a_change_made_elsewhere_is_put_on_top_of_it_keeping_what_was
         password: None,
         one_time_code_secret: None,
         card: None,
+        identity: None,
     };
     // Meanwhile another device changes its notes and its password.
     device
@@ -708,7 +759,10 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
     ));
     let shown = device.item(identity.clone()).unwrap();
     assert_eq!(shown.kind, ItemKind::Identity);
-    assert_eq!(shown.fields, ["Passport number"]);
+    assert!(shown.fields.is_empty());
+    let shown_id = shown.identity.unwrap();
+    assert!(shown_id.has_passport_number);
+    assert!(!format!("{shown_id:?}").contains("X1234567"));
     assert_eq!(
         device
             .field(identity.clone(), "Passport number".into())
@@ -743,6 +797,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
                 password: None,
                 one_time_code_secret: None,
                 card: None,
+                identity: None,
             },
         )
         .unwrap();
@@ -767,6 +822,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
         password: None,
         one_time_code_secret: None,
         card,
+        identity: None,
     };
     device
         .update_item(
@@ -830,16 +886,87 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
         device.fill_card("fixture-bank".into()),
         Err(MobileError::NotACard)
     ));
-    // An identity is still not edited here.
+    // An identity is edited here too: blank secret keeps the stored passport number,
+    // concurrent edits rebase cleanly, and delete + restore work as for other items.
     let identity_now = device.item(identity.clone()).unwrap();
-    assert!(matches!(
-        device.update_item(
-            identity,
-            identity_now.revision,
-            draft("Passport", ItemKind::Identity, None)
+    let mut edited_identity = draft("Passport", ItemKind::Identity, None);
+    edited_identity.identity = Some(IdentityDraft {
+        first_name: "Ada".into(),
+        city: "London".into(),
+        passport_number: None,
+        license_number: Some("DL-42".into()),
+        ..empty_identity()
+    });
+    device
+        .update_item(
+            identity.clone(),
+            identity_now.revision.clone(),
+            edited_identity.clone(),
+        )
+        .unwrap();
+    let updated_id = device.item(identity.clone()).unwrap();
+    let updated_fields = updated_id.identity.unwrap();
+    assert_eq!(
+        (
+            updated_fields.first_name.as_str(),
+            updated_fields.city.as_str(),
+            updated_fields.has_passport_number,
+            updated_fields.has_license_number,
         ),
-        Err(MobileError::NotEditableHere)
-    ));
+        ("Ada", "London", true, true)
+    );
+    assert_eq!(
+        device
+            .field(identity.clone(), "Passport number".into())
+            .unwrap(),
+        "X1234567"
+    );
+    assert_eq!(
+        device
+            .field(identity.clone(), "License number".into())
+            .unwrap(),
+        "DL-42"
+    );
+    // Rebase keeps my phone edit on top of another device's city change without copying secrets.
+    let mut stale_edit = draft("Passport", ItemKind::Identity, None);
+    stale_edit.identity = Some(IdentityDraft {
+        phone: "+44-1234".into(),
+        ..empty_identity()
+    });
+    let rebased = device
+        .rebase_edit(identity.clone(), identity_now.revision, stale_edit)
+        .unwrap();
+    let rebased_id = rebased.draft.identity.clone().unwrap();
+    assert_eq!(
+        (
+            rebased_id.first_name.as_str(),
+            rebased_id.city.as_str(),
+            rebased_id.phone.as_str(),
+            rebased_id.passport_number.as_deref(),
+        ),
+        ("Ada", "London", "+44-1234", None)
+    );
+    device
+        .update_item(identity.clone(), rebased.revision, rebased.draft)
+        .unwrap();
+    let after_rebase = device.item(identity.clone()).unwrap();
+    assert_eq!(after_rebase.identity.as_ref().unwrap().phone, "+44-1234");
+    device
+        .delete_item(identity.clone(), after_rebase.revision)
+        .unwrap();
+    let deleted = device
+        .deleted_items()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id == identity)
+        .unwrap();
+    device
+        .restore(identity.clone(), deleted.last, deleted.heads)
+        .unwrap();
+    assert_eq!(
+        device.item(identity).unwrap().identity.unwrap().city,
+        "London"
+    );
     device.lock();
     assert!(matches!(
         device.field("fixture-bank".into(), "PIN".into()),
@@ -1218,6 +1345,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
             password: Some("pw".into()),
             one_time_code_secret: None,
             card: None,
+            identity: None,
         })
         .unwrap();
     assert!(matches!(
@@ -1247,6 +1375,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
                 password: Some("pw".into()),
                 one_time_code_secret: None,
                 card: None,
+                identity: None,
             })
             .unwrap()
     };
@@ -1474,6 +1603,7 @@ fn ios_passkey_creation_and_assertion_verify_end_to_end() {
             password: Some("pw".into()),
             one_time_code_secret: None,
             card: None,
+            identity: None,
         })
         .unwrap();
     assert!(matches!(

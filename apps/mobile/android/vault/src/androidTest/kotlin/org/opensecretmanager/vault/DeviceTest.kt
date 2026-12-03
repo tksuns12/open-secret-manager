@@ -117,6 +117,7 @@ class DeviceTest {
             val draft = ItemDraft(
                 title = "Forum", kind = ItemKind.LOGIN, username = "me", url = "https://forum.example.test",
                 notes = "", favorite = false, password = "新しい 🔑 \"pass\"", oneTimeCodeSecret = null, card = null,
+                identity = null,
                 tags = listOf("dev", "work", "DEV"),
             )
             val created = device.createItem(draft)
@@ -130,7 +131,31 @@ class DeviceTest {
             assertEquals(listOf("ops"), device.item(created).tags)
             assertEquals("新しい 🔑 \"pass\"", device.password(created))
             fails<MobileException.ChangedElsewhere> { device.updateItem(created, read.revision, renamed) }
-            fails<MobileException.NotEditableHere> { device.createItem(draft.copy(kind = ItemKind.IDENTITY)) }
+            // Identities are created, edited, copied by field, and deleted here too.
+            val identityDraft = ItemDraft(
+                title = "Passport",
+                kind = ItemKind.IDENTITY,
+                username = "",
+                url = "",
+                notes = "",
+                favorite = false,
+                tags = emptyList(),
+                password = null,
+                oneTimeCodeSecret = null,
+                card = null,
+                identity = IdentityDraft(
+                    titlePrefix = "Dr", firstName = "Ada", middleName = "", lastName = "Lovelace",
+                    company = "", email = "ada@example.test", phone = "",
+                    address1 = "", address2 = "", address3 = "", city = "London", state = "", postalCode = "", country = "",
+                    ssn = null, passportNumber = "P-987654", licenseNumber = null,
+                ),
+            )
+            val passportId = device.createItem(identityDraft)
+            val passportDetail = device.item(passportId)
+            assertEquals("Ada", passportDetail.identity?.firstName)
+            assertEquals(true, passportDetail.identity?.hasPassportNumber)
+            assertEquals("P-987654", device.field(passportId, "Passport number"))
+            device.deleteItem(passportId, passportDetail.revision)
             // What a form submitted goes into a login the form could fill, as its password only.
             val forum = Requester.Page(listOf("https://forum.example.test"))
             val candidates = device.saveCandidatesFor(forum, "someone else", "新しい 🔑 \"pass\"")

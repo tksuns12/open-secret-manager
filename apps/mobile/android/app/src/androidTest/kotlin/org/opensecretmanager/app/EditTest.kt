@@ -386,7 +386,7 @@ class EditTest {
                 bank.revision,
                 org.opensecretmanager.vault.ItemDraft(
                     title = "Bank", kind = bank.kind, username = bank.username, url = bank.url,
-                    notes = "changed elsewhere", favorite = bank.favorite, password = null, oneTimeCodeSecret = null, card = null, tags = bank.tags,
+                    notes = "changed elsewhere", favorite = bank.favorite, password = null, oneTimeCodeSecret = null, card = null, identity = null, tags = bank.tags,
                 ),
             )
         }
@@ -501,5 +501,34 @@ class EditTest {
         compose.onNodeWithTag("search").performTextInput("work")
         compose.onNodeWithTag("item:Bank").assertExists()
         compose.onNodeWithTag("item:Mail").assertDoesNotExist()
+    }
+
+    @Test
+    fun anIdentityIsMadeAndEditedByItsOwnFieldsKeepingSecretsMasked() {
+        unlocked()
+        compose.onNodeWithTag("add").performClick()
+        waitFor("kind-identity")
+        compose.onNodeWithTag("kind-identity").performClick()
+        compose.onNodeWithTag("edit-title").performTextInput("Travel Passport")
+        compose.onNodeWithTag("edit-id-first-name").performScrollTo().performTextInput("Ada")
+        compose.onNodeWithTag("edit-id-last-name").performScrollTo().performTextInput("Lovelace")
+        compose.onNodeWithTag("edit-id-email").performScrollTo().performTextInput("ada@example.test")
+        compose.onNodeWithTag("edit-id-passport").performScrollTo().performTextInput("P-987654")
+        save()
+
+        waitFor("identity-name")
+        assertEquals("Ada Lovelace", text("identity-name"))
+        assertEquals("ada@example.test", text("identity-email"))
+        assertEquals("••••••••", text("identity-passport"))
+        compose.onAllNodesWithText("P-987654", substring = true).assertCountEquals(0)
+
+        // Editing keeps the stored passport number when left blank and updates phone.
+        compose.onNodeWithTag("edit").performClick()
+        waitFor("edit-id-phone")
+        compose.onNodeWithTag("edit-id-phone").performScrollTo().performTextInput("+44-1234")
+        save()
+        waitFor("identity-phone")
+        assertEquals("+44-1234", text("identity-phone"))
+        assertEquals("••••••••", text("identity-passport"))
     }
 }

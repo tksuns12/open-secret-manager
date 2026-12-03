@@ -1927,6 +1927,9 @@ function JoinPanel({ keepsVault, onCancel, onJoined, onNotice }: { keepsVault?: 
  */
 function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, onSelectTag }: { entry: VaultEntry; detail: EntryDetail | null; onCopyUsername: () => void; onCopy: (what: "password" | "code" | "field", name?: string) => void; onRemovePasskey: (rpId: string, credentialId: string) => void; onSelectTag: (tag: string) => void }) {
   const card = detail?.card;
+  const identity = detail?.identity;
+  const identityName = identity ? [identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName].filter(Boolean).join(" ") : "";
+  const identityAddress = identity ? [identity.address1, identity.address2, identity.address3, [identity.city, identity.state, identity.postalCode].filter(Boolean).join(", "), identity.country].filter(Boolean).join(" · ") : "";
   const tags = detail?.tags ?? entry.tags ?? [];
   const fields = [
     ...(card ? [
@@ -1935,6 +1938,16 @@ function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, on
       card.expiryMonth || card.expiryYear ? <RecordField key="expiry" label="Expires" value={`${card.expiryMonth || "--"} / ${card.expiryYear || "----"}`} /> : null,
       card.hasSecurityCode ? <RecordField key="code" label="Security code" value="•••" masked onCopy={() => onCopy("field", "Security code")} /> : null,
       card.brand ? <RecordField key="brand" label="Brand" value={card.brand} /> : null,
+    ] : []),
+    ...(identity ? [
+      identityName ? <RecordField key="id-name" label="Name" value={identityName} onCopy={() => onCopy("field", identity.firstName ? "First name" : "Last name")} /> : null,
+      identity.company ? <RecordField key="id-company" label="Company" value={identity.company} onCopy={() => onCopy("field", "Company")} /> : null,
+      identity.email ? <RecordField key="id-email" label="Email" value={identity.email} onCopy={() => onCopy("field", "Email")} /> : null,
+      identity.phone ? <RecordField key="id-phone" label="Phone" value={identity.phone} onCopy={() => onCopy("field", "Phone")} /> : null,
+      identityAddress ? <RecordField key="id-address" label="Address" value={identityAddress} onCopy={() => onCopy("field", identity.address1 ? "Address line 1" : "Postal code")} /> : null,
+      identity.hasSsn ? <RecordField key="id-ssn" label="Social security number" value="••••••••" masked onCopy={() => onCopy("field", "Social security number")} /> : null,
+      identity.hasPassportNumber ? <RecordField key="id-passport" label="Passport number" value="••••••••" masked onCopy={() => onCopy("field", "Passport number")} /> : null,
+      identity.hasLicenseNumber ? <RecordField key="id-license" label="License number" value="••••••••" masked onCopy={() => onCopy("field", "License number")} /> : null,
     ] : []),
     entry.username ? <RecordField key="username" label="Username" value={entry.username} onCopy={onCopyUsername} /> : null,
     detail?.hasPassword ? <RecordField key="password" label="Password" value="••••••••••••" masked onCopy={() => onCopy("password")} /> : null,
@@ -2376,6 +2389,27 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
   const [removeCode, setRemoveCode] = useState(false);
   // Untouched, the brand is the one a new number names, or else the stored one.
   const [brand, setBrand] = useState<string | null>(null);
+  const storedId = detail?.identity;
+  const [idTitlePrefix, setIdTitlePrefix] = useState(storedId?.titlePrefix ?? "");
+  const [idFirstName, setIdFirstName] = useState(storedId?.firstName ?? "");
+  const [idMiddleName, setIdMiddleName] = useState(storedId?.middleName ?? "");
+  const [idLastName, setIdLastName] = useState(storedId?.lastName ?? "");
+  const [idCompany, setIdCompany] = useState(storedId?.company ?? "");
+  const [idEmail, setIdEmail] = useState(storedId?.email ?? "");
+  const [idPhone, setIdPhone] = useState(storedId?.phone ?? "");
+  const [idAddress1, setIdAddress1] = useState(storedId?.address1 ?? "");
+  const [idAddress2, setIdAddress2] = useState(storedId?.address2 ?? "");
+  const [idAddress3, setIdAddress3] = useState(storedId?.address3 ?? "");
+  const [idCity, setIdCity] = useState(storedId?.city ?? "");
+  const [idState, setIdState] = useState(storedId?.state ?? "");
+  const [idPostalCode, setIdPostalCode] = useState(storedId?.postalCode ?? "");
+  const [idCountry, setIdCountry] = useState(storedId?.country ?? "");
+  const [idSsn, setIdSsn] = useState("");
+  const [removeIdSsn, setRemoveIdSsn] = useState(false);
+  const [idPassport, setIdPassport] = useState("");
+  const [removeIdPassport, setRemoveIdPassport] = useState(false);
+  const [idLicense, setIdLicense] = useState("");
+  const [removeIdLicense, setRemoveIdLicense] = useState(false);
   const detected = cardBrand(number);
   const numberSlip = cardDigits(number) !== null && !passesCardCheck(number);
 
@@ -2402,16 +2436,25 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
     await onSave({
       title: title.trim(), kind, username, url: url.trim(), notes, favorite,
       tags: tagsText.split(",").map((tag) => tag.trim()).filter(Boolean),
-      // Blank password/TOTP fields keep the stored value. Only a login or
-      // an identity shows a password, and keeps one.
-      password: password && (kind === "login" || kind === "identity") ? password : undefined,
-      totpSecret: removeTotp ? "" : totpSecret.trim() ? totpSecret : undefined,
+      // Blank password/TOTP fields keep the stored value. Only a login
+      // editor submits a password now.
+      password: password && kind === "login" ? password : undefined,
+      totpSecret: kind === "login" ? (removeTotp ? "" : totpSecret.trim() ? totpSecret : undefined) : undefined,
       // Blank number and code keep the stored ones too.
       card: kind === "card" ? {
         cardholder, expiryMonth, expiryYear,
         brand: brand ?? undefined,
         number: number.trim() ? number : undefined,
         securityCode: removeCode ? "" : securityCode.trim() ? securityCode : undefined,
+      } : undefined,
+      identity: kind === "identity" ? {
+        titlePrefix: idTitlePrefix, firstName: idFirstName, middleName: idMiddleName, lastName: idLastName,
+        company: idCompany, email: idEmail, phone: idPhone,
+        address1: idAddress1, address2: idAddress2, address3: idAddress3,
+        city: idCity, state: idState, postalCode: idPostalCode, country: idCountry,
+        ssn: removeIdSsn ? "" : idSsn.trim() ? idSsn : undefined,
+        passportNumber: removeIdPassport ? "" : idPassport.trim() ? idPassport : undefined,
+        licenseNumber: removeIdLicense ? "" : idLicense.trim() ? idLicense : undefined,
       } : undefined,
     });
     setSaving(false);
@@ -2433,7 +2476,39 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
       <label>Brand<input value={brand ?? (number.trim() ? detected ?? "" : stored?.brand ?? "")} onChange={(event) => setBrand(event.target.value)} placeholder="From the number" list="card-brands" autoComplete="off" /></label>
       <datalist id="card-brands">{["Visa", "Mastercard", "Amex", "JCB", "UnionPay", "Discover", "Diners Club"].map((name) => <option key={name} value={name} />)}</datalist>
     </>}
-    {kind !== "secure_note" && kind !== "card" && <>
+    {kind === "identity" && <>
+      <div className="field-pair">
+        <label>Prefix<input value={idTitlePrefix} onChange={(event) => setIdTitlePrefix(event.target.value)} placeholder="Mr / Ms / Dr" autoComplete="off" /></label>
+        <label>First name<input value={idFirstName} onChange={(event) => setIdFirstName(event.target.value)} autoComplete="off" /></label>
+      </div>
+      <div className="field-pair">
+        <label>Middle name<input value={idMiddleName} onChange={(event) => setIdMiddleName(event.target.value)} autoComplete="off" /></label>
+        <label>Last name<input value={idLastName} onChange={(event) => setIdLastName(event.target.value)} autoComplete="off" /></label>
+      </div>
+      <label>Company<input value={idCompany} onChange={(event) => setIdCompany(event.target.value)} autoComplete="off" /></label>
+      <div className="field-pair">
+        <label>Email<input value={idEmail} onChange={(event) => setIdEmail(event.target.value)} autoComplete="off" /></label>
+        <label>Phone<input value={idPhone} onChange={(event) => setIdPhone(event.target.value)} autoComplete="off" /></label>
+      </div>
+      <label>Address line 1<input value={idAddress1} onChange={(event) => setIdAddress1(event.target.value)} autoComplete="off" /></label>
+      <label>Address line 2<input value={idAddress2} onChange={(event) => setIdAddress2(event.target.value)} autoComplete="off" /></label>
+      <label>Address line 3<input value={idAddress3} onChange={(event) => setIdAddress3(event.target.value)} autoComplete="off" /></label>
+      <div className="field-pair">
+        <label>City<input value={idCity} onChange={(event) => setIdCity(event.target.value)} autoComplete="off" /></label>
+        <label>State or province<input value={idState} onChange={(event) => setIdState(event.target.value)} autoComplete="off" /></label>
+      </div>
+      <div className="field-pair">
+        <label>Postal code<input value={idPostalCode} onChange={(event) => setIdPostalCode(event.target.value)} autoComplete="off" /></label>
+        <label>Country<input value={idCountry} onChange={(event) => setIdCountry(event.target.value)} autoComplete="off" /></label>
+      </div>
+      <label>Social security number<input type="password" value={idSsn} disabled={removeIdSsn} onChange={(event) => setIdSsn(event.target.value)} placeholder={storedId?.hasSsn ? "Unchanged" : ""} autoComplete="off" /></label>
+      {storedId?.hasSsn && <label className="check-row"><input type="checkbox" checked={removeIdSsn} onChange={(event) => setRemoveIdSsn(event.target.checked)} /> Remove social security number</label>}
+      <label>Passport number<input type="password" value={idPassport} disabled={removeIdPassport} onChange={(event) => setIdPassport(event.target.value)} placeholder={storedId?.hasPassportNumber ? "Unchanged" : ""} autoComplete="off" /></label>
+      {storedId?.hasPassportNumber && <label className="check-row"><input type="checkbox" checked={removeIdPassport} onChange={(event) => setRemoveIdPassport(event.target.checked)} /> Remove passport number</label>}
+      <label>License number<input type="password" value={idLicense} disabled={removeIdLicense} onChange={(event) => setIdLicense(event.target.value)} placeholder={storedId?.hasLicenseNumber ? "Unchanged" : ""} autoComplete="off" /></label>
+      {storedId?.hasLicenseNumber && <label className="check-row"><input type="checkbox" checked={removeIdLicense} onChange={(event) => setRemoveIdLicense(event.target.checked)} /> Remove license number</label>}
+    </>}
+    {kind === "login" && <>
       <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" /></label>
       <label>Website<input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://" autoComplete="off" /></label>
       <label>Password<div className="field-row"><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPasswordTo(event.target.value, false)} placeholder={detail?.hasPassword ? "Unchanged" : ""} autoComplete="new-password" /><button type="button" className="icon-button" title={showPassword ? "Hide" : "Show"} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button>{password && <button type="button" className="icon-button" title="Clear" onClick={() => setPasswordTo("", false)}><Eraser size={15} /></button>}<button type="button" className="icon-button" title="Generate" onClick={() => void generate()} disabled={!generator}><Sparkles size={15} /></button><button type="button" className="icon-button" title="Generator options" aria-expanded={generatorOpen} onClick={() => setGeneratorOpen(!generatorOpen)} disabled={!generator}><SlidersHorizontal size={15} /></button></div></label>
