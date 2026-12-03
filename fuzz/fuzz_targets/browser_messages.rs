@@ -43,6 +43,15 @@ fuzz_target!(|data: &[u8]| {
                 assert!(frame.frame_id != 0 || frame.origin == card.top_origin);
             }
         }
+        Ok(Request::IdentityRequest(identity)) => {
+            let origin = identity
+                .check()
+                .expect("an identity request read is a valid one");
+            assert_eq!(origin.to_string(), identity.origin);
+            assert!(is_id(&identity.request_id) && is_id(&identity.document_id));
+            assert_eq!(identity.frame_id, 0);
+            assert!(!identity.fields.is_empty());
+        }
         Ok(Request::PasskeyCreate(passkey) | Request::PasskeyGet(passkey)) => {
             let origin = passkey.check().expect("a request read is a valid one");
             assert_eq!(origin.to_string(), passkey.origin);

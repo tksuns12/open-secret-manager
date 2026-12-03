@@ -125,6 +125,14 @@ proptest! {
                 prop_assert_eq!(origin.unwrap().to_string(), card.top_origin.clone());
                 prop_assert!(!card.frames.is_empty() && card.frames.len() <= 8);
             }
+            Ok(Request::IdentityRequest(identity)) => {
+                let origin = identity.check();
+                prop_assert!(origin.is_ok());
+                prop_assert_eq!(origin.unwrap().to_string(), identity.origin.clone());
+                prop_assert!(is_id(&identity.request_id) && is_id(&identity.document_id));
+                prop_assert_eq!(identity.frame_id, 0);
+                prop_assert!(!identity.fields.is_empty());
+            }
             Ok(Request::PasskeyCreate(passkey) | Request::PasskeyGet(passkey)) => {
                 let origin = passkey.check();
                 prop_assert!(origin.is_ok());

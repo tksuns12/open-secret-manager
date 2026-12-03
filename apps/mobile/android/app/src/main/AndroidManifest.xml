@@ -103,6 +103,14 @@
             android:taskAffinity=""
             android:theme="@style/FillOver"
             android:windowSoftInputMode="adjustResize" />
+        <!-- As FillActivity, for an identity contact/address form. -->
+        <activity
+            android:name=".autofill.IdentityFillActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/FillOver"
+            android:windowSoftInputMode="adjustResize" />
         <!-- Passkeys for Android's Credential Manager (Android 14 and later),
              once the owner picks this app as the phone's service for
              passwords, passkeys and autofill. It offers "unlock", or while

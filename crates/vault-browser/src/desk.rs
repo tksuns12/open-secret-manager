@@ -5,11 +5,12 @@ use std::{
 };
 
 use osm_browser_link::{
-    Caller, CardField, CardFrame, CardReply, CardValues, Ceremony, Failure, FillReply, Origin,
-    PasskeyReply, PasskeyRequest, Refusal, Response, SignupReply,
+    Caller, CardField, CardFrame, CardReply, CardValues, Ceremony, Failure, FillReply,
+    IdentityField, IdentityReply, IdentityValues, Origin, PasskeyReply, PasskeyRequest, Refusal,
+    Response, SignupReply,
 };
 use osm_vault_core::{
-    card,
+    card, identity,
     passkey::{self, FoundPasskey, Registering, Signing, UserVerification},
     ItemKind, ItemSummary, UnlockSession, Vault,
 };
@@ -63,6 +64,8 @@ pub struct Choices {
     pub logins: Vec<ItemSummary>,
     /// For a card's request: what it asks of a card.
     pub card: Option<CardChoices>,
+    /// For an identity's request: which non-secret fields it asks for.
+    pub identity: Option<IdentityChoices>,
     /// For a passkey's request: what the page asks.
     pub passkey: Option<PasskeyChoices>,
     /// For a sign-up or change-password form: the new-password field hints.
@@ -115,6 +118,15 @@ pub struct CardChoices {
     /// Every card the vault holds, which any page may be given, but those
     /// two devices changed at once. Empty while locked.
     pub cards: Vec<ItemSummary>,
+}
+
+/// What an identity's request asks, and what may answer it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityChoices {
+    /// Non-secret contact and address fields requested by the page.
+    pub fields: Vec<IdentityField>,
+    /// Every non-conflicted identity the vault holds. Empty while locked.
+    pub identities: Vec<ItemSummary>,
 }
 
 /// Why the owner's choice released nothing.
@@ -259,13 +271,14 @@ impl Desk {
         };
         let session = vault.and_then(Vault::unlock_session);
         let unlocked = vault.filter(|_| session.is_some());
-        let (logins, card, sign_up) = match (&pending.asked, unlocked) {
+        let (logins, card, identity, sign_up) = match (&pending.asked, unlocked) {
             (Asked::Login(_), Some(vault)) => {
-                (vault.logins_for_origin(&pending.origin)?, None, None)
+                (vault.logins_for_origin(&pending.origin)?, None, None, None)
             }
-            (Asked::Login(_), None) => (Vec::new(), None, None),
+            (Asked::Login(_), None) => (Vec::new(), None, None, None),
             (Asked::Signup(request), Some(vault)) => (
                 vault.logins_for_origin(&pending.origin)?,
+                None,
                 None,
                 Some(SignUpChoices {
                     max_length: request.max_length,
@@ -275,12 +288,13 @@ impl Desk {
             (Asked::Signup(request), None) => (
                 Vec::new(),
                 None,
+                None,
                 Some(SignUpChoices {
                     max_length: request.max_length,
                     has_current_password: request.has_current_password,
                 }),
             ),
-            (Asked::Passkey(..), _) => (Vec::new(), None, None),
+            (Asked::Passkey(..), _) => (Vec::new(), None, None, None),
             (Asked::Card(request), vault) => {
                 let cards = match vault {
                     Some(vault) => vault
@@ -291,7 +305,24 @@ impl Desk {
                     None => Vec::new(),
                 };
                 let frames = request.frames.clone();
-                (Vec::new(), Some(CardChoices { frames, cards }), None)
+                (Vec::new(), Some(CardChoices { frames, cards }), None, None)
+            }
+            (Asked::Identity(request), vault) => {
+                let identities = match vault {
+                    Some(vault) => vault
+                        .list()?
+                        .into_iter()
+                        .filter(|item| item.kind == ItemKind::Identity && !item.conflict)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let fields = request.fields.clone();
+                (
+                    Vec::new(),
+                    None,
+                    Some(IdentityChoices { fields, identities }),
+                    None,
+                )
             }
         };
         let passkey = match &pending.asked {
@@ -308,6 +339,7 @@ impl Desk {
             session,
             logins,
             card,
+            identity,
             passkey,
             sign_up,
         }))
@@ -720,7 +752,9 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                    Err(Refused::NotForThisPage)
+                }
             })
             .ok_or(Refused::NotPending)??;
         // The vault decides whether the item is a login for this origin,
@@ -819,7 +853,9 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                    Err(Refused::NotForThisPage)
+                }
             })
             .ok_or(Refused::NotPending)??;
         let mut item = osm_vault_core::Item::new(title.trim());
@@ -872,7 +908,9 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                    Err(Refused::NotForThisPage)
+                }
             })
             .ok_or(Refused::NotPending)??;
         let found = vault.get(item_id).map_err(|error| match error {
@@ -927,7 +965,7 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match &pending.asked {
                 Asked::Card(request) => Ok(move |field| request.asks(field)),
-                Asked::Login(_) | Asked::Signup(_) | Asked::Passkey(..) => {
+                Asked::Login(_) | Asked::Signup(_) | Asked::Identity(_) | Asked::Passkey(..) => {
                     Err(Refused::NotForThisPage)
                 }
             })
@@ -971,6 +1009,86 @@ impl Desk {
             frames: request.frames.clone(),
             card,
         });
+        self.answer(state, pending.ticket, reply)
+    }
+
+    /// The owner chose an identity for the waiting identity request, under
+    /// `session`. Only the non-secret contact and address fields requested by
+    /// the page are released; government ID numbers (SSN, passport, license)
+    /// are never sent.
+    pub fn approve_identity(
+        &self,
+        request_id: &str,
+        item_id: &str,
+        session: UnlockSession,
+        vault: &Vault,
+    ) -> Result<(), Refused> {
+        if vault.unlock_session() != Some(session) {
+            return Err(Refused::Locked);
+        }
+        let now = Instant::now();
+        let mut state = self.state();
+        let asks = state
+            .broker
+            .pending(now)
+            .filter(|pending| pending.asked.request_id() == request_id)
+            .map(|pending| match &pending.asked {
+                Asked::Identity(request) => Ok(move |field| request.asks(field)),
+                Asked::Login(_) | Asked::Signup(_) | Asked::Card(_) | Asked::Passkey(..) => {
+                    Err(Refused::NotForThisPage)
+                }
+            })
+            .ok_or(Refused::NotPending)??;
+        let found = vault.get(item_id).map_err(|error| match error {
+            osm_vault_core::Error::Locked => Refused::Locked,
+            osm_vault_core::Error::NotFound => Refused::NotForThisPage,
+            other => Refused::Vault(other),
+        })?;
+        if found.item.kind != ItemKind::Identity || found.conflict {
+            return Err(Refused::NotForThisPage);
+        }
+        let field = |name: &str, wanted: bool| {
+            wanted
+                .then(|| found.item.custom_fields.get(name).cloned())
+                .flatten()
+                .unwrap_or_default()
+        };
+        let values = IdentityValues {
+            full_name: asks(IdentityField::FullName)
+                .then(|| identity::full_name(&found.item))
+                .flatten()
+                .unwrap_or_default(),
+            title_prefix: field(identity::TITLE, asks(IdentityField::TitlePrefix)),
+            first_name: field(identity::FIRST_NAME, asks(IdentityField::FirstName)),
+            middle_name: field(identity::MIDDLE_NAME, asks(IdentityField::MiddleName)),
+            last_name: field(identity::LAST_NAME, asks(IdentityField::LastName)),
+            company: field(identity::COMPANY, asks(IdentityField::Company)),
+            email: field(identity::EMAIL, asks(IdentityField::Email)),
+            phone: field(identity::PHONE, asks(IdentityField::Phone)),
+            address1: field(identity::ADDRESS_1, asks(IdentityField::Address1)),
+            address2: field(identity::ADDRESS_2, asks(IdentityField::Address2)),
+            address3: field(identity::ADDRESS_3, asks(IdentityField::Address3)),
+            city: field(identity::CITY, asks(IdentityField::City)),
+            state: field(identity::STATE, asks(IdentityField::State)),
+            postal_code: field(identity::POSTAL_CODE, asks(IdentityField::PostalCode)),
+            country: field(identity::COUNTRY, asks(IdentityField::Country)),
+        };
+        let pending = state
+            .broker
+            .take(request_id, now)
+            .ok_or(Refused::NotPending)?;
+        let Asked::Identity(request) = &pending.asked else {
+            return Err(Refused::NotPending);
+        };
+        let reply = Response::IdentityReply(Box::new(IdentityReply {
+            request_id: request.request_id.clone(),
+            tab_id: request.tab_id,
+            frame_id: request.frame_id,
+            document_id: request.document_id.clone(),
+            origin: request.origin.clone(),
+            fields: request.fields.clone(),
+            identity: values,
+        }));
         self.answer(state, pending.ticket, reply)
     }
 
@@ -1227,7 +1345,7 @@ fn login_reply(
             username,
             password,
         })),
-        Asked::Card(_) | Asked::Passkey(..) => None,
+        Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => None,
     }
 }
 

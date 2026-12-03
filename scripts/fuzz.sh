@@ -69,6 +69,8 @@ for name, text in messages["to_extension"].items():
         seed("browser_messages", f"resp-{name}", text)
 seed("browser_messages", "signup_request", json.dumps({"type": "signup_request", "version": 2, "requestId": "req-1", "tabId": 1, "frameId": 0, "documentId": "doc-1", "origin": "https://signup.example", "maxLength": 24, "hasCurrentPassword": True}))
 seed("browser_messages", "signup_reply", json.dumps({"type": "signup_reply", "requestId": "req-1", "tabId": 1, "frameId": 0, "documentId": "doc-1", "origin": "https://signup.example", "username": "u", "password": "p"}))
+seed("browser_messages", "identity_request", json.dumps({"type": "identity_request", "version": 2, "requestId": "req-2", "tabId": 1, "frameId": 0, "documentId": "doc-2", "origin": "https://shop.example", "fields": ["full_name", "email", "address1", "postal_code"]}))
+seed("browser_messages", "identity_reply", json.dumps({"type": "identity_reply", "requestId": "req-2", "tabId": 1, "frameId": 0, "documentId": "doc-2", "origin": "https://shop.example", "fields": ["full_name", "email", "address1", "postal_code"], "identity": {"fullName": "Ada Lovelace", "titlePrefix": "", "firstName": "", "middleName": "", "lastName": "", "company": "", "email": "ada@example.test", "phone": "", "address1": "12 Oak St", "address2": "", "address3": "", "city": "", "state": "", "postalCode": "12345", "country": ""}}))
 seed("import", "bitwarden", b"\x00" + json.dumps({"encrypted": False, "items": [{"type": 1, "name": "Bank", "notes": "n",
     "login": {"username": "a", "password": "p", "totp": "JBSWY3DPEHPK3PXP", "uris": [{"uri": "https://bank.example"}]},
     "fields": [{"name": "PIN", "value": "1234", "type": 1}]}, {"type": 2, "name": "Note", "notes": "text"}]}).encode())

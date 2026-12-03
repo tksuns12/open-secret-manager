@@ -14,6 +14,9 @@ export const PASSKEY_VERSION = 2;
 /** The protocol version of a sign-up / new-password request (v2; falls back to v1 fill_request on older apps). */
 export const SIGNUP_VERSION = 2;
 
+/** The protocol version of an identity autofill request (v2). */
+export const IDENTITY_VERSION = 2;
+
 /** Upper bound on a new-password field's reported maxlength hint. */
 export const MAX_PASSWORD_LENGTH_HINT = 1024;
 
@@ -24,6 +27,42 @@ export const MAX_PASSKEY_OPTIONS = 32 * 1024;
 export type CardField = "number" | "cardholder" | "expiry" | "expiry_month" | "expiry_year" | "security_code";
 
 export const CARD_FIELDS: readonly CardField[] = ["number", "cardholder", "expiry", "expiry_month", "expiry_year", "security_code"];
+
+/** What a non-secret field of an identity form asks for. Government IDs are never autofilled. */
+export type IdentityField =
+  | "full_name"
+  | "title_prefix"
+  | "first_name"
+  | "middle_name"
+  | "last_name"
+  | "company"
+  | "email"
+  | "phone"
+  | "address1"
+  | "address2"
+  | "address3"
+  | "city"
+  | "state"
+  | "postal_code"
+  | "country";
+
+export const IDENTITY_FIELDS: readonly IdentityField[] = [
+  "full_name",
+  "title_prefix",
+  "first_name",
+  "middle_name",
+  "last_name",
+  "company",
+  "email",
+  "phone",
+  "address1",
+  "address2",
+  "address3",
+  "city",
+  "state",
+  "postal_code",
+  "country",
+];
 
 /** The most documents of a tab one card request names. */
 export const MAX_CARD_FRAMES = 8;
@@ -79,6 +118,49 @@ export type CardValues = { cardholder: string; number: string; expiryMonth: stri
 /** The card the owner chose, for the one request it answers. */
 export type CardReply = { type: "card_reply"; requestId: string; tabId: number; topOrigin: string; frames: CardFrame[]; card: CardValues };
 
+/** Asks for an identity's non-secret contact and address fields to be filled into the top-level document of one tab. */
+export type IdentityRequest = {
+  type: "identity_request";
+  version: number;
+  requestId: string;
+  tabId: number;
+  frameId: number;
+  documentId: string;
+  origin: string;
+  fields: IdentityField[];
+};
+
+/** Non-secret contact and address fields of an identity: only those asked for, the others empty. */
+export type IdentityValues = {
+  fullName: string;
+  titlePrefix: string;
+  firstName: string;
+  middleName: string;
+  lastName: string;
+  company: string;
+  email: string;
+  phone: string;
+  address1: string;
+  address2: string;
+  address3: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+};
+
+/** The identity the owner chose, for the one request it answers. */
+export type IdentityReply = {
+  type: "identity_reply";
+  requestId: string;
+  tabId: number;
+  frameId: number;
+  documentId: string;
+  origin: string;
+  fields: IdentityField[];
+  identity: IdentityValues;
+};
+
 /** Asks for a passkey for the page itself of one tab: to make one, or to sign in. */
 export type PasskeyRequest = { type: "passkey_create" | "passkey_get"; version: number; requestId: string; tabId: number; origin: string; options: string };
 
@@ -115,7 +197,7 @@ export type SignupReply = {
 /** The request ended without a login. */
 export type Failure = { type: "error"; requestId: string | null; code: string };
 
-export type Response = Waiting | FillReply | SignupReply | Failure | CardReply | PasskeyReply;
+export type Response = Waiting | FillReply | SignupReply | Failure | CardReply | IdentityReply | PasskeyReply;
 
 /** The origin of a tab's address, if that address is an https page. Any
  * other page, and a tab whose address the browser does not tell, has none. */
@@ -159,6 +241,10 @@ export function cardRequest(requestId: string, tabId: number, topOrigin: string,
   return { type: "card_request", version: CARD_VERSION, requestId, tabId, topOrigin, frames };
 }
 
+export function identityRequest(requestId: string, tabId: number, documentId: string, origin: string, fields: IdentityField[]): IdentityRequest {
+  return { type: "identity_request", version: IDENTITY_VERSION, requestId, tabId, frameId: 0, documentId, origin, fields };
+}
+
 /** A page's call of `navigator.credentials.create` (`create`) or `get`, for the app. */
 export function passkeyRequest(kind: "create" | "get", requestId: string, tabId: number, origin: string, options: string): PasskeyRequest {
   return { type: kind === "create" ? "passkey_create" : "passkey_get", version: PASSKEY_VERSION, requestId, tabId, origin, options };
@@ -194,6 +280,34 @@ function isCardValues(value: unknown): value is CardValues {
     && ["cardholder", "number", "expiryMonth", "expiryYear", "securityCode"].every((name) => typeof value[name] === "string");
 }
 
+/** Whether `fields` names fields of an identity form, each at most once, and at least one. */
+export function areIdentityFields(fields: unknown): fields is IdentityField[] {
+  return Array.isArray(fields) && fields.length > 0 && fields.every((field) => IDENTITY_FIELDS.includes(field)) && new Set(fields).size === fields.length;
+}
+
+const IDENTITY_VALUE_KEYS = [
+  "fullName",
+  "titlePrefix",
+  "firstName",
+  "middleName",
+  "lastName",
+  "company",
+  "email",
+  "phone",
+  "address1",
+  "address2",
+  "address3",
+  "city",
+  "state",
+  "postalCode",
+  "country",
+] as const;
+
+function isIdentityValues(value: unknown): value is IdentityValues {
+  return isRecord(value) && Object.keys(value).length === IDENTITY_VALUE_KEYS.length
+    && IDENTITY_VALUE_KEYS.every((name) => typeof value[name] === "string");
+}
+
 /** Reads a message from the host. Anything that is not exactly one of the
  * responses, or is larger than a message may be, is not one. */
 export function readResponse(message: unknown): Response | null {
@@ -215,6 +329,10 @@ export function readResponse(message: unknown): Response | null {
     case "card_reply":
       return Object.keys(message).length === 6 && typeof message.requestId === "string" && typeof message.tabId === "number" && typeof message.topOrigin === "string"
         && Array.isArray(message.frames) && message.frames.every(isCardFrame) && isCardValues(message.card) ? (message as CardReply) : null;
+    case "identity_reply":
+      return Object.keys(message).length === 8 && typeof message.requestId === "string" && typeof message.tabId === "number"
+        && typeof message.frameId === "number" && typeof message.documentId === "string" && typeof message.origin === "string"
+        && areIdentityFields(message.fields) && isIdentityValues(message.identity) ? (message as IdentityReply) : null;
     default:
       return null;
   }
@@ -250,6 +368,17 @@ export function answersCard(reply: CardReply, request: CardRequest): boolean {
       return frame.frameId === asked.frameId && frame.documentId === asked.documentId && frame.origin === asked.origin
         && frame.fields.length === asked.fields.length && frame.fields.every((field, at) => field === asked.fields[at]);
     });
+}
+
+/** Whether an identity's reply answers exactly this request: the same request, tab, frame, document, origin, and fields. */
+export function answersIdentity(reply: IdentityReply, request: IdentityRequest): boolean {
+  return reply.requestId === request.requestId
+    && reply.tabId === request.tabId
+    && reply.frameId === request.frameId
+    && reply.documentId === request.documentId
+    && reply.origin === request.origin
+    && reply.fields.length === request.fields.length
+    && reply.fields.every((field, index) => field === request.fields[index]);
 }
 
 /** Whether a passkey's reply answers exactly this request: the same request, tab, and origin. */

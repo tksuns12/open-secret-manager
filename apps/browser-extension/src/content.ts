@@ -6,7 +6,7 @@
 // scripts, which cannot read it.
 
 import type { ToPage, FromPage } from "./page";
-import { CARD_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues } from "./protocol";
+import { CARD_FIELDS, IDENTITY_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues, type IdentityField, type IdentityValues } from "./protocol";
 
 type Target = {
   username: HTMLInputElement | null;
@@ -377,6 +377,129 @@ function fillCard(target: CardTarget, card: CardValues): CardField[] {
   return filled;
 }
 
+/** An identity form's non-secret contact and address fields in this document. */
+type IdentityTarget = Map<IdentityField, CardElement>;
+
+const IDENTITY_AUTOCOMPLETE: Record<string, IdentityField> = {
+  name: "full_name",
+  "honorific-prefix": "title_prefix",
+  "given-name": "first_name",
+  "additional-name": "middle_name",
+  "family-name": "last_name",
+  organization: "company",
+  email: "email",
+  tel: "phone",
+  "tel-national": "phone",
+  "street-address": "address1",
+  "address-line1": "address1",
+  "address-line2": "address2",
+  "address-line3": "address3",
+  "address-level2": "city",
+  "address-level1": "state",
+  "postal-code": "postal_code",
+  country: "country",
+  "country-name": "country",
+};
+
+const IDENTITY_INPUTS = new Set(["", "text", "email", "tel"]);
+const ADDRESS_FIELDS = new Set<IdentityField>(["address1", "address2", "city", "state", "postal_code", "country"]);
+const IDENTITY_EXCLUDED_WORDS = new Set(["ssn", "passport", "license", "licence", "password", "passcode", "username", "login", "otp", "totp", "pin", "cvv", "cvc", "csc", "card"]);
+
+/** What a non-secret identity field asks for, by `autocomplete` or conservative field naming. */
+function identityFieldOf(element: CardElement): IdentityField | null {
+  if (cardFieldOf(element) !== null) return null;
+  const tokens = autocompleteTokens(element);
+  const said = tokens.map((token) => IDENTITY_AUTOCOMPLETE[token]).find(Boolean);
+  if (said) return said;
+  if (tokens.some((token) => !SAYS_NOTHING.test(token))) return null;
+  const names = [
+    element.name,
+    element.id,
+    element.getAttribute("placeholder") ?? "",
+    element.getAttribute("aria-label") ?? "",
+    ...Array.from(element.labels ?? [], (label) => label.textContent ?? ""),
+  ].filter(Boolean);
+  const words = new Set(names.flatMap(wordsOf));
+  if ([...words].some((word) => IDENTITY_EXCLUDED_WORDS.has(word))) return null;
+  const joined = names.join(" ").toLowerCase();
+  if (joined.includes("social security") || joined.includes("주민등록") || joined.includes("여권") || joined.includes("면허")) return null;
+  if (element instanceof HTMLInputElement && element.type === "email") return "email";
+  if (element instanceof HTMLInputElement && element.type === "tel") return "phone";
+  if (joined.includes("first name") || joined.includes("given name") || words.has("fname") || (words.has("first") && words.has("name"))) return "first_name";
+  if (joined.includes("middle name") || words.has("mname") || (words.has("middle") && words.has("name"))) return "middle_name";
+  if (joined.includes("last name") || joined.includes("family name") || words.has("lname") || words.has("surname") || (words.has("last") && words.has("name"))) return "last_name";
+  if (joined.includes("full name") || joined.includes("성명") || joined.includes("이름") || words.has("fullname")) return "full_name";
+  if (words.has("company") || words.has("organization") || words.has("organisation") || joined.includes("회사")) return "company";
+  if (words.has("email") || joined.includes("e-mail") || joined.includes("이메일")) return "email";
+  if (words.has("phone") || words.has("telephone") || words.has("mobile") || joined.includes("전화") || joined.includes("휴대폰")) return "phone";
+  if (joined.includes("address 2") || joined.includes("address line 2") || joined.includes("address2") || joined.includes("addr2") || joined.includes("상세주소")) return "address2";
+  if (joined.includes("address 3") || joined.includes("address line 3") || joined.includes("address3") || joined.includes("addr3")) return "address3";
+  if (joined.includes("street") || joined.includes("address 1") || joined.includes("address line 1") || joined.includes("address1") || joined.includes("addr1") || words.has("address") || joined.includes("주소")) return "address1";
+  if (words.has("city") || words.has("locality") || joined.includes("도시")) return "city";
+  if (words.has("state") || words.has("province") || words.has("region")) return "state";
+  if (words.has("zip") || words.has("zipcode") || words.has("postcode") || joined.includes("postal") || joined.includes("우편번호")) return "postal_code";
+  if (words.has("country") || joined.includes("국가")) return "country";
+  return null;
+}
+
+/** Finds a contact/address identity form in the top-level document (requires >=2 fields or an address field). */
+function findIdentity(): IdentityTarget {
+  const found: IdentityTarget = new Map();
+  for (const element of Array.from(docQuerySelectorAll.call(document, "input, select"))) {
+    if (!(element instanceof HTMLSelectElement) && !(element instanceof HTMLInputElement && IDENTITY_INPUTS.has(element.type))) continue;
+    if (!shown(element)) continue;
+    const field = identityFieldOf(element);
+    if (field && !found.has(field)) found.set(field, element);
+  }
+  const hasAddress = [...found.keys()].some((field) => ADDRESS_FIELDS.has(field));
+  if (found.size < 2 && !hasAddress) return new Map();
+  return found;
+}
+
+/** Chooses a select option matching `value` (exact or case-insensitive by value or text). */
+function chooseOption(select: HTMLSelectElement, value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  const option = Array.from(select.options).find((candidate) =>
+    candidate.value.trim().toLowerCase() === lower || candidate.text.trim().toLowerCase() === lower);
+  if (!option) return false;
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  if (setter) setter.call(select, option.value);
+  else select.value = option.value;
+  select.dispatchEvent(new Event("input", { bubbles: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
+/** Fills the visible identity form fields with `identity`. Says which were filled. */
+function fillIdentity(target: IdentityTarget, identity: IdentityValues): IdentityField[] {
+  const values: Record<IdentityField, string> = {
+    full_name: identity.fullName,
+    title_prefix: identity.titlePrefix,
+    first_name: identity.firstName,
+    middle_name: identity.middleName,
+    last_name: identity.lastName,
+    company: identity.company,
+    email: identity.email,
+    phone: identity.phone,
+    address1: identity.address1,
+    address2: identity.address2,
+    address3: identity.address3,
+    city: identity.city,
+    state: identity.state,
+    postal_code: identity.postalCode,
+    country: identity.country,
+  };
+  const filled: IdentityField[] = [];
+  for (const field of IDENTITY_FIELDS) {
+    const element = target.get(field);
+    const value = values[field];
+    if (!element || !value || !element.isConnected || !shown(element)) continue;
+    const done = element instanceof HTMLSelectElement ? chooseOption(element, value) : (put(element, value), true);
+    if (done) filled.push(field);
+  }
+  return filled;
+}
+
 /** Whether this document, the page itself or a frame in it, was opened over https and has the origin of its address. */
 function isHttpsDocument(): boolean {
   return window.location.protocol === "https:" && self.origin === window.location.origin;
@@ -395,6 +518,7 @@ function isTopHttpsDocument(): boolean {
 function attachPort(port: chrome.runtime.Port) {
   let target: Target | null = null;
   let card: CardTarget | null = null;
+  let identity: IdentityTarget | null = null;
   let used = false;
   const say = (message: FromPage) => port.postMessage(message);
   // A browser may keep a document it has left, for the Back button, and
@@ -405,19 +529,23 @@ function attachPort(port: chrome.runtime.Port) {
     used = true;
     target = null;
     card = null;
+    identity = null;
     port.disconnect();
   }, { once: true, capture: true });
   port.onMessage.addListener((message: ToPage) => {
     if (message.type === "prepare") {
       target = isTopHttpsDocument() ? findTarget() : null;
       card = isHttpsDocument() ? findCard() : null;
+      identity = isTopHttpsDocument() ? findIdentity() : null;
       const found = card;
+      const foundIdentity = identity;
       say({
         type: "prepared",
         documentId,
         origin: self.origin,
         fields: target ? [...(target.username ? ["username" as const] : []), ...(target.password ? ["password" as const] : [])] : [],
         card: found ? CARD_FIELDS.filter((field) => found.has(field)) : [],
+        identity: foundIdentity ? IDENTITY_FIELDS.filter((field) => foundIdentity.has(field)) : [],
         newPassword: target && target.newPasswords.length > 0
           ? {
             count: target.newPasswords.length,
@@ -435,7 +563,19 @@ function attachPort(port: chrome.runtime.Port) {
       used = true;
       const filled = allowed && card ? fillCard(card, message.card) : [];
       card = null;
+      identity = null;
       say({ type: "filled_card", fields: filled });
+      return;
+    }
+    if (message.type === "fill_identity") {
+      // One fill for one request, into the top-level document it was asked for.
+      const allowed = !used && identity !== null && isTopHttpsDocument()
+        && message.documentId === documentId && message.origin === self.origin;
+      used = true;
+      const filled = allowed && identity ? fillIdentity(identity, message.identity) : [];
+      identity = null;
+      card = null;
+      say({ type: "filled_identity", fields: filled });
       return;
     }
     if (message.type !== "fill") return;

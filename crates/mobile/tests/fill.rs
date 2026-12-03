@@ -825,3 +825,63 @@ fn the_choices_an_earlier_build_kept_are_added_to_those_here_once() {
         .unwrap();
     assert_eq!(offered(&device, chat, Asks::Login).0, ["Mail"]);
 }
+
+#[test]
+fn any_requester_is_offered_and_filled_the_identities_not_in_conflict_without_government_ids() {
+    let (_dir, _folder, device) = device();
+    let created = device
+        .create_item(osm_mobile::ItemDraft {
+            kind: osm_mobile::ItemKind::Identity,
+            title: "Shipping profile".into(),
+            username: String::new(),
+            password: None,
+            one_time_code_secret: None,
+            url: String::new(),
+            notes: String::new(),
+            favorite: false,
+            tags: vec![],
+            card: None,
+            identity: Some(osm_mobile::IdentityDraft {
+                title_prefix: "Ms".into(),
+                first_name: "Ada".into(),
+                middle_name: String::new(),
+                last_name: "Lovelace".into(),
+                company: "Analytical Engines".into(),
+                email: "ada@example.test".into(),
+                phone: "+44-1234".into(),
+                address1: "12 Oak St".into(),
+                address2: "Apt 4".into(),
+                address3: String::new(),
+                city: "London".into(),
+                state: "Greater London".into(),
+                postal_code: "SW1A 1AA".into(),
+                country: "GB".into(),
+                ssn: Some("123-45-6789".into()),
+                passport_number: Some("P-987654".into()),
+                license_number: Some("DL-55555".into()),
+            }),
+        })
+        .unwrap();
+
+    let offered = device.offer_identities().unwrap();
+    assert!(offered.iter().any(|item| item.id == created));
+    assert!(offered
+        .iter()
+        .all(|item| item.kind == osm_mobile::ItemKind::Identity && !item.conflict));
+
+    // A login cannot be filled as an identity.
+    assert!(matches!(
+        device.fill_identity("fixture-bank".into()),
+        Err(MobileError::NotAnIdentity)
+    ));
+
+    let filled = device.fill_identity(created).unwrap();
+    assert_eq!(filled.full_name, "Ms Ada Lovelace");
+    assert_eq!(filled.email, "ada@example.test");
+    assert_eq!(filled.address1, "12 Oak St");
+    assert_eq!(filled.postal_code, "SW1A 1AA");
+    assert_eq!(filled.country, "GB");
+    let debug = format!("{filled:?}");
+    assert!(!debug.contains("Ada"));
+    assert!(!debug.contains("ada@example.test"));
+}

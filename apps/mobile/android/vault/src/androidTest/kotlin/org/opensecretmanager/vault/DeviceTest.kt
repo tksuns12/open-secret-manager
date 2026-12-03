@@ -155,6 +155,12 @@ class DeviceTest {
             assertEquals("Ada", passportDetail.identity?.firstName)
             assertEquals(true, passportDetail.identity?.hasPassportNumber)
             assertEquals("P-987654", device.field(passportId, "Passport number"))
+            assertEquals(listOf("Passport"), device.offerIdentities().map { it.title })
+            val identityFill = device.fillIdentity(passportId)
+            assertEquals("Dr Ada Lovelace", identityFill.fullName)
+            assertEquals("ada@example.test", identityFill.email)
+            assertEquals("London", identityFill.city)
+            fails<MobileException.NotAnIdentity> { device.fillIdentity("fixture-bank") }
             device.deleteItem(passportId, passportDetail.revision)
             // What a form submitted goes into a login the form could fill, as its password only.
             val forum = Requester.Page(listOf("https://forum.example.test"))

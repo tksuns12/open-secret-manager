@@ -38,6 +38,7 @@ import org.opensecretmanager.vault.Device
 import org.opensecretmanager.vault.DeviceState
 import org.opensecretmanager.vault.Filled
 import org.opensecretmanager.vault.HistoryEntry
+import org.opensecretmanager.vault.IdentityFill
 import org.opensecretmanager.vault.ItemDetail
 import org.opensecretmanager.vault.PasskeyCaller
 import org.opensecretmanager.vault.PasskeyDetail
@@ -834,6 +835,13 @@ class VaultSession(private val context: Context, private val folder: File) {
         offer({ device -> device.offerCards().byTitle() }, done)
 
     /**
+     * For the system's list under an identity form's field, while the vault is
+     * unlocked: every non-conflicted identity. Null while the vault is locked.
+     */
+    fun offeredIdentities(done: (List<ItemSummary>?) -> Unit) =
+        offer({ device -> device.offerIdentities().byTitle() }, done)
+
+    /**
      * What [read] finds for a list the system shows, while the vault is
      * unlocked. The system waits only some 5 seconds for an answer, and one
      * that comes later is lost, with the offer to save that the autofill
@@ -892,6 +900,26 @@ class VaultSession(private val context: Context, private val folder: File) {
             val filled = runCatching {
                 lockIfDue()
                 device?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillCard(id)
+            }.getOrNull()
+            withContext(Dispatchers.Main) { done(filled) }
+        }
+    }
+
+    /** Non-secret contact/address fields of the identity the owner chose; then, on the main thread, [done]. */
+    fun fillIdentity(id: String, done: (IdentityFill) -> Unit) = run(null) {
+        val identity = device!!.fillIdentity(id)
+        withContext(Dispatchers.Main) { done(identity) }
+    }
+
+    /**
+     * As [fillIdentity], for an identity chosen in the system's list while
+     * the vault was unlocked: [done] with null if it locked meanwhile.
+     */
+    fun fillIdentityChosen(id: String, done: (IdentityFill?) -> Unit) {
+        enqueueCall {
+            val filled = runCatching {
+                lockIfDue()
+                device?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillIdentity(id)
             }.getOrNull()
             withContext(Dispatchers.Main) { done(filled) }
         }
@@ -1180,6 +1208,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.NotForThisPage -> "That login is not saved for this page"
         is MobileException.NotALogin -> "Only a login can be filled"
         is MobileException.NotACard -> "Only a card can be filled into a card form"
+        is MobileException.NotAnIdentity -> "Only an identity can be filled into an identity form"
         is MobileException.NotChosen -> "That login was not chosen for this app · choose it on this screen"
         is MobileException.NotForThisForm -> "That login is not one this form could be saved into"
         is MobileException.InvalidRequester -> "Open Secret Manager cannot tell who asks, so it fills nothing"

@@ -23,6 +23,10 @@ pub const PASSKEY_VERSION: u32 = 2;
 /// back to a version 1 `fill_request`.
 pub const SIGNUP_VERSION: u32 = 2;
 
+/// The protocol version of an identity autofill request: an older app refuses
+/// it by its type (`unsupported_message`).
+pub const IDENTITY_VERSION: u32 = 2;
+
 /// Upper bound on a new-password field's reported `maxlength` hint.
 pub const MAX_PASSWORD_LENGTH_HINT: u32 = 1024;
 
@@ -293,6 +297,80 @@ impl CardRequest {
     }
 }
 
+/// What a non-secret field of an identity form asks for.
+/// Government identification numbers (SSN, passport, license) are never
+/// autofilled into web pages and are deliberately absent here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityField {
+    FullName,
+    TitlePrefix,
+    FirstName,
+    MiddleName,
+    LastName,
+    Company,
+    Email,
+    Phone,
+    Address1,
+    Address2,
+    Address3,
+    City,
+    State,
+    PostalCode,
+    Country,
+}
+
+/// Asks for an identity's non-secret contact and address fields to be filled
+/// into the top-level HTTPS document of one tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityRequest {
+    pub version: u32,
+    /// Chosen by the extension, at random, for this one request.
+    pub request_id: String,
+    pub tab_id: i64,
+    /// Always 0, the page itself: frames inside a page are not filled.
+    pub frame_id: i64,
+    /// Names the document the request was made in; a navigation makes another.
+    pub document_id: String,
+    /// The page's origin, as the browser reports it for the tab.
+    pub origin: String,
+    /// What visible non-secret fields the form asks for, each at most once.
+    pub fields: Vec<IdentityField>,
+}
+
+impl IdentityRequest {
+    /// Checks everything that can be checked without a vault and returns
+    /// the page's origin.
+    pub fn check(&self) -> Result<Origin, Refusal> {
+        if self.version != IDENTITY_VERSION {
+            return Err(Refusal::UnsupportedVersion);
+        }
+        if !is_id(&self.request_id)
+            || !is_id(&self.document_id)
+            || self.tab_id < 0
+            || self.fields.is_empty()
+        {
+            return Err(Refusal::InvalidMessage);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for &field in &self.fields {
+            if !seen.insert(field) {
+                return Err(Refusal::InvalidMessage);
+            }
+        }
+        if self.frame_id != 0 {
+            return Err(Refusal::FrameRejected);
+        }
+        Origin::parse(&self.origin).ok_or(Refusal::OriginRejected)
+    }
+
+    /// Whether the form asks for `field`.
+    pub fn asks(&self, field: IdentityField) -> bool {
+        self.fields.contains(&field)
+    }
+}
+
 /// Which call a page made of WebAuthn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -357,6 +435,7 @@ pub enum Request {
     SignupRequest(SignupRequest),
     Cancel(Cancel),
     CardRequest(CardRequest),
+    IdentityRequest(IdentityRequest),
     PasskeyCreate(PasskeyRequest),
     PasskeyGet(PasskeyRequest),
 }
@@ -483,6 +562,7 @@ impl Request {
             Some("fill_request" | "cancel") => VERSION,
             Some("signup_request") => SIGNUP_VERSION,
             Some("card_request") => CARD_VERSION,
+            Some("identity_request") => IDENTITY_VERSION,
             Some("passkey_create" | "passkey_get") => PASSKEY_VERSION,
             Some(_) => return Err(refuse(Refusal::UnsupportedMessage)),
             None => return Err(refuse(Refusal::InvalidMessage)),
@@ -501,6 +581,9 @@ impl Request {
             }
             Self::CardRequest(card) => {
                 card.check().map_err(refuse)?;
+            }
+            Self::IdentityRequest(identity) => {
+                identity.check().map_err(refuse)?;
             }
             Self::PasskeyCreate(passkey) | Self::PasskeyGet(passkey) => {
                 passkey.check().map_err(refuse)?;
@@ -676,6 +759,81 @@ impl CardReply {
     }
 }
 
+/// Non-secret contact and address fields of an identity, for a reply: only
+/// those the request asked for, the others empty. Government IDs (SSN,
+/// passport, license) are never included.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityValues {
+    pub full_name: String,
+    pub title_prefix: String,
+    pub first_name: String,
+    pub middle_name: String,
+    pub last_name: String,
+    pub company: String,
+    pub email: String,
+    pub phone: String,
+    pub address1: String,
+    pub address2: String,
+    pub address3: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+}
+
+impl Drop for IdentityValues {
+    fn drop(&mut self) {
+        self.full_name.zeroize();
+        self.title_prefix.zeroize();
+        self.first_name.zeroize();
+        self.middle_name.zeroize();
+        self.last_name.zeroize();
+        self.company.zeroize();
+        self.email.zeroize();
+        self.phone.zeroize();
+        self.address1.zeroize();
+        self.address2.zeroize();
+        self.address3.zeroize();
+        self.city.zeroize();
+        self.state.zeroize();
+        self.postal_code.zeroize();
+        self.country.zeroize();
+    }
+}
+
+impl fmt::Debug for IdentityValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IdentityValues([REDACTED])")
+    }
+}
+
+/// The identity the owner chose, for the one request it answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityReply {
+    pub request_id: String,
+    pub tab_id: i64,
+    pub frame_id: i64,
+    pub document_id: String,
+    pub origin: String,
+    pub fields: Vec<IdentityField>,
+    pub identity: IdentityValues,
+}
+
+impl IdentityReply {
+    /// Whether this is a reply to exactly `request`: the same request, tab,
+    /// frame, document, origin, and fields.
+    pub fn answers(&self, request: &IdentityRequest) -> bool {
+        self.request_id == request.request_id
+            && self.tab_id == request.tab_id
+            && self.frame_id == request.frame_id
+            && self.document_id == request.document_id
+            && self.origin == request.origin
+            && self.fields == request.fields
+    }
+}
+
 /// What the owner's passkey sends the page, for the one request it answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -733,6 +891,7 @@ pub enum Response {
     SignupReply(SignupReply),
     Error(Failure),
     CardReply(CardReply),
+    IdentityReply(Box<IdentityReply>),
     PasskeyReply(PasskeyReply),
 }
 
@@ -756,7 +915,10 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::SignupReply(_) | Self::CardReply(_) | Self::PasskeyReply(_) => false,
+            Self::SignupReply(_)
+            | Self::CardReply(_)
+            | Self::IdentityReply(_)
+            | Self::PasskeyReply(_) => false,
         }
     }
 
@@ -771,7 +933,7 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::CardReply(_) | Self::PasskeyReply(_) => false,
+            Self::CardReply(_) | Self::IdentityReply(_) | Self::PasskeyReply(_) => false,
         }
     }
 
@@ -783,7 +945,25 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::FillReply(_) | Self::SignupReply(_) | Self::PasskeyReply(_) => false,
+            Self::FillReply(_)
+            | Self::SignupReply(_)
+            | Self::IdentityReply(_)
+            | Self::PasskeyReply(_) => false,
+        }
+    }
+
+    /// As [`Response::answers`], for an identity's request.
+    pub fn answers_identity(&self, request: &IdentityRequest) -> bool {
+        match self {
+            Self::Waiting(waiting) => waiting.request_id == request.request_id,
+            Self::IdentityReply(reply) => reply.answers(request),
+            Self::Error(failure) => {
+                failure.request_id.as_deref() == Some(request.request_id.as_str())
+            }
+            Self::FillReply(_)
+            | Self::SignupReply(_)
+            | Self::CardReply(_)
+            | Self::PasskeyReply(_) => false,
         }
     }
 
@@ -795,7 +975,10 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::FillReply(_) | Self::SignupReply(_) | Self::CardReply(_) => false,
+            Self::FillReply(_)
+            | Self::SignupReply(_)
+            | Self::CardReply(_)
+            | Self::IdentityReply(_) => false,
         }
     }
 
@@ -877,6 +1060,15 @@ pub struct ForwardedSignup {
 pub struct ForwardedCard {
     pub caller: Caller,
     pub card: CardRequest,
+}
+
+/// What the host passes to the desktop session for an identity: a request it
+/// has checked, and who made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForwardedIdentity {
+    pub caller: Caller,
+    pub identity: IdentityRequest,
 }
 
 /// What the host passes to the desktop session for a passkey: a request it
@@ -1480,5 +1672,66 @@ mod tests {
         };
         assert!(Response::FillReply(fill_reply).answers_signup(&signup));
         assert!(!Response::SignupReply(reply).answers(&request()));
+    }
+
+    #[test]
+    fn identity_request_and_reply_validate_fields_frame_and_redaction() {
+        let json = r#"{"type":"identity_request","version":2,"requestId":"req-id-1","tabId":4,"frameId":0,"documentId":"doc-id","origin":"https://shop.example","fields":["full_name","email","address1","postal_code"]}"#;
+        let Request::IdentityRequest(identity) = Request::read(json.as_bytes()).unwrap() else {
+            panic!("expected IdentityRequest");
+        };
+        assert_eq!(identity.version, IDENTITY_VERSION);
+        assert_eq!(
+            identity.check().unwrap().to_string(),
+            "https://shop.example"
+        );
+        assert!(identity.asks(IdentityField::FullName));
+        assert!(identity.asks(IdentityField::Address1));
+        assert!(!identity.asks(IdentityField::Phone));
+
+        // Empty fields, duplicate fields, subframes, and wrong version are refused.
+        assert_eq!(
+            refused(&json.replace(r#"["full_name","email","address1","postal_code"]"#, "[]")),
+            (Some("req-id-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace(
+                r#"["full_name","email","address1","postal_code"]"#,
+                r#"["email","email"]"#
+            )),
+            (Some("req-id-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace(r#""frameId":0"#, r#""frameId":2"#)),
+            (Some("req-id-1".into()), Refusal::FrameRejected)
+        );
+        assert_eq!(
+            refused(&json.replace(r#""version":2"#, r#""version":1"#)),
+            (Some("req-id-1".into()), Refusal::UnsupportedVersion)
+        );
+
+        let mut values = IdentityValues::default();
+        values.full_name = "Ada Lovelace".into();
+        values.email = "ada@example.test".into();
+        values.address1 = "12 Oak St".into();
+        values.postal_code = "12345".into();
+        let reply = IdentityReply {
+            request_id: "req-id-1".into(),
+            tab_id: 4,
+            frame_id: 0,
+            document_id: "doc-id".into(),
+            origin: "https://shop.example".into(),
+            fields: identity.fields.clone(),
+            identity: values,
+        };
+        let debug = format!("{reply:?}");
+        assert!(!debug.contains("Ada Lovelace"));
+        assert!(!debug.contains("ada@example.test"));
+        assert!(!debug.contains("12 Oak St"));
+        let response = Response::IdentityReply(Box::new(reply));
+        assert!(response.answers_identity(&identity));
+        assert!(!response.answers(&request()));
+        let encoded = serde_json::to_vec(&response).unwrap();
+        assert_eq!(Response::read(&encoded).unwrap(), response);
     }
 }

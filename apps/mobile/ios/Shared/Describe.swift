@@ -24,6 +24,7 @@ func describe(_ error: Error) -> String {
     case .NotForThisPage: return "That login is not saved for this page"
     case .NotALogin: return "Only a login can be filled"
     case .NotACard: return "Only a card can be filled into a card form"
+    case .NotAnIdentity: return "Only an identity can be filled into an identity form"
     case .NotChosen: return "That login was not chosen for this app · choose it on this screen"
     case .NotForThisForm: return "That login is not one this form could be saved into"
     case .InvalidRequester: return "Open Secret Manager cannot tell who asks, so it fills nothing"

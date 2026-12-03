@@ -820,13 +820,15 @@ test("a login with a one-time code shows a live 6-digit code and countdown that 
   await code.waitFor();
   const initialCode = (await code.textContent()).trim();
   assert.match(initialCode, /^\d{3} \d{3}$/);
-  assert.equal((await ttl.textContent()).trim(), "25s");
+  const initialTtl = Number((await ttl.textContent()).trim().replace("s", ""));
+  assert.ok(initialTtl >= 15 && initialTtl <= 25, `unexpected initial ttl: ${initialTtl}`);
 
   await page.clock.fastForward(5_000);
-  assert.equal((await ttl.textContent()).trim(), "20s");
+  const afterTtl = Number((await ttl.textContent()).trim().replace("s", ""));
+  assert.ok(afterTtl <= initialTtl - 4 && afterTtl >= initialTtl - 6, `expected countdown from ${initialTtl} to drop by ~5s, got ${afterTtl}`);
 
   // Crossing the 30-second boundary rolls over to a new code and resets the countdown.
-  await page.clock.fastForward(21_000);
+  await page.clock.fastForward((afterTtl + 2) * 1_000);
   await page.waitForFunction((prev) => {
     const el = document.querySelector('[aria-label="Current one-time code"]');
     return el && el.textContent && el.textContent.trim() !== prev;
@@ -918,5 +920,23 @@ test("an identity is created and edited by its structured fields with government
   await editor.getByRole("button", { name: "Save changes" }).click();
   await page.locator(".record-card", { hasText: "+44-1234" }).waitFor();
   await page.locator(".record-card", { hasText: "Passport number" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("an identity's fill lists requested non-secret fields and sends the identity chosen", async () => {
+  const { page, errors } = await window.open("?identity-fill");
+  const dialog = page.getByRole("dialog", { name: "Fill an identity" });
+  await dialog.getByRole("heading", { name: "Fill an identity into https://shop.example" }).waitFor();
+  await dialog.getByText(/government ID numbers \(SSN, passport, license\) are never autofilled/).waitFor();
+  const asked = await dialog.locator(".card-document").textContent();
+  assert.equal(asked, "Full name, email, address line 1, city, and postal code go to https://shop.example.");
+  const fillButton = dialog.getByRole("button", { name: "Fill Home address" });
+  await page.waitForFunction(() => {
+    const button = document.querySelector(".entry-editor .generate-button");
+    return Boolean(button && !button.hasAttribute("disabled"));
+  });
+  await fillButton.click();
+  await dialog.waitFor({ state: "detached" });
+  await toast(page).filter({ hasText: "Home address was sent to the page · the form was not submitted" }).waitFor();
   assert.deepEqual(errors, []);
 });

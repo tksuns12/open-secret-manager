@@ -39,6 +39,7 @@ import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.Requester
 import org.opensecretmanager.vault.AndroidKeystore
 import org.opensecretmanager.vault.Device
+import org.opensecretmanager.vault.IdentityDraft
 import org.opensecretmanager.vault.ItemDraft
 import org.opensecretmanager.vault.ItemKind
 
@@ -864,9 +865,11 @@ class AutofillTest {
                 File(folder, "vault.sqlite3").outputStream().use { output -> input.copyTo(output) }
             }
         }
-        // The device has them now, and the preferences none.
-        assertTrue(earlier.all.isEmpty())
+        // While locked, the vault's root key is unavailable so earlier choices wait until unlock.
+        assertFalse(earlier.all.isEmpty())
         askToFill("NativeLoginActivity")
+        // Once unlocked, the device has them sealed, and the preferences none.
+        assertTrue(earlier.all.isEmpty())
         find(mine("fill:Mail"))
         assertNull(device.findObject(mine("fill:Bank")))
         find(mine("fill:Mail")).click()
@@ -1367,6 +1370,69 @@ class AutofillTest {
         assertLockedAgain()
     }
 
+    @Test
+    fun aPagesIdentityFormIsFilledWithNonSecretFieldsOnlyAndNeverGovernmentIds() {
+        session.reopenForTests { folder ->
+            BiometricUnlock(context).disable()
+            instrumentation.context.assets.open("cards-vault.sqlite3").use { input ->
+                File(folder, "vault.sqlite3").outputStream().use { output -> input.copyTo(output) }
+            }
+            Device.open(folder.path, AndroidKeystore).use { vault ->
+                vault.unlock(password)
+                vault.createItem(
+                    ItemDraft(
+                        title = "Home shipping",
+                        kind = ItemKind.IDENTITY,
+                        username = "",
+                        url = "",
+                        notes = "",
+                        favorite = false,
+                        tags = emptyList(),
+                        password = null,
+                        oneTimeCodeSecret = null,
+                        card = null,
+                        identity = IdentityDraft(
+                            titlePrefix = "Ms",
+                            firstName = "Ada",
+                            middleName = "",
+                            lastName = "Lovelace",
+                            company = "Analytical Engines",
+                            email = "ada@example.test",
+                            phone = "+44-1234",
+                            address1 = "12 Oak St",
+                            address2 = "Apt 4",
+                            address3 = "",
+                            city = "London",
+                            state = "Greater London",
+                            postalCode = "SW1A 1AA",
+                            country = "United Kingdom",
+                            ssn = "123-45-6789",
+                            passportNumber = "P-987654",
+                            licenseNumber = "DL-55555",
+                        ),
+                    ),
+                )
+            }
+        }
+        StayUnlocked.millisForTests = 60_000L
+        // Locked: offers "unlock to fill an identity", never leaks titles.
+        askToFill("WebLoginActivity", "https://shop.example.test", extras = " --es page identity", entry = IDENTITY_OFFER)
+        assertTrue(find(mine("identity-asks")).text.contains("government ID numbers are never autofilled"))
+        find(mine("fill:Home shipping")).click()
+        // Visible non-secret contact & address fields fill; hidden address2 and
+        // government ID inputs (`passport_number`, `ssn`) remain strictly empty.
+        assertFilled("Ms Ada Lovelace|ada@example.test|+44-1234|12 Oak St|London|SW1A 1AA|United Kingdom|||")
+        assertStillUnlocked()
+
+        // While unlocked, choosing Passport from the autofill list fills only
+        // its non-secret fields (never its Passport number X1234567).
+        val passport = openAndFind(By.text("Passport"), "WebLoginActivity", "https://shop.example.test", extras = " --es page identity")
+        assertNull(device.findObject(By.textContains("X1234567")))
+        passport.click()
+        assertFilled("Ada Owner||||||Iceland|||")
+        assertNull(device.findObject(mine("asker")))
+    }
+
     private companion object {
         const val FIXTURE = "org.opensecretmanager.loginfixture"
 
@@ -1375,6 +1441,9 @@ class AutofillTest {
 
         /** The service's offer under a card form's field. */
         val CARD_OFFER: BySelector = By.text("Open Secret Manager · unlock to fill a card")
+
+        /** The service's offer under an identity contact/address form's field. */
+        val IDENTITY_OFFER: BySelector = By.text("Open Secret Manager · unlock to fill an identity")
 
         /** The service's offer under a sign-up's or a change of password's field. */
         val MAKE: BySelector = By.text("Open Secret Manager · make a strong password")

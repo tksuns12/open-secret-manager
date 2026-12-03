@@ -216,6 +216,22 @@ function respond(request, response) {
     case "/card-frame": return send(cardPage("Card frame", cardFields.split + cardFields.code));
     // One whose number and code are in a frame of a payment provider, another site.
     case "/checkout-elsewhere": return send(cardPage("Checkout, elsewhere", cardFields.holder + cardFields.month + cardFields.year) + `<iframe id="card-frame" src="https://other.test/card-frame" width="400" height="120"></iframe>`);
+    // A shipping/contact identity form with a hidden field and a passport field that must never be filled.
+    case "/shipping": return send(`<!doctype html><meta charset="utf-8"><title>Shipping</title>
+<form id="shipping" action="/submitted" method="post">
+  <input id="id-name" autocomplete="name" placeholder="Full name">
+  <input id="id-email" type="email" autocomplete="email" placeholder="Email">
+  <input id="id-phone" type="tel" autocomplete="tel" placeholder="Phone">
+  <input id="id-address1" autocomplete="address-line1" placeholder="Address">
+  <input id="id-hidden" autocomplete="address-line2" style="width:0;height:0;padding:0;border:0;margin:0">
+  <input id="id-city" autocomplete="address-level2" placeholder="City">
+  <select id="id-state" autocomplete="address-level1"><option value="">State</option><option value="CA">California</option><option value="NY">New York</option></select>
+  <input id="id-postal" autocomplete="postal-code" placeholder="Postal code">
+  <select id="id-country" autocomplete="country"><option value="">Country</option><option value="US">United States</option><option value="GB">United Kingdom</option></select>
+  <input id="id-passport" name="passport_number" placeholder="Passport number">
+  <button type="submit">Continue</button>
+</form>
+<script>window.seen = { submitted: false }; document.getElementById("shipping").addEventListener("submit", () => { window.seen.submitted = true; });</script>`);
     default: response.writeHead(404); response.end();
   }
 }
@@ -290,7 +306,7 @@ export async function start(options = {}) {
   }
 }
 
-async function prepare(closers, { logins = [], cards = [], fakeHost = false, standIn = ["ask"], registerHost = true, forged = false, appHome = null, hostProgram = null, access = false }) {
+async function prepare(closers, { logins = [], cards = [], identities = [], fakeHost = false, standIn = ["ask"], registerHost = true, forged = false, appHome = null, hostProgram = null, access = false }) {
   // Short, because a socket's path has to fit in about a hundred bytes.
   const home = mkdtempSync("/tmp/osm");
   closers.push(() => {
@@ -319,6 +335,10 @@ async function prepare(closers, { logins = [], cards = [], fakeHost = false, sta
   // Cards: [title, cardholder, number, month, year, code].
   for (const [title, ...card] of cards) {
     items[title] = fill("add-card", vault, title, ...card).split(" ")[1];
+  }
+  // Identities: [title, first, last, email, phone, address1, city, state, postal, country, passport].
+  for (const [title, ...identity] of identities) {
+    items[title] = fill("add-identity", vault, title, ...identity).split(" ")[1];
   }
   let app = null;
   if (standIn) {
@@ -450,6 +470,19 @@ const CARD = `(() => {
   return { holder: value("cc-name"), number: value("cc-number") ?? (split.every((part) => part !== null) ? split.join("") : null),
     month: value("cc-month"), year: value("cc-year"), code: value("cc-code"), hidden: value("cc-hidden") };
 })()`;
+const IDENTITY = `({
+  name: document.getElementById("id-name")?.value ?? null,
+  email: document.getElementById("id-email")?.value ?? null,
+  phone: document.getElementById("id-phone")?.value ?? null,
+  address1: document.getElementById("id-address1")?.value ?? null,
+  hidden: document.getElementById("id-hidden")?.value ?? null,
+  city: document.getElementById("id-city")?.value ?? null,
+  state: document.getElementById("id-state")?.value ?? null,
+  postal: document.getElementById("id-postal")?.value ?? null,
+  country: document.getElementById("id-country")?.value ?? null,
+  passport: document.getElementById("id-passport")?.value ?? null,
+  submitted: window.seen?.submitted ?? null,
+})`;
 const INNER = `(location.href === "https://login.test/login" && document.getElementById("password")) ? [document.getElementById("username").value, document.getElementById("password").value] : null`;
 
 async function eventually(what, attempt) {
@@ -559,6 +592,7 @@ async function chromiumWith({ home, accountHome, closers, host, registerHost, fo
         isClosed: () => page.isClosed(),
         form: () => page.evaluate(FORM),
         card: () => page.evaluate(CARD),
+        identity: () => page.evaluate(IDENTITY),
         innerForm: () => eventually("the frame shows the login page", async () => {
           const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
           return frame ? frame.evaluate(INNER).catch(() => null) : null;
@@ -735,6 +769,7 @@ async function firefoxWith({ home, accountHome, closers, host, registerHost, for
         isClosed: () => closed,
         async form() { await here(); return driver.executeScript(`return ${FORM};`); },
         async card() { await here(); return driver.executeScript(`return ${CARD};`); },
+        async identity() { await here(); return driver.executeScript(`return ${IDENTITY};`); },
         async click(selector) { await here(); await driver.findElement(By.css(selector)).click(); },
         async run(expression) { await here(); return driver.executeScript(`return ${expression};`); },
         async runInFrame(expression) {

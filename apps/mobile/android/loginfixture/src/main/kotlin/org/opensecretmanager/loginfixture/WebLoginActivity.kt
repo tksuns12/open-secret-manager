@@ -49,6 +49,7 @@ class WebLoginActivity : Activity() {
             "reordered" -> REORDERED_PAGE
             "card" -> CARD_PAGE
             "card-hidden" -> CARD_HIDDEN_PAGE
+            "identity" -> IDENTITY_PAGE
             "signup" -> SIGNUP_PAGE
             "signup-plain" -> PLAIN_SIGNUP_PAGE
             "change" -> CHANGE_PAGE
@@ -247,6 +248,34 @@ class WebLoginActivity : Activity() {
             </form>
             <script>
               setInterval(() => fixture.reportCode(code.value), 200);
+            </script>
+        """.trimIndent()
+
+        /**
+         * A shipping/contact identity form with visible contact & address
+         * fields, a zero-sized hidden address-line2 field, and visible
+         * government ID fields (`passport_number`, `ssn`) that must never be
+         * autofilled. Reports `name|email|phone|address1|city|postal|country|hidden|passport|ssn`.
+         */
+        val IDENTITY_PAGE = """
+            <!doctype html>
+            <meta name="viewport" content="width=device-width">
+            <style>input { display: block; width: 90%; font-size: 22px; margin: 12px 0; }
+              #hidden { width: 0; height: 0; padding: 0; border: 0; margin: 0; }</style>
+            <form id="shipping">
+              <input id="full_name" autocomplete="name" placeholder="Full name">
+              <input id="email" type="email" autocomplete="email" placeholder="Email">
+              <input id="phone" type="tel" autocomplete="tel" placeholder="Phone">
+              <input id="address1" autocomplete="address-line1" placeholder="Street address">
+              <input id="city" autocomplete="address-level2" placeholder="City">
+              <input id="postal" autocomplete="postal-code" placeholder="Postal code">
+              <input id="country" autocomplete="country-name" placeholder="Country">
+              <input id="hidden" autocomplete="address-line2">
+              <input id="passport" name="passport_number" placeholder="Passport number">
+              <input id="ssn" name="ssn" placeholder="Social security number">
+            </form>
+            <script>
+              setInterval(() => fixture.reportCard([full_name.value, email.value, phone.value, address1.value, city.value, postal.value, country.value, hidden.value, passport.value, ssn.value].join("|")), 200);
             </script>
         """.trimIndent()
     }

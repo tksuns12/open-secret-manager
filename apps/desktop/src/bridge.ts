@@ -122,6 +122,16 @@ let previewCardFill: FillAsked | null = previewAsks("card-fill") ? {
   },
 } : null;
 
+/** With `?identity-fill`: a shipping/contact form asking for non-secret identity fields. */
+let previewIdentityFill: FillAsked | null = previewAsks("identity-fill") ? {
+  requestId: "preview-identity-fill", origin: "https://shop.example", browser: "Chromium", secondsLeft: 120, session: "preview",
+  logins: [], otherLogins: [], notOffered: [],
+  identity: {
+    fields: ["full_name", "email", "address1", "city", "postal_code"],
+    identities: [{ id: "7", title: "Home address" }],
+  },
+} : null;
+
 /** With `?passkey-create` or `?passkey-get`: a page's request for a passkey for example.com. */
 let previewPasskey: FillAsked | null = previewAsks("passkey-create") || previewAsks("passkey-get") ? {
   requestId: "preview-passkey", origin: "https://login.example.com", browser: "Chromium", secondsLeft: 120, session: "preview",
@@ -654,7 +664,7 @@ export const bridge: DesktopBridge = {
   // `?passkey-create`, `?passkey-get`).
   async fillRequest() {
     const invoke = native();
-    return invoke ? ((await invoke("fill_request")) as FillAsked | null) : previewLoginFill ?? previewCardFill ?? previewPasskey;
+    return invoke ? ((await invoke("fill_request")) as FillAsked | null) : previewLoginFill ?? previewCardFill ?? previewIdentityFill ?? previewPasskey;
   },
   async approveFill(requestId, itemId, session) {
     const invoke = native();
@@ -693,6 +703,11 @@ export const bridge: DesktopBridge = {
     if (invoke) { await invoke("approve_card", { requestId, itemId, session }); return; }
     previewCardFill = null;
   },
+  async approveIdentity(requestId, itemId, session) {
+    const invoke = native();
+    if (invoke) { await invoke("approve_identity", { requestId, itemId, session }); return; }
+    previewIdentityFill = null;
+  },
   async approvePasskey(requestId, session, choice) {
     const invoke = native();
     if (invoke) {
@@ -715,6 +730,7 @@ export const bridge: DesktopBridge = {
     if (invoke) { await invoke("deny_fill", { requestId }); return; }
     if (previewLoginFill) { previewLoginFill = null; return; }
     if (previewCardFill) { previewCardFill = null; return; }
+    if (previewIdentityFill) { previewIdentityFill = null; return; }
     if (previewPasskey) { previewPasskey = null; return; }
     throw new Error("preview");
   },

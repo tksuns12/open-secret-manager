@@ -506,7 +506,7 @@ class EditTest {
     @Test
     fun anIdentityIsMadeAndEditedByItsOwnFieldsKeepingSecretsMasked() {
         unlocked()
-        compose.onNodeWithTag("add").performClick()
+        compose.onNodeWithTag("new-item").performClick()
         waitFor("kind-identity")
         compose.onNodeWithTag("kind-identity").performClick()
         compose.onNodeWithTag("edit-title").performTextInput("Travel Passport")

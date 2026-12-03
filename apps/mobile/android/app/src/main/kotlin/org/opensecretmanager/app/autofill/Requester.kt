@@ -82,6 +82,8 @@ sealed interface Requester {
 
         fun of(context: Context, form: CardForm): Requester? = of(context, form.packageName, form.webDomain, form.webScheme)
 
+        fun of(context: Context, form: IdentityForm): Requester? = of(context, form.packageName, form.webDomain, form.webScheme)
+
         internal fun of(context: Context, packageName: String, webDomain: String?, webScheme: String?): Requester? {
             val domain = webDomain?.takeIf { it.isNotBlank() }
             val label = runCatching {

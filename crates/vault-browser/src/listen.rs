@@ -2,7 +2,8 @@ use std::{io, time::Duration};
 
 use osm_browser_link::{
     frame::{self, Body, Prefix},
-    Forwarded, ForwardedCard, ForwardedPasskey, ForwardedSignup, Refusal, Response, Waiting,
+    Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey, ForwardedSignup, Refusal,
+    Response, Waiting,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -65,6 +66,9 @@ pub(crate) async fn converse(mut stream: impl AsyncRead + AsyncWrite + Unpin, de
         (caller, Asked::Signup(signup))
     } else if let Ok(ForwardedCard { caller, card }) = osm_browser_link::read_strict(&body) {
         (caller, Asked::Card(card))
+    } else if let Ok(ForwardedIdentity { caller, identity }) = osm_browser_link::read_strict(&body)
+    {
+        (caller, Asked::Identity(identity))
     } else if let Ok(ForwardedPasskey {
         caller,
         ceremony,

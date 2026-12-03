@@ -11,8 +11,8 @@
 // as the browser reports it; and it reaches a card form's frames of other
 // sites.
 
-import { answers, answersCard, answersPasskey, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type PasskeyRequest, type SignupReply, type SignupRequest } from "./protocol";
-import { isFilled, isFilledCard, isPrepared, type Field, type Prepared, type ToPage } from "./page";
+import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, identityRequest, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type IdentityField, type IdentityReply, type IdentityRequest, type PasskeyRequest, type SignupReply, type SignupRequest } from "./protocol";
+import { isFilled, isFilledCard, isFilledIdentity, isPrepared, type Field, type Prepared, type ToPage } from "./page";
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
 
 /**
@@ -24,6 +24,7 @@ type Waiting = { tabId: number; giveUp: ReturnType<typeof setTimeout> } & (
   | { kind: "login"; request: FillRequest; page: chrome.runtime.Port }
   | { kind: "signup"; request: SignupRequest; page: chrome.runtime.Port }
   | { kind: "card"; request: CardRequest; pages: Map<number, chrome.runtime.Port> }
+  | { kind: "identity"; request: IdentityRequest; page: chrome.runtime.Port; fallbackLogin: boolean }
   | { kind: "passkey"; request: PasskeyRequest; page: chrome.runtime.Port }
 );
 
@@ -56,6 +57,25 @@ const ALL_SITES = ["https://*/*"];
 /** How a card's fields are named to the owner. */
 const CARD_FIELD_NAMES: Record<CardField, string> = {
   number: "number", cardholder: "cardholder's name", expiry: "expiry", expiry_month: "expiry month", expiry_year: "expiry year", security_code: "security code",
+};
+
+/** How an identity's non-secret fields are named to the owner. */
+const IDENTITY_FIELD_NAMES: Record<IdentityField, string> = {
+  full_name: "full name",
+  title_prefix: "prefix",
+  first_name: "first name",
+  middle_name: "middle name",
+  last_name: "last name",
+  company: "company",
+  email: "email",
+  phone: "phone",
+  address1: "address line 1",
+  address2: "address line 2",
+  address3: "address line 3",
+  city: "city",
+  state: "state",
+  postal_code: "postal code",
+  country: "country",
 };
 
 const waiting = new Map<string, Waiting>();
@@ -359,6 +379,25 @@ async function ask(tab: chrome.tabs.Tab) {
     top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
+  if (top.found.fields.includes("password")) {
+    release([0]);
+    begin(requestId, { kind: "login", request: fillRequest(requestId, tabId, top.found.documentId, origin), page: top.port, tabId, giveUp: giveUp(requestId) });
+    top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
+    return;
+  }
+  if (top.found.identity.length > 0) {
+    release([0]);
+    begin(requestId, {
+      kind: "identity",
+      request: identityRequest(requestId, tabId, top.found.documentId, origin, top.found.identity),
+      page: top.port,
+      tabId,
+      fallbackLogin: top.found.fields.length > 0,
+      giveUp: giveUp(requestId),
+    });
+    top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
+    return;
+  }
   if (top.found.fields.length > 0) {
     release([0]);
     begin(requestId, { kind: "login", request: fillRequest(requestId, tabId, top.found.documentId, origin), page: top.port, tabId, giveUp: giveUp(requestId) });
@@ -453,12 +492,12 @@ function fromHost(message: unknown) {
       ? "The page asks for a passkey. Choose in Open Secret Manager how to answer it."
       : request.kind === "signup"
         ? "Waiting for you in Open Secret Manager. Make a strong password or choose a login there."
-        : `Waiting for you in Open Secret Manager. Choose a ${request.kind === "card" ? "card" : "login"} there.`);
+        : `Waiting for you in Open Secret Manager. Choose ${request.kind === "card" ? "a card" : request.kind === "identity" ? "an identity" : "a login"} there.`);
     return;
   }
   if (response.type === "error") {
-    if (request.kind === "signup" && (response.code === "unsupported_message" || response.code === "unsupported_version")) {
-      // Older desktop app that predates signup_request v2: fall back transparently to v1 fill_request.
+    if ((request.kind === "signup" || (request.kind === "identity" && request.fallbackLogin)) && (response.code === "unsupported_message" || response.code === "unsupported_version")) {
+      // Older desktop app that predates signup_request/identity_request v2: fall back transparently to v1 fill_request.
       waiting.delete(response.requestId);
       clearTimeout(request.giveUp);
       const fallbackId = crypto.randomUUID();
@@ -498,6 +537,8 @@ function fromHost(message: unknown) {
     void deliver(request, response, "login");
   } else if (response.type === "card_reply" && request.kind === "card" && answersCard(response, request.request)) {
     void deliverCard(request, response);
+  } else if (response.type === "identity_reply" && request.kind === "identity" && answersIdentity(response, request.request)) {
+    void deliverIdentity(request, response);
   } else if (response.type === "passkey_reply" && request.kind === "passkey" && answersPasskey(response, request.request)) {
     void deliverPasskey(request, response.credential);
   } else {
@@ -603,6 +644,38 @@ async function deliverCard(request: Waiting & { kind: "card" }, reply: CardReply
   const names = (Object.keys(CARD_FIELD_NAMES) as CardField[]).filter((field) => filled.has(field)).map((field) => CARD_FIELD_NAMES[field]);
   if (names.length > 0) finish(request, "filled", `Filled the card's ${listed(names)}. The form was not submitted.`);
   else finish(request, "problem", "The card form is gone. Nothing was filled.");
+}
+
+/** Puts the owner's non-secret identity fields into the top-level document that asked. */
+async function deliverIdentity(request: Waiting & { kind: "identity" }, reply: IdentityReply) {
+  const { tabId, origin, documentId, fields: asked } = request.request;
+  if (await originNow(tabId) !== origin || await documentIn(tabId, 0) !== documentId) {
+    finish(request, "problem", "The page changed before the identity arrived. Nothing was filled.");
+    return;
+  }
+  const filled = await new Promise<IdentityField[]>((resolve) => {
+    const timer = setTimeout(() => resolve([]), PAGE_ANSWERS_WITHIN_MS);
+    const done = (fields: IdentityField[]) => { clearTimeout(timer); resolve(fields); };
+    request.page.onDisconnect.addListener(() => done([]));
+    request.page.onMessage.addListener((message: unknown) => {
+      if (isFilledIdentity(message)) done(message.fields.filter((field) => asked.includes(field)));
+    });
+    try {
+      request.page.postMessage({
+        type: "fill_identity",
+        documentId: reply.documentId,
+        origin: reply.origin,
+        identity: reply.identity,
+      } satisfies ToPage);
+    } catch {
+      done([]);
+    }
+  });
+  const names = (Object.keys(IDENTITY_FIELD_NAMES) as IdentityField[])
+    .filter((field) => filled.includes(field))
+    .map((field) => IDENTITY_FIELD_NAMES[field]);
+  if (names.length > 0) finish(request, "filled", `Filled the identity's ${listed(names)}. The form was not submitted.`);
+  else finish(request, "problem", "The identity form is gone. Nothing was filled.");
 }
 
 /** Hands the page the credential, if access is still granted and the tab still shows a page of the origin that asked. */

@@ -24,7 +24,8 @@ use std::{
 };
 
 use osm_browser_link::{
-    endpoint, CardField, Ceremony, Origin, CHROMIUM_EXTENSION_IDS, FIREFOX_EXTENSION_ID, HOST_NAME,
+    endpoint, CardField, Ceremony, IdentityField, Origin, CHROMIUM_EXTENSION_IDS,
+    FIREFOX_EXTENSION_ID, HOST_NAME,
 };
 use osm_vault_browser::{bind, serve, Config, Desk, Refused};
 use osm_vault_core::{passkey::UserVerification, ItemKind, Vault};
@@ -678,6 +679,22 @@ pub struct CardAsked {
     pub(crate) cards: Vec<FillCard>,
 }
 
+/// An identity the owner may choose for a browser fill. No government IDs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillIdentity {
+    pub(crate) id: String,
+    title: String,
+}
+
+/// What an identity's request asks.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityAsked {
+    fields: Vec<IdentityField>,
+    pub(crate) identities: Vec<FillIdentity>,
+}
+
 /// A passkey the owner may sign in with, and the login it is on. Its key is
 /// not here.
 #[derive(Serialize)]
@@ -756,6 +773,8 @@ pub struct FillAsked {
     pub(crate) not_offered: Vec<NotOffered>,
     /// For a card form instead of a login form.
     pub(crate) card: Option<CardAsked>,
+    /// For an identity contact/address form instead of a login form.
+    pub(crate) identity: Option<IdentityAsked>,
     /// For a page's request for a passkey.
     pub(crate) passkey: Option<PasskeyAsked>,
     /// For a sign-up or change-password form.
@@ -846,7 +865,10 @@ pub async fn fill_request(
     state.browser.note_shown(&choices.request_id);
     let (other_logins, not_offered) = match vault.as_ref() {
         Some(vault)
-            if choices.session.is_some() && choices.card.is_none() && choices.passkey.is_none() =>
+            if choices.session.is_some()
+                && choices.card.is_none()
+                && choices.identity.is_none()
+                && choices.passkey.is_none() =>
         {
             (
                 other_logins(vault, &choices.origin, &choices.logins),
@@ -873,6 +895,17 @@ pub async fn fill_request(
                 title: item.title,
                 brand: item.brand,
                 ending: item.card_ending,
+            })
+            .collect(),
+    });
+    let identity = choices.identity.map(|identity| IdentityAsked {
+        fields: identity.fields,
+        identities: identity
+            .identities
+            .into_iter()
+            .map(|item| FillIdentity {
+                id: item.id,
+                title: item.title,
             })
             .collect(),
     });
@@ -919,6 +952,7 @@ pub async fn fill_request(
         other_logins,
         not_offered,
         card,
+        identity,
         passkey,
         sign_up,
         request_id: choices.request_id,
@@ -1158,6 +1192,43 @@ pub async fn approve_card<R: Runtime>(
                 Refused::NotForThisPage => CommandError {
                     code: "not_a_card",
                     message: "that item is not a card that can be filled".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+    }
+    step_back(&app, &request_id);
+    Ok(())
+}
+
+/// The owner chose an identity for the waiting identity request, as
+/// [`approve_card`] a card. Government ID numbers are never sent.
+#[tauri::command]
+pub async fn approve_identity<R: Runtime>(
+    request_id: String,
+    item_id: String,
+    session: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the identity was sent".into(),
+    };
+    {
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        state
+            .browser
+            .desk
+            .approve_identity(&request_id, &item_id, session, vault)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_an_identity",
+                    message: "that item is not an identity that can be filled".into(),
                 },
                 Refused::Vault(error) => error.into(),
             })?;

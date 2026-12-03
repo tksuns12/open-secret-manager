@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { answers, answersCard, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
+import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, IDENTITY_VERSION, identityRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type IdentityReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
 import { outcomeOf } from "./passkey.ts";
 
 test("only an https page has an origin to ask for", () => {
@@ -242,5 +242,50 @@ test("sign-up requests and replies enforce exact matching and strict fields", ()
   const loginRep: FillReply = { ...signupRep, type: "fill_reply" };
   assert.equal(answersSignup(loginRep, asked), true);
   assert.equal(readResponse({ ...signupRep, extra: true }), null);
+});
+
+test("identity requests and replies enforce exact matching and strict non-secret fields", () => {
+  const asked = identityRequest("id-1", 5, "doc-id", "https://shop.example", ["full_name", "email", "address1", "postal_code"]);
+  assert.deepEqual(asked, {
+    type: "identity_request",
+    version: IDENTITY_VERSION,
+    requestId: "id-1",
+    tabId: 5,
+    frameId: 0,
+    documentId: "doc-id",
+    origin: "https://shop.example",
+    fields: ["full_name", "email", "address1", "postal_code"],
+  });
+  const idRep: IdentityReply = {
+    type: "identity_reply",
+    requestId: "id-1",
+    tabId: 5,
+    frameId: 0,
+    documentId: "doc-id",
+    origin: "https://shop.example",
+    fields: ["full_name", "email", "address1", "postal_code"],
+    identity: {
+      fullName: "Ada Lovelace",
+      titlePrefix: "",
+      firstName: "",
+      middleName: "",
+      lastName: "",
+      company: "",
+      email: "ada@example.test",
+      phone: "",
+      address1: "12 Oak St",
+      address2: "",
+      address3: "",
+      city: "",
+      state: "",
+      postalCode: "12345",
+      country: "",
+    },
+  };
+  assert.deepEqual(readResponse(idRep), idRep);
+  assert.equal(answersIdentity(idRep, asked), true);
+  assert.equal(answersIdentity({ ...idRep, origin: "https://evil.example" }, asked), false);
+  assert.equal(answersIdentity({ ...idRep, fields: ["full_name", "email", "address1"] }, asked), false);
+  assert.equal(readResponse({ ...idRep, extra: true }), null);
 });
 

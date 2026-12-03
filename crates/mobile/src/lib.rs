@@ -73,6 +73,8 @@ pub enum MobileError {
     NotALogin,
     #[error("that item is not a card")]
     NotACard,
+    #[error("that item is not an identity")]
+    NotAnIdentity,
     /// The login was not chosen for the app that asks, which is filled only
     /// one the owner chose for it.
     #[error("that login was not chosen for this app")]
@@ -1192,6 +1194,34 @@ impl std::fmt::Debug for CardFill {
     }
 }
 
+/// What fills an identity contact/address form on a phone: ONLY non-secret
+/// contact and address fields. Government identification numbers (SSN,
+/// passport, license) are never included here.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IdentityFill {
+    pub full_name: String,
+    pub title_prefix: String,
+    pub first_name: String,
+    pub middle_name: String,
+    pub last_name: String,
+    pub company: String,
+    pub email: String,
+    pub phone: String,
+    pub address1: String,
+    pub address2: String,
+    pub address3: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+}
+
+impl std::fmt::Debug for IdentityFill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IdentityFill { .. }")
+    }
+}
+
 /// A login that what a form submitted could be saved into: one that form
 /// could be filled with, under the username it had.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1558,6 +1588,19 @@ impl Device {
     /// meant.
     pub fn fill_card(&self, id: String) -> Result<CardFill, MobileError> {
         self.tokio.block_on(self.inner.fill_card(&id))
+    }
+
+    /// The identities an identity contact/address form is offered: every
+    /// identity not in conflict, for any app or page.
+    pub fn offer_identities(&self) -> Result<Vec<ItemSummary>, MobileError> {
+        self.tokio.block_on(self.inner.offer_identities())
+    }
+
+    /// Non-secret contact and address fields of the identity the owner chose;
+    /// government ID numbers (SSN, passport, license) are never included.
+    /// Refused for non-identity items and conflicted identities.
+    pub fn fill_identity(&self, id: String) -> Result<IdentityFill, MobileError> {
+        self.tokio.block_on(self.inner.fill_identity(&id))
     }
 
     /// For saving what a form of `requester` submitted: the logins it could

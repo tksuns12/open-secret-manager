@@ -130,6 +130,10 @@ do {
     let passportDetail = try device.item(id: passportId)
     check(passportDetail.identity?.firstName == "Ada" && passportDetail.identity?.hasPassportNumber == true, "an identity is made here with structured fields")
     check(try device.field(id: passportId, name: "Passport number") == "P-987654", "an identity's passport number is copied via field()")
+    check(try device.offerIdentities().map { $0.id } == [passportId], "an identity form is offered the identities")
+    let filledIdentity = try device.fillIdentity(id: passportId)
+    check(filledIdentity.fullName == "Dr Ada Lovelace" && filledIdentity.email == "ada@example.test" && filledIdentity.city == "London", "an identity fills non-secret contact and address fields")
+    check(fails({ _ = try device.fillIdentity(id: "fixture-bank") }) { if case .NotAnIdentity = $0 { true } else { false } }, "a login is refused by fillIdentity")
     try device.deleteItem(id: passportId, revision: passportDetail.revision)
     // A card is made here, by its own fields, and listed without its number.
     var card = draft

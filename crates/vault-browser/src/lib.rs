@@ -20,6 +20,7 @@ mod listen;
 mod tests;
 
 pub use desk::{
-    CardChoices, Choices, Config, Desk, HoldsPasskey, PasskeyChoices, Refused, SignUpChoices,
+    CardChoices, Choices, Config, Desk, HoldsPasskey, IdentityChoices, PasskeyChoices, Refused,
+    SignUpChoices,
 };
 pub use listen::{bind, serve, Bound};

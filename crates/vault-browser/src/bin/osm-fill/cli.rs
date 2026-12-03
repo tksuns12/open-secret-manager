@@ -60,6 +60,28 @@ async fn run(args: &[String]) -> CliResult {
             vault.put(item)?;
             Ok(())
         }
+        ["add-identity", vault, title, first, last, email, phone, address1, city, state, postal, country, passport] =>
+        {
+            let mut vault = unlock(vault)?;
+            let mut item = Item::new(*title);
+            item.kind = osm_vault_core::ItemKind::Identity;
+            let opt = |value: &str| (!value.is_empty() && value != "-").then(|| value.to_owned());
+            let mut change = osm_vault_core::identity::IdentityChange::default();
+            change.first_name = opt(first);
+            change.last_name = opt(last);
+            change.email = opt(email);
+            change.phone = opt(phone);
+            change.address1 = opt(address1);
+            change.city = opt(city);
+            change.state = opt(state);
+            change.postal_code = opt(postal);
+            change.country = opt(country);
+            change.passport_number = opt(passport);
+            change.apply_to(&mut item);
+            println!("ADDED {}", item.id);
+            vault.put(item)?;
+            Ok(())
+        }
         ["serve", vault, socket, options @ ..] => {
             let socket = match *socket {
                 "-" => endpoint::socket_path().ok_or("this account has no data folder")?,
@@ -99,6 +121,13 @@ enum Decide {
     First,
     Deny,
     Ask,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApproveKind {
+    Login,
+    Card,
+    Identity,
 }
 
 /// The passkeys the vault holds, by site and credential ID, while it is
@@ -224,10 +253,11 @@ impl Owner {
             }
             return Ok(());
         };
-        let offered = match (&choices.card, &choices.passkey) {
-            (Some(card), _) => card.cards.len(),
-            (_, Some(passkey)) if passkey.ceremony == Ceremony::Get => passkey.passkeys.len(),
-            (_, Some(passkey)) => passkey.logins.len(),
+        let offered = match (&choices.card, &choices.identity, &choices.passkey) {
+            (Some(card), _, _) => card.cards.len(),
+            (_, Some(identity), _) => identity.identities.len(),
+            (_, _, Some(passkey)) if passkey.ceremony == Ceremony::Get => passkey.passkeys.len(),
+            (_, _, Some(passkey)) => passkey.logins.len(),
             _ => choices.logins.len(),
         };
         println!(
@@ -239,9 +269,28 @@ impl Owner {
                 Some(_) => offered.to_string(),
                 None => "locked".into(),
             },
-            match (&choices.card, &choices.passkey, choices.sign_up) {
-                (Some(card), _, _) => format!(" card {}", card.frames.len()),
-                (_, Some(passkey), _) => format!(
+            match (
+                &choices.card,
+                &choices.identity,
+                &choices.passkey,
+                choices.sign_up
+            ) {
+                (Some(card), _, _, _) => format!(" card {}", card.frames.len()),
+                (_, Some(identity), _, _) => {
+                    let fields: Vec<String> = identity
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            serde_json::to_value(field)
+                                .unwrap_or_default()
+                                .as_str()
+                                .unwrap_or("?")
+                                .to_owned()
+                        })
+                        .collect();
+                    format!(" identity {}", fields.join(","))
+                }
+                (_, _, Some(passkey), _) => format!(
                     " passkey {} {} {}",
                     match passkey.ceremony {
                         Ceremony::Create => "create",
@@ -250,7 +299,7 @@ impl Owner {
                     passkey.rp_id,
                     format!("{:?}", passkey.verification).to_lowercase()
                 ),
-                (_, _, Some(sign_up)) => format!(
+                (_, _, _, Some(sign_up)) => format!(
                     " signup {} {}",
                     sign_up.max_length,
                     if sign_up.has_current_password {
@@ -300,6 +349,11 @@ impl Owner {
                 println!("CARD {} {}", item.id, item.title);
             }
         }
+        if let Some(identity) = &choices.identity {
+            for item in &identity.identities {
+                println!("IDENTITY {} {}", item.id, item.title);
+            }
+        }
         self.shown = now;
         if let Some(passkey) = choices.passkey.clone() {
             match (self.decide, choices.session) {
@@ -319,17 +373,24 @@ impl Owner {
             }
             return Ok(());
         }
-        let first = match &choices.card {
-            Some(card) => card.cards.first().map(|item| (item.id.clone(), true)),
-            None => choices
+        let first = match (&choices.card, &choices.identity) {
+            (Some(card), _) => card
+                .cards
+                .first()
+                .map(|item| (item.id.clone(), ApproveKind::Card)),
+            (_, Some(identity)) => identity
+                .identities
+                .first()
+                .map(|item| (item.id.clone(), ApproveKind::Identity)),
+            _ => choices
                 .logins
                 .first()
-                .map(|login| (login.id.clone(), false)),
+                .map(|login| (login.id.clone(), ApproveKind::Login)),
         };
         match (self.decide, choices.session) {
             (Decide::Deny, _) => self.deny(desk),
             (Decide::First, Some(_)) => match first {
-                Some((item, card)) => self.approve(desk, &choices, &item, card),
+                Some((item, kind)) => self.approve(desk, &choices, &item, kind),
                 None => self.deny(desk),
             },
             _ => {}
@@ -339,13 +400,18 @@ impl Owner {
 
     fn command(&mut self, desk: &Arc<Desk>, line: &str) -> CliResult {
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [command @ ("approve" | "approve-card"), item] => {
+            [command @ ("approve" | "approve-card" | "approve-identity"), item] => {
                 match desk.choices(Some(&self.vault))? {
                     // The choice is made under the unlock the request was last
                     // printed under, as the owner's would be.
                     Some(mut choices) => {
                         choices.session = self.shown.as_ref().and_then(|(_, session)| *session);
-                        self.approve(desk, &choices, item, *command == "approve-card");
+                        let kind = match *command {
+                            "approve-card" => ApproveKind::Card,
+                            "approve-identity" => ApproveKind::Identity,
+                            _ => ApproveKind::Login,
+                        };
+                        self.approve(desk, &choices, item, kind);
                     }
                     None => println!("REFUSED not-pending"),
                 }
@@ -493,12 +559,19 @@ impl Owner {
         }
     }
 
-    fn approve(&mut self, desk: &Arc<Desk>, choices: &Choices, item: &str, card: bool) {
+    fn approve(&mut self, desk: &Arc<Desk>, choices: &Choices, item: &str, kind: ApproveKind) {
         let request = &choices.request_id;
-        let outcome = match choices.session {
-            Some(session) if card => desk.approve_card(request, item, session, &self.vault),
-            Some(session) => desk.approve(request, item, session, &self.vault),
-            None => Err(Refused::Locked),
+        let outcome = match (choices.session, kind) {
+            (Some(session), ApproveKind::Card) => {
+                desk.approve_card(request, item, session, &self.vault)
+            }
+            (Some(session), ApproveKind::Identity) => {
+                desk.approve_identity(request, item, session, &self.vault)
+            }
+            (Some(session), ApproveKind::Login) => {
+                desk.approve(request, item, session, &self.vault)
+            }
+            (None, _) => Err(Refused::Locked),
         };
         match outcome {
             Ok(()) => {

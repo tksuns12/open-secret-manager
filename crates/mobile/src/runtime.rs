@@ -35,7 +35,7 @@ use zeroize::Zeroizing;
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
     CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail,
-    IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
+    IdentityFill, IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
     IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
     PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth,
     RebasedEdit, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
@@ -992,6 +992,18 @@ impl Runtime {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         fill::fill_card(vault, id)
+    }
+
+    pub(crate) async fn offer_identities(&self) -> Result<Vec<ItemSummary>, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        fill::offer_identities(vault)
+    }
+
+    pub(crate) async fn fill_identity(&self, id: &str) -> Result<IdentityFill, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        fill::fill_identity(vault, id)
     }
 
     pub(crate) async fn save_candidates_for(

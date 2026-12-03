@@ -31,7 +31,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use osm_vault_core::{Item, ItemKind, Origin, Vault, LOCAL_SEAL_MAGIC};
 use zeroize::Zeroizing;
 
-use crate::{CardFill, FillCredentials, ItemDraft, ItemSummary, MobileError, SaveCandidate};
+use crate::{
+    CardFill, FillCredentials, IdentityFill, ItemDraft, ItemSummary, MobileError, SaveCandidate,
+};
 
 /// Who asks for a fill or a save, as the phone's system names it: the app
 /// works it out from what the system vouches for, never from what the
@@ -338,6 +340,55 @@ pub(crate) fn fill_card(vault: &Vault, id: &str) -> Result<CardFill, MobileError
         expiry_month: field(card::EXPIRY_MONTH),
         expiry_year: field(card::EXPIRY_YEAR),
         security_code: field(card::SECURITY_CODE),
+    })
+}
+
+/// Every identity not in conflict: any requester may be offered them.
+pub(crate) fn offer_identities(vault: &Vault) -> Result<Vec<ItemSummary>, MobileError> {
+    Ok(vault
+        .list()?
+        .into_iter()
+        .filter(|item| item.kind == ItemKind::Identity && !item.conflict)
+        .map(Into::into)
+        .collect())
+}
+
+/// Non-secret contact and address fields of identity `id`; government ID
+/// numbers (SSN, passport, license) are never returned. Refused for non-identity
+/// items and conflicted identities.
+pub(crate) fn fill_identity(vault: &Vault, id: &str) -> Result<IdentityFill, MobileError> {
+    use osm_vault_core::identity;
+    let found = vault.get(id)?;
+    if found.item.kind != ItemKind::Identity {
+        return Err(MobileError::NotAnIdentity);
+    }
+    if found.conflict {
+        return Err(MobileError::InConflict);
+    }
+    let field = |name: &str| {
+        found
+            .item
+            .custom_fields
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    Ok(IdentityFill {
+        full_name: identity::full_name(&found.item).unwrap_or_default(),
+        title_prefix: field(identity::TITLE),
+        first_name: field(identity::FIRST_NAME),
+        middle_name: field(identity::MIDDLE_NAME),
+        last_name: field(identity::LAST_NAME),
+        company: field(identity::COMPANY),
+        email: field(identity::EMAIL),
+        phone: field(identity::PHONE),
+        address1: field(identity::ADDRESS_1),
+        address2: field(identity::ADDRESS_2),
+        address3: field(identity::ADDRESS_3),
+        city: field(identity::CITY),
+        state: field(identity::STATE),
+        postal_code: field(identity::POSTAL_CODE),
+        country: field(identity::COUNTRY),
     })
 }
 

@@ -57,6 +57,15 @@ class VaultAutofillService : AutofillService() {
             if (Requester.of(this, card) == null) callback.onSuccess(null) else offerCards(request, card, callback)
             return
         }
+        // An identity contact/address form (never hijacking a password login form unless focused).
+        val identity = structure?.let(IdentityForm::parse)
+        if (identity != null &&
+            identity.packageName != packageName &&
+            (form == null || identity.focused || (form.password == null && form.newPasswords.isEmpty() && identity.fields.size >= 2))
+        ) {
+            if (Requester.of(this, identity) == null) callback.onSuccess(null) else offerIdentities(request, identity, callback)
+            return
+        }
         if (form == null) {
             callback.onSuccess(null)
             return
@@ -207,6 +216,50 @@ class VaultAutofillService : AutofillService() {
         @Suppress("DEPRECATION")
         return Dataset.Builder(presentation).apply {
             card.fields.forEach { setValue(it.id, null) }
+            if (inline != null && Build.VERSION.SDK_INT >= 30) setInlinePresentation(inline)
+            setAuthentication(sender)
+        }.build()
+    }
+
+    /**
+     * Offers identities for a contact/address form: while locked, "unlock to
+     * fill an identity"; while unlocked, non-conflicted identities by title.
+     * Government ID numbers are never autofilled.
+     */
+    private fun offerIdentities(request: FillRequest, identity: IdentityForm, callback: FillCallback) {
+        val strip = if (Build.VERSION.SDK_INT >= 30) request.inlineSuggestionsRequest?.let { Strip(this, it) } else null
+        session().offeredIdentities { identities ->
+            val response = FillResponse.Builder()
+            val offers = mutableListOf<Dataset>()
+            val add = { title: String, subtitle: String?, inStrip: String, item: String? ->
+                val inline = if (Build.VERSION.SDK_INT >= 30) strip?.entry(offers.size, inStrip, subtitle) else null
+                offers += identityOffer(identity, entry(this, title, subtitle), inline, item)
+            }
+            if (identities == null) {
+                add("Open Secret Manager · unlock to fill an identity", null, "Unlock to fill", null)
+            } else {
+                val listed = if (Build.VERSION.SDK_INT >= 30 && strip != null) minOf(MAX_LOGINS, strip.room - 1) else MAX_LOGINS
+                identities.take(listed.coerceAtLeast(0)).forEach { add(it.title, "Identity", it.title, it.id) }
+                if (identities.isEmpty()) add("Open Secret Manager · no identity saved", null, "No identity saved", null)
+                else add("Open Secret Manager…", null, "Open Secret Manager…", null)
+            }
+            offers.forEach(response::addDataset)
+            callback.onSuccess(response.build())
+        }
+    }
+
+    private fun identityOffer(identity: IdentityForm, presentation: RemoteViews, inline: InlinePresentation?, item: String?): Dataset {
+        val intent = Intent(this, IdentityFillActivity::class.java).putExtras(identity.toBundle())
+        item?.let { intent.putExtra(IdentityFillActivity.ITEM, it) }
+        val sender = PendingIntent.getActivity(
+            this,
+            requests.incrementAndGet(),
+            intent,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE,
+        ).intentSender
+        @Suppress("DEPRECATION")
+        return Dataset.Builder(presentation).apply {
+            identity.fields.forEach { setValue(it.id, null) }
             if (inline != null && Build.VERSION.SDK_INT >= 30) setInlinePresentation(inline)
             setAuthentication(sender)
         }.build()

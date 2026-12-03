@@ -439,6 +439,12 @@ export type FillCardChoice = { id: string; title: string; brand: string | null; 
 /** A document of the page that a card's fields would go to: the page itself, or a frame in it. */
 export type FillCardDocument = { origin: string; page: boolean; fields: CardFieldName[] };
 
+/** What a non-secret field of an identity form asks for, as the extension names it. */
+export type IdentityFieldName = "full_name" | "title_prefix" | "first_name" | "middle_name" | "last_name" | "company" | "email" | "phone" | "address1" | "address2" | "address3" | "city" | "state" | "postal_code" | "country";
+
+/** An identity the owner may choose for a browser fill. */
+export type FillIdentityChoice = { id: string; title: string };
+
 /** A passkey the owner may sign in with, and the login it is on: its key is not here. */
 export type FillPasskey = { itemId: string; title: string; credentialId: string; userName: string; userDisplayName: string };
 
@@ -505,6 +511,8 @@ export type FillAsked = {
   notOffered: FillNotOffered[];
   /** For a card form: where each of the card's fields would go, and every card. */
   card?: { documents: FillCardDocument[]; cards: FillCardChoice[] } | null;
+  /** For an identity contact/address form: which non-secret fields it asks for, and every identity. */
+  identity?: { fields: IdentityFieldName[]; identities: FillIdentityChoice[] } | null;
   /** For a page's request for a passkey. */
   passkey?: PasskeyAsked | null;
   /** For a sign-up or change-password form. */
@@ -644,6 +652,7 @@ export type DesktopBridge = {
   /** Updates the password of an existing login saved for the waiting page's exact origin and sends it to the page. */
   approveUpdatePassword: (requestId: string, itemId: string, session: string, password: string) => Promise<void>;
   approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
+  approveIdentity: (requestId: string, itemId: string, session: string) => Promise<void>;
   /** Makes or uses the passkey a page asked for, as the owner chose; the owner is verified on the way when the site asks. */
   approvePasskey: (requestId: string, session: string, choice: PasskeyChoice) => Promise<void>;
   /** Leaves a page's request for a passkey to the browser's own passkeys. */

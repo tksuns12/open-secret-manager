@@ -12,8 +12,9 @@ use osm_browser_link::{
     endpoint,
     frame::{self, Prefix},
     Caller, CardField, CardFrame, CardRequest, Ceremony, FillRequest, Forwarded, ForwardedCard,
-    ForwardedPasskey, ForwardedSignup, PasskeyRequest, Refusal, Response, SignupRequest, Waiting,
-    CARD_VERSION, CHROMIUM_EXTENSION_IDS, CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID,
+    ForwardedIdentity, ForwardedPasskey, ForwardedSignup, IdentityField, IdentityRequest,
+    PasskeyRequest, Refusal, Response, SignupRequest, Waiting, CARD_VERSION,
+    CHROMIUM_EXTENSION_IDS, CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID, IDENTITY_VERSION,
     PASSKEY_VERSION, SIGNUP_VERSION, VERSION,
 };
 use osm_vault_core::{Item, ItemKind, Vault};
@@ -1390,5 +1391,104 @@ fn signup_request_creates_updates_and_preserves_origin_boundaries() {
             "Rotated!Pass#2026"
         );
         assert_eq!(vault.history(&existing_id).unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn identity_request_releases_only_asked_non_secret_fields_and_never_government_ids() {
+    let dir = folder();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let (mut vault, _) = Vault::create(&vault_path, PASSWORD).unwrap();
+
+    let site_login = login("Site", "https://shop.example.org/login");
+    let login_id = site_login.id.clone();
+    vault.put(site_login).unwrap();
+
+    let mut home = Item::new("Home address");
+    home.kind = ItemKind::Identity;
+    let mut change = osm_vault_core::identity::IdentityChange::default();
+    change.first_name = Some("Ada".into());
+    change.last_name = Some("Lovelace".into());
+    change.email = Some("ada@example.test".into());
+    change.phone = Some("+44-1234".into());
+    change.address1 = Some("12 Oak St".into());
+    change.city = Some("London".into());
+    change.postal_code = Some("SW1A 1AA".into());
+    change.ssn = Some("123-45-6789".into());
+    change.passport_number = Some("P-987654".into());
+    change.license_number = Some("DL-55555".into());
+    change.apply_to(&mut home);
+    let identity_id = home.id.clone();
+    vault.put(home).unwrap();
+    drop(vault);
+
+    let app = shell(dir.path(), dir.path(), None);
+    let handle = app.handle().clone();
+
+    let req = ForwardedIdentity {
+        caller: Caller::Chromium(format!("chrome-extension://{CHROMIUM_STORE_EXTENSION_ID}/")),
+        identity: IdentityRequest {
+            version: IDENTITY_VERSION,
+            request_id: "id-fill-1".into(),
+            tab_id: 5,
+            frame_id: 0,
+            document_id: "doc-id-1".into(),
+            origin: "https://shop.example.org".into(),
+            fields: vec![
+                IdentityField::FullName,
+                IdentityField::Email,
+                IdentityField::Address1,
+                IdentityField::PostalCode,
+            ],
+        },
+    };
+
+    tauri::async_runtime::block_on(async move {
+        browser::start(&handle);
+        unlock(&handle).await;
+
+        let mut host = Host::bring(dir.path(), &req).await;
+        assert_eq!(host.next().await, waiting("id-fill-1"));
+        let shown = asked(&handle, "id-fill-1").await;
+        let offered = shown.identity.as_ref().expect("expected IdentityAsked");
+        assert_eq!(offered.identities.len(), 1);
+        assert_eq!(offered.identities[0].id, identity_id);
+
+        // A login cannot answer an identity request.
+        let refused = browser::approve_identity(
+            "id-fill-1".into(),
+            login_id,
+            shown.session.clone().unwrap(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "not_an_identity");
+
+        // Approving the identity sends ONLY asked fields, leaves unasked empty, and never leaks government IDs.
+        browser::approve_identity(
+            "id-fill-1".into(),
+            identity_id,
+            shown.session.clone().unwrap(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::IdentityReply(reply)) = host.answer().await else {
+            panic!("expected IdentityReply");
+        };
+        assert_eq!(reply.identity.full_name, "Ada Lovelace");
+        assert_eq!(reply.identity.email, "ada@example.test");
+        assert_eq!(reply.identity.address1, "12 Oak St");
+        assert_eq!(reply.identity.postal_code, "SW1A 1AA");
+        // Unasked fields stay empty.
+        assert_eq!(reply.identity.phone, "");
+        assert_eq!(reply.identity.city, "");
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert!(!wire.contains("123-45-6789"));
+        assert!(!wire.contains("P-987654"));
+        assert!(!wire.contains("DL-55555"));
     });
 }
