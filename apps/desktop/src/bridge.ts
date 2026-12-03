@@ -859,15 +859,15 @@ export const bridge: DesktopBridge = {
   },
   async appVersion() {
     const invoke = native();
-    return invoke ? String(await invoke("app_version")) : "0.1.8";
+    return invoke ? String(await invoke("app_version")) : "0.1.9";
   },
   async checkForUpdates() {
     const invoke = native();
     if (invoke) return (await invoke("check_for_updates")) as UpdateCheck;
     if (previewAsks("update-available")) {
-      return { current: "0.1.8", latest: "0.1.9", available: true, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.9", publishedAt: "2026-12-03" };
+      return { current: "0.1.9", latest: "0.1.10", available: true, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.10", publishedAt: "2026-12-04" };
     }
-    return { current: "0.1.8", latest: "0.1.8", available: false, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.8", publishedAt: "2026-12-02" };
+    return { current: "0.1.9", latest: "0.1.9", available: false, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.9", publishedAt: "2026-12-03" };
   },
   async copyReleaseUrl(url) {
     const invoke = native();
