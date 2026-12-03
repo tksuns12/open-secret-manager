@@ -43,6 +43,7 @@ struct FillView: View {
     }
 
     private var navigationTitle: String {
+        if model.generating { return "Make a strong password" }
         if model.passkeyCreate != nil { return "Save a passkey" }
         if model.passkeySignIn != nil { return model.passkeyOnly ? "Sign in with a passkey" : "Sign in" }
         if model.saving != nil { return "Save a login" }
@@ -71,7 +72,9 @@ struct FillView: View {
                     onBiometrics: model.unlockWithBiometrics
                 )
             case .unlocked:
-                if model.passkeyCreate != nil {
+                if model.generating {
+                    GenerateLoginChoices(model: model)
+                } else if model.passkeyCreate != nil {
                     PasskeyCreateChoices(model: model)
                 } else if model.passkeySignIn != nil {
                     PasskeySignInChoices(model: model)
@@ -134,6 +137,13 @@ private struct Logins: View {
                     detail: "A login is offered only on the site it was saved for: over https, on the same host and port."
                 )
                 .accessibilityIdentifier("no-logins")
+            }
+            if !model.oneTimeCode, model.requester.asked != nil {
+                Button { model.startGenerating() } label: {
+                    Label("Make a strong password", systemImage: "key.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("make-strong-password")
             }
             Rows(logins: model.offered, onChoose: model.fill)
             if let all = model.all {
@@ -263,6 +273,11 @@ private struct InsertChoices: View {
             } else {
                 Text("Choose an item, then what of it goes into the field: a card's number, a password, or another. Insert it only where you mean it to go.")
                     .font(.callout)
+                Button { model.startGenerating() } label: {
+                    Label("Make a strong password", systemImage: "key.fill")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("make-strong-password")
                 TextField("Search", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .textInputAutocapitalization(.never)
@@ -498,6 +513,113 @@ private struct PasskeySignInChoices: View {
                     Logins(model: model)
                 }
             }
+        }
+    }
+}
+
+/// Generates a strong password (or passphrase) using the owner's saved
+/// generator preferences, saves it into a new login or updates an existing
+/// login for this requester, and immediately fills it into the form.
+private struct GenerateLoginChoices: View {
+    @ObservedObject var model: FillModel
+    @State private var title: String?
+    @State private var username = ""
+    @State private var password = Generator.generate()
+    @State private var optionsOpen = false
+
+    private var titleBinding: Binding<String> {
+        Binding(get: { title ?? model.suggestedTitle }, set: { title = $0 })
+    }
+
+    private var existingUsernames: [String] {
+        var seen: Set<String> = []
+        return model.offered.map(\.username).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Password").font(.caption).foregroundStyle(.secondary)
+                Text(password)
+                    .font(.body.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("generated-password")
+                HStack(spacing: 12) {
+                    Button("Make another") { password = Generator.generate() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("regenerate")
+                    Button(optionsOpen ? "Close options" : "Options") { optionsOpen.toggle() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("generator-open")
+                }
+            }
+            if optionsOpen {
+                GeneratorOptions { password = Generator.generate() }
+            }
+            if !model.inserting {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Username").font(.caption).foregroundStyle(.secondary)
+                    TextField("Username (optional)", text: $username)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("generate-username")
+                    if !existingUsernames.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(existingUsernames, id: \.self) { account in
+                                    Button(account) { username = account }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityIdentifier("account:\(account)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !model.generateCandidates.isEmpty {
+                Divider()
+                Text("Update a login").font(.headline)
+                ForEach(model.generateCandidates, id: \.id) { candidate in
+                    let label = candidate.username.isEmpty
+                        ? "Update the password of \(candidate.title) & fill"
+                        : "Update the password of \(candidate.title) (\(candidate.username)) & fill"
+                    Button(label) { model.updateAndFill(candidate, username: username, password: password) }
+                        .buttonStyle(.bordered)
+                        .disabled(password.isEmpty || model.busy != nil)
+                        .accessibilityIdentifier("generate-update:\(candidate.title)")
+                }
+            }
+            Divider()
+            Text(model.generateCandidates.isEmpty ? "Save as a new login" : "Or save as a new login").font(.headline)
+            TextField("Title", text: titleBinding)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("generate-title")
+            Text(whereOffered).font(.caption).foregroundStyle(.secondary)
+            Button(model.inserting ? "Save & insert" : "Save & fill") {
+                model.saveAndFillNew(title: titleBinding.wrappedValue, username: username, password: password)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(titleBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || model.busy != nil)
+            .accessibilityIdentifier("generate-save-fill")
+            Button("Back", action: model.stopGenerating)
+                .buttonStyle(.bordered)
+                .disabled(model.busy != nil)
+                .accessibilityIdentifier("generate-back")
+        }
+        .task(id: "\(username)\0\(password)") {
+            await model.refreshGenerateCandidates(username: username, password: password)
+        }
+    }
+
+    private var whereOffered: String {
+        switch model.requester {
+        case let .origins(origins):
+            "Saved before filling so it is never lost. Offered on \(origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? "this site") only."
+        case let .app(_, name):
+            "Saved before filling so it is never lost. Offered to \(name) again, and to no other app."
+        case .refused, .unnamed:
+            "Saved before filling so it is never lost. This app does not say which site it belongs to: to fill it later, you choose it, warned."
         }
     }
 }

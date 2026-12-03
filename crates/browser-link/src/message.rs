@@ -18,6 +18,14 @@ pub const CARD_VERSION: u32 = 2;
 /// card's: an app from before refuses it by its type.
 pub const PASSKEY_VERSION: u32 = 2;
 
+/// The protocol version of a sign-up / new-password request: an older app
+/// refuses it by its type (`unsupported_message`), and the extension falls
+/// back to a version 1 `fill_request`.
+pub const SIGNUP_VERSION: u32 = 2;
+
+/// Upper bound on a new-password field's reported `maxlength` hint.
+pub const MAX_PASSWORD_LENGTH_HINT: u32 = 1024;
+
 /// The most documents of a tab one card request may name.
 const MAX_FRAMES: usize = 8;
 
@@ -130,6 +138,50 @@ impl FillRequest {
             return Err(Refusal::UnsupportedVersion);
         }
         if !is_id(&self.request_id) || !is_id(&self.document_id) || self.tab_id < 0 {
+            return Err(Refusal::InvalidMessage);
+        }
+        if self.frame_id != 0 {
+            return Err(Refusal::FrameRejected);
+        }
+        Origin::parse(&self.origin).ok_or(Refusal::OriginRejected)
+    }
+}
+
+/// Asks for a login or a freshly generated strong password to be filled into
+/// a sign-up or change-password form in one document of one tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignupRequest {
+    pub version: u32,
+    /// Chosen by the extension, at random, for this one request.
+    pub request_id: String,
+    pub tab_id: i64,
+    /// Always 0, the page itself: frames inside a page are not filled.
+    pub frame_id: i64,
+    /// Names the document the request was made in; a navigation makes
+    /// another.
+    pub document_id: String,
+    /// The page's origin, as the browser reports it for the tab.
+    pub origin: String,
+    /// Smallest positive `maxlength` reported by the form's new-password
+    /// fields, or 0 if none declares one (capped at [`MAX_PASSWORD_LENGTH_HINT`]).
+    pub max_length: u32,
+    /// Whether the form also contains a current-password field (change-password form).
+    pub has_current_password: bool,
+}
+
+impl SignupRequest {
+    /// Checks everything that can be checked without a vault and returns
+    /// the page's origin.
+    pub fn check(&self) -> Result<Origin, Refusal> {
+        if self.version != SIGNUP_VERSION {
+            return Err(Refusal::UnsupportedVersion);
+        }
+        if !is_id(&self.request_id)
+            || !is_id(&self.document_id)
+            || self.tab_id < 0
+            || self.max_length > MAX_PASSWORD_LENGTH_HINT
+        {
             return Err(Refusal::InvalidMessage);
         }
         if self.frame_id != 0 {
@@ -302,6 +354,7 @@ pub struct Cancel {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     FillRequest(FillRequest),
+    SignupRequest(SignupRequest),
     Cancel(Cancel),
     CardRequest(CardRequest),
     PasskeyCreate(PasskeyRequest),
@@ -428,6 +481,7 @@ impl Request {
         }
         let version = match field("type").and_then(serde_json::Value::as_str) {
             Some("fill_request" | "cancel") => VERSION,
+            Some("signup_request") => SIGNUP_VERSION,
             Some("card_request") => CARD_VERSION,
             Some("passkey_create" | "passkey_get") => PASSKEY_VERSION,
             Some(_) => return Err(refuse(Refusal::UnsupportedMessage)),
@@ -441,6 +495,9 @@ impl Request {
         match &request {
             Self::FillRequest(fill) => {
                 fill.check().map_err(refuse)?;
+            }
+            Self::SignupRequest(signup) => {
+                signup.check().map_err(refuse)?;
             }
             Self::CardRequest(card) => {
                 card.check().map_err(refuse)?;
@@ -489,6 +546,16 @@ impl FillReply {
             && self.document_id == request.document_id
             && self.origin == request.origin
     }
+
+    /// Whether this login reply answers a [`SignupRequest`] (e.g., filling an
+    /// existing login into a change-password form's current-password field).
+    pub fn answers_signup(&self, request: &SignupRequest) -> bool {
+        self.request_id == request.request_id
+            && self.tab_id == request.tab_id
+            && self.frame_id == request.frame_id
+            && self.document_id == request.document_id
+            && self.origin == request.origin
+    }
 }
 
 impl Drop for FillReply {
@@ -501,6 +568,53 @@ impl Drop for FillReply {
 impl fmt::Debug for FillReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FillReply")
+            .field("request_id", &self.request_id)
+            .field("tab_id", &self.tab_id)
+            .field("frame_id", &self.frame_id)
+            .field("document_id", &self.document_id)
+            .field("origin", &self.origin)
+            .field("credentials", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// A newly created or updated login's credentials for a sign-up or
+/// change-password form, targeting the page's new-password fields (and
+/// username when non-empty).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignupReply {
+    pub request_id: String,
+    pub tab_id: i64,
+    pub frame_id: i64,
+    pub document_id: String,
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl SignupReply {
+    /// Whether this is a reply to exactly `request`: the same request, tab,
+    /// frame, document, and origin.
+    pub fn answers(&self, request: &SignupRequest) -> bool {
+        self.request_id == request.request_id
+            && self.tab_id == request.tab_id
+            && self.frame_id == request.frame_id
+            && self.document_id == request.document_id
+            && self.origin == request.origin
+    }
+}
+
+impl Drop for SignupReply {
+    fn drop(&mut self) {
+        self.username.zeroize();
+        self.password.zeroize();
+    }
+}
+
+impl fmt::Debug for SignupReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignupReply")
             .field("request_id", &self.request_id)
             .field("tab_id", &self.tab_id)
             .field("frame_id", &self.frame_id)
@@ -616,6 +730,7 @@ impl Failure {
 pub enum Response {
     Waiting(Waiting),
     FillReply(FillReply),
+    SignupReply(SignupReply),
     Error(Failure),
     CardReply(CardReply),
     PasskeyReply(PasskeyReply),
@@ -641,6 +756,21 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
+            Self::SignupReply(_) | Self::CardReply(_) | Self::PasskeyReply(_) => false,
+        }
+    }
+
+    /// As [`Response::answers`], for a sign-up / new-password request.
+    /// Accepts either a [`SignupReply`] (new/updated password for new-password
+    /// fields) or a [`FillReply`] (existing login for a current-password field).
+    pub fn answers_signup(&self, request: &SignupRequest) -> bool {
+        match self {
+            Self::Waiting(waiting) => waiting.request_id == request.request_id,
+            Self::SignupReply(reply) => reply.answers(request),
+            Self::FillReply(reply) => reply.answers_signup(request),
+            Self::Error(failure) => {
+                failure.request_id.as_deref() == Some(request.request_id.as_str())
+            }
             Self::CardReply(_) | Self::PasskeyReply(_) => false,
         }
     }
@@ -653,7 +783,7 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::FillReply(_) | Self::PasskeyReply(_) => false,
+            Self::FillReply(_) | Self::SignupReply(_) | Self::PasskeyReply(_) => false,
         }
     }
 
@@ -665,7 +795,7 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::FillReply(_) | Self::CardReply(_) => false,
+            Self::FillReply(_) | Self::SignupReply(_) | Self::CardReply(_) => false,
         }
     }
 
@@ -729,6 +859,15 @@ impl Caller {
 pub struct Forwarded {
     pub caller: Caller,
     pub request: FillRequest,
+}
+
+/// What the host passes to the desktop session for a sign-up or
+/// change-password form: a request it has checked, and who made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForwardedSignup {
+    pub caller: Caller,
+    pub signup: SignupRequest,
 }
 
 /// What the host passes to the desktop session for a card: a request it
@@ -1285,5 +1424,61 @@ mod tests {
             1
         ))
         .is_err());
+    }
+
+    #[test]
+    fn signup_request_and_reply_enforce_bounds_and_redaction() {
+        let json = r#"{"type":"signup_request","version":2,"requestId":"req-signup-1","tabId":9,"frameId":0,"documentId":"doc-1","origin":"https://signup.example","maxLength":32,"hasCurrentPassword":false}"#;
+        let Request::SignupRequest(signup) = Request::read(json.as_bytes()).unwrap() else {
+            panic!("expected SignupRequest");
+        };
+        assert_eq!(signup.version, SIGNUP_VERSION);
+        assert_eq!(signup.max_length, 32);
+        assert!(!signup.has_current_password);
+        assert_eq!(
+            signup.check().unwrap().to_string(),
+            "https://signup.example"
+        );
+
+        // Wrong version, non-zero frame, and over-limit maxLength are refused.
+        assert_eq!(
+            refused(&json.replace(r#""version":2"#, r#""version":1"#)),
+            (Some("req-signup-1".into()), Refusal::UnsupportedVersion)
+        );
+        assert_eq!(
+            refused(&json.replace(r#""frameId":0"#, r#""frameId":1"#)),
+            (Some("req-signup-1".into()), Refusal::FrameRejected)
+        );
+        assert_eq!(
+            refused(&json.replace(r#""maxLength":32"#, r#""maxLength":1025"#)),
+            (Some("req-signup-1".into()), Refusal::InvalidMessage)
+        );
+
+        let reply = SignupReply {
+            request_id: "req-signup-1".into(),
+            tab_id: 9,
+            frame_id: 0,
+            document_id: "doc-1".into(),
+            origin: "https://signup.example".into(),
+            username: "new@example".into(),
+            password: "super-secret-password".into(),
+        };
+        let debug = format!("{reply:?}");
+        assert!(!debug.contains("super-secret-password"));
+        assert!(!debug.contains("new@example"));
+        assert!(Response::SignupReply(reply.clone()).answers_signup(&signup));
+        // A regular FillReply also answers a SignupRequest (e.g. current-password fill),
+        // while a SignupReply never answers a plain v1 FillRequest.
+        let fill_reply = FillReply {
+            request_id: "req-signup-1".into(),
+            tab_id: 9,
+            frame_id: 0,
+            document_id: "doc-1".into(),
+            origin: "https://signup.example".into(),
+            username: "alice".into(),
+            password: "old-password".into(),
+        };
+        assert!(Response::FillReply(fill_reply).answers_signup(&signup));
+        assert!(!Response::SignupReply(reply).answers(&request()));
     }
 }

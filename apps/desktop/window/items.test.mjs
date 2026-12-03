@@ -592,6 +592,48 @@ test("a page with no exact login lets the owner create and fill a new login for 
   assert.deepEqual(errors, []);
 });
 
+test("a sign-up page opens directly to strong password generation and respects maxlength", async () => {
+  const { page, errors } = await window.open("?signup-fill&max=14");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.getByRole("heading", { name: "Make a strong password for https://newsite.example" }).waitFor();
+  await page.waitForFunction(() => {
+    const input = document.querySelector('[role="dialog"] input[aria-label="Password"]');
+    return input && input.value.length === 14;
+  });
+  await dialog.getByText(/This field takes at most 14 characters, so the password has 14\./).waitFor();
+  await dialog.getByLabel("User name").fill("signup@newsite.example");
+  await dialog.getByRole("button", { name: "Save & fill" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await toast(page).filter({ hasText: "newsite.example was saved and sent to the page · the form was not submitted" }).waitFor();
+  await page.locator(".entry-row", { hasText: "newsite.example" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("a sign-up field shorter than 8 characters refuses weak auto-generation", async () => {
+  const { page, errors } = await window.open("?signup-fill&max=6");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.getByText("This field takes at most 6 characters").waitFor();
+  await dialog.getByText(/will not generate a password shorter than 8 characters/).waitFor();
+  assert.equal(await dialog.getByLabel("Password").inputValue(), "");
+  assert.equal(await dialog.getByRole("button", { name: "Generate" }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a change-password page lets the owner generate and update an existing login", async () => {
+  const { page, errors } = await window.open("?signup-change-fill");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.getByText(/password change form/i).waitFor();
+  await dialog.getByRole("button", { name: "Make a strong password for https://github.com" }).click();
+  await page.waitForFunction(() => {
+    const input = document.querySelector('[role="dialog"] input[aria-label="Password"]');
+    return input && input.value.length >= 8;
+  });
+  await dialog.getByRole("button", { name: /Update password of GitHub \(northstar-labs\) & fill/ }).click();
+  await dialog.waitFor({ state: "detached" });
+  await toast(page).filter({ hasText: "Updated GitHub and sent the new password · the form was not submitted" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("a card's fill says where each of its fields goes and sends the card chosen", async () => {
   const { page, errors } = await window.open("?card-fill");
   const dialog = page.getByRole("dialog", { name: "Fill a card" });

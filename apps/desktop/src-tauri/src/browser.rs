@@ -730,6 +730,16 @@ pub struct OtherLogin {
     pub(crate) has_totp: bool,
 }
 
+/// Hints from a browser sign-up or change-password form.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUpAsked {
+    /// Smallest positive `maxlength` declared by the new-password fields (0 = unset).
+    max_length: u32,
+    /// True when the form also has a current-password field.
+    has_current_password: bool,
+}
+
 /// What the owner is asked.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -748,6 +758,8 @@ pub struct FillAsked {
     pub(crate) card: Option<CardAsked>,
     /// For a page's request for a passkey.
     pub(crate) passkey: Option<PasskeyAsked>,
+    /// For a sign-up or change-password form.
+    pub(crate) sign_up: Option<SignUpAsked>,
 }
 
 /// Logins whose address would have the page's origin if it were written
@@ -897,6 +909,10 @@ pub async fn fill_request(
         user_display_name: asked.user_display_name,
         owner_check: osm_desktop_session::can_check_owner(),
     });
+    let sign_up = choices.sign_up.map(|asked| SignUpAsked {
+        max_length: asked.max_length,
+        has_current_password: asked.has_current_password,
+    });
     Ok(Some(FillAsked {
         session: choices.session.map(|session| session.to_string()),
         logins: choices.logins.iter().map(fill_login).collect(),
@@ -904,6 +920,7 @@ pub async fn fill_request(
         not_offered,
         card,
         passkey,
+        sign_up,
         request_id: choices.request_id,
         origin: choices.origin,
         browser: choices.browser,
@@ -1066,6 +1083,49 @@ pub async fn approve_new_login<R: Runtime>(
     let _ = app.emit("vault-changed", ());
     step_back(&app, &request_id);
     Ok(created_id)
+}
+
+/// The owner generated a new strong password for an existing login saved for
+/// the waiting page's exact origin, updating it in the vault before filling.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn approve_update_password<R: Runtime>(
+    request_id: String,
+    item_id: String,
+    session: String,
+    password: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    let password = Zeroizing::new(password);
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the password was saved".into(),
+    };
+    {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        state
+            .browser
+            .desk
+            .approve_update_password(&request_id, &item_id, session, vault, &password)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_for_this_page",
+                    message: "that item is not an editable login for this page".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+        state.rows_seen.keep_up(vault);
+    }
+    crate::network::schedule_sync(&app);
+    let _ = app.emit("vault-changed", ());
+    step_back(&app, &request_id);
+    Ok(())
 }
 
 /// The owner chose a card for the waiting card's request, as

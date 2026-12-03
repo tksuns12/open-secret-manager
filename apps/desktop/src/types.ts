@@ -435,6 +435,14 @@ export type FillOtherLogin = FillLogin & {
   sameSite: boolean;
 };
 
+/** Hints from a browser sign-up or change-password form. */
+export type SignUpAsked = {
+  /** Smallest positive `maxlength` declared by the new-password fields (0 = unset). */
+  maxLength: number;
+  /** True when the form also has a current-password field. */
+  hasCurrentPassword: boolean;
+};
+
 /** A request from a browser extension that waits for the owner. */
 export type FillAsked = {
   requestId: string;
@@ -454,6 +462,8 @@ export type FillAsked = {
   card?: { documents: FillCardDocument[]; cards: FillCardChoice[] } | null;
   /** For a page's request for a passkey. */
   passkey?: PasskeyAsked | null;
+  /** For a sign-up or change-password form. */
+  signUp?: SignUpAsked | null;
 };
 
 export type BrowserInfo = {
@@ -586,6 +596,8 @@ export type DesktopBridge = {
   approveFillOther: (requestId: string, itemId: string, session: string) => Promise<boolean>;
   /** Saves a brand-new login for the waiting page's exact origin and sends its credentials to the page. */
   approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string) => Promise<string>;
+  /** Updates the password of an existing login saved for the waiting page's exact origin and sends it to the page. */
+  approveUpdatePassword: (requestId: string, itemId: string, session: string, password: string) => Promise<void>;
   approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
   /** Makes or uses the passkey a page asked for, as the owner chose; the owner is verified on the way when the site asks. */
   approvePasskey: (requestId: string, session: string, choice: PasskeyChoice) => Promise<void>;

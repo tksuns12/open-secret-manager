@@ -178,6 +178,36 @@ function respond(request, response) {
     case "/both": return send(loginForm("Outer form") + `<iframe id="inner" src="https://login.test/login" width="400" height="200"></iframe>`);
     // A form that asks for the user name only.
     case "/name-first": return send(`<!doctype html><title>Name first</title><form id="login"><input id="username" name="email" type="email" autocomplete="username"><button type="submit">Next</button></form><script>window.seen = { submitted: false }; document.getElementById("login").addEventListener("submit", () => { window.seen.submitted = true; });</script>`);
+    // A sign-up form with new-password + confirm-password and a maxlength cap.
+    case "/signup": return send(`<!doctype html><meta charset="utf-8"><title>Sign up</title>
+<form id="login" action="/submitted" method="post">
+  <input id="username" name="email" type="email" autocomplete="username">
+  <input id="password" name="password" type="password" autocomplete="new-password" maxlength="24">
+  <input id="confirm" name="confirm_password" type="password" autocomplete="new-password" maxlength="32">
+  <button id="submit" type="submit">Create account</button>
+</form>
+<script>
+  window.seen = { events: [], submitted: false };
+  for (const input of document.querySelectorAll("input")) {
+    for (const kind of ["input", "change"]) input.addEventListener(kind, () => window.seen.events.push(kind + ":" + input.id));
+  }
+  document.getElementById("login").addEventListener("submit", () => { window.seen.submitted = true; });
+</script>`);
+    // A change-password form with current-password + new-password + confirm-password.
+    case "/change-password": return send(`<!doctype html><meta charset="utf-8"><title>Change password</title>
+<form id="login" action="/submitted" method="post">
+  <input id="current" name="current_password" type="password" autocomplete="current-password">
+  <input id="password" name="new_password" type="password" autocomplete="new-password">
+  <input id="confirm" name="confirm_password" type="password">
+  <button id="submit" type="submit">Update password</button>
+</form>
+<script>
+  window.seen = { events: [], submitted: false };
+  for (const input of document.querySelectorAll("input")) {
+    for (const kind of ["input", "change"]) input.addEventListener(kind, () => window.seen.events.push(kind + ":" + input.id));
+  }
+  document.getElementById("login").addEventListener("submit", () => { window.seen.submitted = true; });
+</script>`);
     case "/submitted": return send(`<!doctype html><title>Submitted</title>`);
     // A checkout page with its card form in the page itself.
     case "/checkout": return send(cardPage("Checkout", Object.entries(cardFields).filter(([name]) => name !== "split").map(([, field]) => field).join("")));
@@ -402,7 +432,9 @@ async function browse({ home, accountHome, closers, fakeHost, hostProgram, regis
 /** Run in a page: what its form holds and what its scripts noticed. */
 const FORM = `({
   username: document.getElementById("username")?.value ?? null,
+  current: document.getElementById("current")?.value ?? null,
   password: document.getElementById("password")?.value ?? null,
+  confirm: document.getElementById("confirm")?.value ?? null,
   events: window.seen?.events ?? [],
   submitted: window.seen?.submitted ?? null,
   address: location.href,
@@ -736,6 +768,12 @@ async function firefoxWith({ home, accountHome, closers, host, registerHost, for
     },
     async press({ handle }, which) {
       await driver.switchTo().window(handle);
+      await inChrome(async () => {
+        await driver.executeScript("for (const panel of document.querySelectorAll('panel[panelopen=\"true\"], #customizationui-widget-panel')) { if (panel.state && panel.state !== 'closed') panel.hidePopup(); }");
+      });
+      await eventually("any earlier extension popup is closed", () => inChrome(() => driver.executeScript(
+        "return [...document.querySelectorAll('panel[panelopen=\"true\"], #customizationui-widget-panel')].every((panel) => !panel.state || panel.state === 'closed');",
+      )));
       await inChrome(async () => { await driver.findElement(By.css(`#${button(which)} ${ACTION}`)).click(); });
     },
     async status({ handle }, which) {

@@ -11,7 +11,7 @@
 // as the browser reports it; and it reaches a card form's frames of other
 // sites.
 
-import { answers, answersCard, answersPasskey, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type PasskeyRequest } from "./protocol";
+import { answers, answersCard, answersPasskey, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type PasskeyRequest, type SignupReply, type SignupRequest } from "./protocol";
 import { isFilled, isFilledCard, isPrepared, type Field, type Prepared, type ToPage } from "./page";
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
 
@@ -22,6 +22,7 @@ import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passke
  */
 type Waiting = { tabId: number; giveUp: ReturnType<typeof setTimeout> } & (
   | { kind: "login"; request: FillRequest; page: chrome.runtime.Port }
+  | { kind: "signup"; request: SignupRequest; page: chrome.runtime.Port }
   | { kind: "card"; request: CardRequest; pages: Map<number, chrome.runtime.Port> }
   | { kind: "passkey"; request: PasskeyRequest; page: chrome.runtime.Port }
 );
@@ -339,6 +340,25 @@ async function ask(tab: chrome.tabs.Tab) {
     for (const port of pages.values()) port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
+  if (top.found.newPassword !== null) {
+    release([0]);
+    begin(requestId, {
+      kind: "signup",
+      request: signupRequest(
+        requestId,
+        tabId,
+        top.found.documentId,
+        origin,
+        top.found.newPassword.maxLength,
+        top.found.newPassword.hasCurrent,
+      ),
+      page: top.port,
+      tabId,
+      giveUp: giveUp(requestId),
+    });
+    top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
+    return;
+  }
   if (top.found.fields.length > 0) {
     release([0]);
     begin(requestId, { kind: "login", request: fillRequest(requestId, tabId, top.found.documentId, origin), page: top.port, tabId, giveUp: giveUp(requestId) });
@@ -431,10 +451,27 @@ function fromHost(message: unknown) {
   if (response.type === "waiting") {
     show(request.tabId, "waiting", request.kind === "passkey"
       ? "The page asks for a passkey. Choose in Open Secret Manager how to answer it."
-      : `Waiting for you in Open Secret Manager. Choose a ${request.kind === "card" ? "card" : "login"} there.`);
+      : request.kind === "signup"
+        ? "Waiting for you in Open Secret Manager. Make a strong password or choose a login there."
+        : `Waiting for you in Open Secret Manager. Choose a ${request.kind === "card" ? "card" : "login"} there.`);
     return;
   }
   if (response.type === "error") {
+    if (request.kind === "signup" && (response.code === "unsupported_message" || response.code === "unsupported_version")) {
+      // Older desktop app that predates signup_request v2: fall back transparently to v1 fill_request.
+      waiting.delete(response.requestId);
+      clearTimeout(request.giveUp);
+      const fallbackId = crypto.randomUUID();
+      request.page.onDisconnect.addListener(() => end(fallbackId, "none", "", true));
+      begin(fallbackId, {
+        kind: "login",
+        request: fillRequest(fallbackId, request.request.tabId, request.request.documentId, request.request.origin),
+        page: request.page,
+        tabId: request.tabId,
+        giveUp: giveUp(fallbackId),
+      });
+      return;
+    }
     if (request.kind === "passkey") {
       // A request the owner turned down, deferred to the browser, or let run
       // out is not asked again at once: the site may not nag across subdomains.
@@ -454,7 +491,11 @@ function fromHost(message: unknown) {
   waiting.delete(response.requestId);
   clearTimeout(request.giveUp);
   if (response.type === "fill_reply" && request.kind === "login" && answers(response, request.request)) {
-    void deliver(request, response);
+    void deliver(request, response, "login");
+  } else if (response.type === "signup_reply" && request.kind === "signup" && answersSignup(response, request.request)) {
+    void deliver(request, response, "new_password");
+  } else if (response.type === "fill_reply" && request.kind === "signup" && answersSignup(response, request.request)) {
+    void deliver(request, response, "login");
   } else if (response.type === "card_reply" && request.kind === "card" && answersCard(response, request.request)) {
     void deliverCard(request, response);
   } else if (response.type === "passkey_reply" && request.kind === "passkey" && answersPasskey(response, request.request)) {
@@ -486,7 +527,11 @@ async function originNow(tabId: number): Promise<string | null> {
 }
 
 /** Puts the owner's choice into the page, if the page is still the one that asked. */
-async function deliver(request: Waiting & { kind: "login" }, reply: FillReply) {
+async function deliver(
+  request: Waiting & ({ kind: "login" } | { kind: "signup" }),
+  reply: FillReply | SignupReply,
+  target: "login" | "new_password",
+) {
   const { tabId, origin } = request.request;
   if (await originNow(tabId) !== origin || await documentIn(tabId, 0) !== request.request.documentId) {
     finish(request, "problem", "The page changed before the login arrived. Nothing was filled.");
@@ -499,7 +544,14 @@ async function deliver(request: Waiting & { kind: "login" }, reply: FillReply) {
     // Only an answer that names fields of a form, each once, is believed.
     request.page.onMessage.addListener((message: unknown) => { if (isFilled(message)) done(message.fields); });
     try {
-      request.page.postMessage({ type: "fill", documentId: reply.documentId, origin: reply.origin, username: reply.username, password: reply.password } satisfies ToPage);
+      request.page.postMessage({
+        type: "fill",
+        documentId: reply.documentId,
+        origin: reply.origin,
+        username: reply.username,
+        password: reply.password,
+        target,
+      } satisfies ToPage);
     } catch {
       done([]);
     }

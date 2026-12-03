@@ -19,5 +19,7 @@ mod listen;
 #[cfg(test)]
 mod tests;
 
-pub use desk::{CardChoices, Choices, Config, Desk, HoldsPasskey, PasskeyChoices, Refused};
+pub use desk::{
+    CardChoices, Choices, Config, Desk, HoldsPasskey, PasskeyChoices, Refused, SignUpChoices,
+};
 pub use listen::{bind, serve, Bound};

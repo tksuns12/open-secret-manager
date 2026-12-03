@@ -55,6 +55,10 @@ function answer(request) {
     case "exit": return process.exit(0);
     // Says nothing more: the request stays waiting.
     case "silent": return;
+    // Older desktop app that predates signup_request v2: refuses signup_request, answers v1 fill_request.
+    case "older-app":
+      if (request.type === "signup_request") return send({ type: "error", requestId, code: "unsupported_message" });
+      return send(good);
     default: throw new Error(`unknown mode ${mode}`);
   }
 }
@@ -67,7 +71,7 @@ process.stdin.on("data", (chunk) => {
     const message = JSON.parse(buffered.subarray(4, 4 + length).toString());
     buffered = buffered.subarray(4 + length);
     log(JSON.stringify(message));
-    if (message.type === "fill_request") answer(message);
+    if (message.type === "fill_request" || message.type === "signup_request") answer(message);
   }
 });
 process.stdin.on("end", () => { log("closed"); process.exit(0); });

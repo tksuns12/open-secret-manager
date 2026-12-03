@@ -1482,6 +1482,7 @@ pub fn run() {
             browser::approve_fill,
             browser::approve_fill_other,
             browser::approve_new_login,
+            browser::approve_update_password,
             browser::approve_card,
             browser::approve_passkey,
             browser::use_browser_passkey,

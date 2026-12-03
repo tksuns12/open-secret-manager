@@ -12,9 +12,9 @@ use osm_browser_link::{
     endpoint,
     frame::{self, Prefix},
     Caller, CardField, CardFrame, CardRequest, Ceremony, FillRequest, Forwarded, ForwardedCard,
-    ForwardedPasskey, PasskeyRequest, Refusal, Response, Waiting, CARD_VERSION,
-    CHROMIUM_EXTENSION_IDS, CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID, PASSKEY_VERSION,
-    VERSION,
+    ForwardedPasskey, ForwardedSignup, PasskeyRequest, Refusal, Response, SignupRequest, Waiting,
+    CARD_VERSION, CHROMIUM_EXTENSION_IDS, CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID,
+    PASSKEY_VERSION, SIGNUP_VERSION, VERSION,
 };
 use osm_vault_core::{Item, ItemKind, Vault};
 use tauri::{
@@ -1272,5 +1272,123 @@ fn fill_reports_totp_and_auto_copies_when_enabled() {
         .unwrap();
         assert!(!copied);
         assert!(matches!(host.answer().await, Some(Response::FillReply(_))));
+    });
+}
+
+#[test]
+fn signup_request_creates_updates_and_preserves_origin_boundaries() {
+    let dir = folder();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let (mut vault, _) = Vault::create(&vault_path, PASSWORD).unwrap();
+
+    let existing = login("Account", "https://signup.example.org/login");
+    let existing_id = existing.id.clone();
+    vault.put(existing).unwrap();
+    let other_site = login("Other", "https://other.example.org/login");
+    let other_id = other_site.id.clone();
+    vault.put(other_site).unwrap();
+    drop(vault);
+
+    let app = shell(dir.path(), dir.path(), None);
+    let handle = app.handle().clone();
+
+    let signup_req =
+        |id: &str, origin: &str, max_length: u32, has_current_password: bool| ForwardedSignup {
+            caller: Caller::Chromium(format!("chrome-extension://{CHROMIUM_STORE_EXTENSION_ID}/")),
+            signup: SignupRequest {
+                version: SIGNUP_VERSION,
+                request_id: id.into(),
+                tab_id: 4,
+                frame_id: 0,
+                document_id: format!("document-of-{id}"),
+                origin: origin.into(),
+                max_length,
+                has_current_password,
+            },
+        };
+
+    tauri::async_runtime::block_on(async move {
+        browser::start(&handle);
+        unlock(&handle).await;
+
+        // 1. Pure sign-up request exposes sign_up hints and sends SignupReply on approve_new_login.
+        let mut host = Host::bring(
+            dir.path(),
+            &signup_req("su-1", "https://fresh.example.org", 20, false),
+        )
+        .await;
+        assert_eq!(host.next().await, waiting("su-1"));
+        let shown = asked(&handle, "su-1").await;
+        assert!(shown.sign_up.is_some());
+        let created_id = browser::approve_new_login(
+            "su-1".into(),
+            shown.session.clone().unwrap(),
+            "Fresh".into(),
+            "new@fresh.example".into(),
+            "Generated!Pass#2026".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::SignupReply(reply)) = host.answer().await else {
+            panic!("expected SignupReply for signup approve_new_login");
+        };
+        assert_eq!(reply.origin, "https://fresh.example.org");
+        assert_eq!(reply.username, "new@fresh.example");
+        assert_eq!(reply.password, "Generated!Pass#2026");
+
+        // 2. Change-password request refuses updating a login from another origin,
+        //    succeeds for the matching exact-origin login, preserves history, and sends SignupReply.
+        let mut host = Host::bring(
+            dir.path(),
+            &signup_req("su-2", "https://signup.example.org", 0, true),
+        )
+        .await;
+        assert_eq!(host.next().await, waiting("su-2"));
+        let shown = asked(&handle, "su-2").await;
+        assert_eq!(shown.logins.len(), 1);
+        assert_eq!(shown.logins[0].id, existing_id);
+        let refused = browser::approve_update_password(
+            "su-2".into(),
+            other_id,
+            shown.session.clone().unwrap(),
+            "Rotated!Pass#2026".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "not_for_this_page");
+
+        browser::approve_update_password(
+            "su-2".into(),
+            existing_id.clone(),
+            shown.session.clone().unwrap(),
+            "Rotated!Pass#2026".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::SignupReply(reply)) = host.answer().await else {
+            panic!("expected SignupReply for approve_update_password");
+        };
+        assert_eq!(reply.username, "Account@example.test");
+        assert_eq!(reply.password, "Rotated!Pass#2026");
+
+        // Verify the vault stored both items and kept the old password in history.
+        let state = handle.state::<AppState>();
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().unwrap();
+        assert_eq!(
+            vault.get(&created_id).unwrap().item.password,
+            "Generated!Pass#2026"
+        );
+        assert_eq!(
+            vault.get(&existing_id).unwrap().item.password,
+            "Rotated!Pass#2026"
+        );
+        assert_eq!(vault.history(&existing_id).unwrap().len(), 2);
     });
 }

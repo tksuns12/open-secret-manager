@@ -239,9 +239,9 @@ impl Owner {
                 Some(_) => offered.to_string(),
                 None => "locked".into(),
             },
-            match (&choices.card, &choices.passkey) {
-                (Some(card), _) => format!(" card {}", card.frames.len()),
-                (_, Some(passkey)) => format!(
+            match (&choices.card, &choices.passkey, choices.sign_up) {
+                (Some(card), _, _) => format!(" card {}", card.frames.len()),
+                (_, Some(passkey), _) => format!(
                     " passkey {} {} {}",
                     match passkey.ceremony {
                         Ceremony::Create => "create",
@@ -249,6 +249,15 @@ impl Owner {
                     },
                     passkey.rp_id,
                     format!("{:?}", passkey.verification).to_lowercase()
+                ),
+                (_, _, Some(sign_up)) => format!(
+                    " signup {} {}",
+                    sign_up.max_length,
+                    if sign_up.has_current_password {
+                        "change"
+                    } else {
+                        "new"
+                    }
                 ),
                 _ => String::new(),
             }
@@ -341,6 +350,54 @@ impl Owner {
                     None => println!("REFUSED not-pending"),
                 }
             }
+            ["approve-new", title, username, password] => match self.chosen(desk)? {
+                Some(choices) => {
+                    let request = choices.request_id.clone();
+                    let user = if *username == "-" { "" } else { *username };
+                    let outcome = match choices.session {
+                        Some(session) => desk.approve_new_login(
+                            &request,
+                            session,
+                            &mut self.vault,
+                            title,
+                            user,
+                            password,
+                        ),
+                        None => Err(Refused::Locked),
+                    };
+                    match outcome {
+                        Ok(id) => {
+                            self.shown = None;
+                            println!("FILLED-NEW {request} {id}");
+                        }
+                        Err(refused) => println!("REFUSED {}", said(refused)),
+                    }
+                }
+                None => println!("REFUSED not-pending"),
+            },
+            ["approve-update", item, password] => match self.chosen(desk)? {
+                Some(choices) => {
+                    let request = choices.request_id.clone();
+                    let outcome = match choices.session {
+                        Some(session) => desk.approve_update_password(
+                            &request,
+                            item,
+                            session,
+                            &mut self.vault,
+                            password,
+                        ),
+                        None => Err(Refused::Locked),
+                    };
+                    match outcome {
+                        Ok(()) => {
+                            self.shown = None;
+                            println!("UPDATED {request} {item}");
+                        }
+                        Err(refused) => println!("REFUSED {}", said(refused)),
+                    }
+                }
+                None => println!("REFUSED not-pending"),
+            },
             ["save-passkey", rest @ ..] => {
                 let verified = !rest.contains(&"unverified");
                 let into = rest.iter().find(|word| **word != "unverified").copied();

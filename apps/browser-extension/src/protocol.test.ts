@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { answers, answersCard, answersPasskey, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, VERSION, type CardReply, type FillReply, type PasskeyReply } from "./protocol.ts";
+import { answers, answersCard, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
 import { outcomeOf } from "./passkey.ts";
 
 test("only an https page has an origin to ask for", () => {
@@ -210,5 +210,37 @@ test("the extension writes and reads the frozen messages of a passkey's request"
     passkey_exists: JSON.stringify({ error: "InvalidStateError", message: "Open Secret Manager already holds a passkey of this account for this site." }),
     use_browser: JSON.stringify({ fallback: true, waitForFocus: true }),
   });
+});
+
+test("sign-up requests and replies enforce exact matching and strict fields", () => {
+  const asked = signupRequest("signup-1", 7, "doc-1", "https://signup.example", 24, true);
+  assert.deepEqual(asked, {
+    type: "signup_request",
+    version: SIGNUP_VERSION,
+    requestId: "signup-1",
+    tabId: 7,
+    frameId: 0,
+    documentId: "doc-1",
+    origin: "https://signup.example",
+    maxLength: 24,
+    hasCurrentPassword: true,
+  });
+  const signupRep: SignupReply = {
+    type: "signup_reply",
+    requestId: "signup-1",
+    tabId: 7,
+    frameId: 0,
+    documentId: "doc-1",
+    origin: "https://signup.example",
+    username: "new@signup.example",
+    password: "StrongPassword#123",
+  };
+  assert.deepEqual(readResponse(signupRep), signupRep);
+  assert.equal(answersSignup(signupRep, asked), true);
+  assert.equal(answersSignup({ ...signupRep, origin: "https://evil.example" }, asked), false);
+  // A regular fill_reply also answers a signup_request (e.g. filling current-password).
+  const loginRep: FillReply = { ...signupRep, type: "fill_reply" };
+  assert.equal(answersSignup(loginRep, asked), true);
+  assert.equal(readResponse({ ...signupRep, extra: true }), null);
 });
 

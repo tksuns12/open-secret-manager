@@ -110,6 +110,14 @@ proptest! {
                 prop_assert!(is_id(&request.request_id) && is_id(&request.document_id));
                 prop_assert_eq!(request.frame_id, 0);
             }
+            Ok(Request::SignupRequest(signup)) => {
+                let origin = signup.check();
+                prop_assert!(origin.is_ok());
+                prop_assert_eq!(origin.unwrap().to_string(), signup.origin.clone());
+                prop_assert!(is_id(&signup.request_id) && is_id(&signup.document_id));
+                prop_assert_eq!(signup.frame_id, 0);
+                prop_assert!(signup.max_length <= crate::MAX_PASSWORD_LENGTH_HINT);
+            }
             Ok(Request::Cancel(cancel)) => prop_assert!(is_id(&cancel.request_id)),
             Ok(Request::CardRequest(card)) => {
                 let origin = card.check();

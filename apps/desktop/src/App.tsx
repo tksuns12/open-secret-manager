@@ -765,6 +765,25 @@ function App() {
     }
   }
 
+  async function sendUpdatedPassword(login: FillLogin, password: string) {
+    if (!fill?.session) return;
+    fillDecided.current = fill.requestId;
+    try {
+      await bridge.approveUpdatePassword(fill.requestId, login.id, fill.session, password);
+      setFill(null);
+      setEntries(await bridge.listEntries());
+      setNotice(`Updated ${login.title} and sent the new password · the form was not submitted`);
+    } catch (error) {
+      fillDecided.current = null;
+      const code = (error as { code?: string } | null)?.code;
+      setNotice(code === "locked" ? "The vault locked before the password was saved · unlock and try again"
+        : code === "fill_ended" ? "The browser no longer waits for this · nothing was saved or sent"
+        : code === "not_for_this_page" ? "That item cannot be updated for this page · nothing was saved or sent"
+        : commandMessage(error, "The password could not be updated"));
+      loadFill();
+    }
+  }
+
   async function sendCard(card: FillCardChoice) {
     if (!fill?.session) return;
     fillDecided.current = fill.requestId;
@@ -945,7 +964,7 @@ function App() {
       {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} /></div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} /></div></div>}
       {importOpen && !locked && <div className="modal-backdrop" onClick={closeImport}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">IMPORT</p><h2>Bring in logins from another app</h2></div><button className="icon-button" aria-label="Close" onClick={closeImport}><X size={18} /></button></div><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></div></div>}
-      {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : `Fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onDeny={() => void denyFill()} />}</div></div>}
+      {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? `Make a strong password for ${fill.origin}` : `Fill a ${fill.card ? "card" : "login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</div></div>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"}><ShieldCheck size={15} />{notice}</div>}
     </main>
   );
@@ -1152,35 +1171,45 @@ function addressLine(member: MemberInfo): string | null {
   return rest.length > 0 ? `Also at ${rest.join(", ")}` : null;
 }
 
+const MIN_GENERATED_PASSWORD_LENGTH = 8;
+
 /** A request from a browser extension, for the owner to decide: which
  * login, if any, goes to the page that asked. Logins stored for exactly
  * the page's origin are offered first; the owner can also explicitly choose
- * another login (same-site or searched) after a mismatch warning, or save a
- * brand-new login for this page and fill it immediately. */
+ * another login (same-site or searched) after a mismatch warning, update an
+ * existing same-origin login's password on a change-password form, or save a
+ * brand-new login with a strong generated password and fill it immediately. */
 function FillPanel({
   asked,
   generator,
   onFill,
   onCreateNew,
+  onUpdatePassword,
   onDeny,
 }: {
   asked: FillAsked;
   generator: GeneratorChoice | null;
   onFill: (login: FillLogin, other: boolean) => void;
   onCreateNew: (draft: { title: string; username: string; password: string }) => Promise<void>;
+  onUpdatePassword: (login: FillLogin, password: string) => Promise<void>;
   onDeny: () => void;
 }) {
   const otherLogins = asked.otherLogins ?? [];
+  const signUp = asked.signUp ?? null;
+  const maxLength = signUp?.maxLength ?? 0;
+  const fieldTooShort = maxLength > 0 && maxLength < MIN_GENERATED_PASSWORD_LENGTH;
+  const startCreating = Boolean(signUp && !signUp.hasCurrentPassword && asked.logins.length === 0);
   const [chosen, setChosen] = useState<string | null>(asked.logins.length === 1 ? asked.logins[0].id : null);
   const [chosenIsOther, setChosenIsOther] = useState(false);
   const [showOther, setShowOther] = useState(asked.logins.length === 0 && otherLogins.length > 0);
   const [otherQuery, setOtherQuery] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(startCreating);
   const defaultTitle = (() => { try { return new URL(asked.origin).hostname; } catch { return asked.origin; } })();
   const [newTitle, setNewTitle] = useState(defaultTitle);
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [passwordCapped, setPasswordCapped] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(startCreating);
   const [newUsePassphrase, setNewUsePassphrase] = useState(Boolean(generator?.passphrase));
   const [left, setLeft] = useState(asked.secondsLeft);
   const [sending, setSending] = useState(false);
@@ -1197,15 +1226,40 @@ function FillPanel({
   }, [asked.secondsLeft]);
 
   async function generateForCreate(usePassphrase: boolean) {
-    if (!generator) return;
+    if (!generator || fieldTooShort) return;
     try {
-      setNewPassword(await bridge.generatePassword({ ...generator, passphrase: usePassphrase }));
+      const kinds = [generator.lowercase, generator.uppercase, generator.digits, generator.symbols].filter(Boolean).length;
+      const cappedChoice: GeneratorChoice = maxLength >= MIN_GENERATED_PASSWORD_LENGTH && generator.length > maxLength
+        ? { ...generator, passphrase: false, length: Math.max(maxLength, Math.max(kinds, 1)) }
+        : { ...generator, passphrase: false };
+      if (usePassphrase) {
+        const phrase = await bridge.generatePassword({ ...generator, passphrase: true });
+        if (maxLength < MIN_GENERATED_PASSWORD_LENGTH || phrase.length <= maxLength) {
+          setNewPassword(phrase);
+          setPasswordCapped(false);
+          return;
+        }
+        const fallback = await bridge.generatePassword(cappedChoice);
+        setNewPassword(fallback);
+        setPasswordCapped(true);
+        return;
+      }
+      const generated = await bridge.generatePassword(cappedChoice);
+      setNewPassword(generated);
+      setPasswordCapped(maxLength >= MIN_GENERATED_PASSWORD_LENGTH && cappedChoice.length < generator.length);
     } catch { /* keep current */ }
   }
 
+  useEffect(() => {
+    if (startCreating && !newPassword && generator && !fieldTooShort) {
+      void generateForCreate(Boolean(generator.passphrase));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startCreating, generator, fieldTooShort]);
+
   async function openCreate() {
     setCreating(true);
-    if (!newPassword && generator) {
+    if (!newPassword && generator && !fieldTooShort) {
       await generateForCreate(newUsePassphrase);
     }
   }
@@ -1229,27 +1283,39 @@ function FillPanel({
   const differentSite = filteredOther.filter((candidate) => !candidate.sameSite);
 
   if (creating) {
+    const updatable = asked.logins.filter((candidate) => !candidate.conflict);
+    const canUpdate = Boolean(newPassword && !sending && !cooling);
     const canSave = Boolean(newTitle.trim() && newPassword && !sending && !cooling);
     return <div className="device-panel">
-      <p className="review-hint">Save a new login for <strong>{asked.origin}</strong> and fill it into this page. The form is not submitted for you.</p>
+      <p className="review-hint">{signUp ? <>Make a strong password for <strong>{asked.origin}</strong>, save it in your vault, and fill the page&apos;s new-password fields. The form is not submitted for you.</> : <>Save a new login for <strong>{asked.origin}</strong> and fill it into this page. The form is not submitted for you.</>}</p>
+      {fieldTooShort && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>This field takes at most {maxLength} characters</strong><span>Open Secret Manager will not generate a password shorter than {MIN_GENERATED_PASSWORD_LENGTH} characters because it would be too weak to protect this account.</span></div></div>}
       <div className="passkey-verify">
-        <label className="field-label">Title<input aria-label="Title" type="text" value={newTitle} autoComplete="off" onChange={(event) => setNewTitle(event.target.value)} /></label>
-        <label className="field-label">User name<input aria-label="User name" type="text" placeholder="Optional" value={newUsername} autoComplete="off" onChange={(event) => setNewUsername(event.target.value)} /></label>
         <label className="field-label">Password
           <div className="password-row">
-            <input aria-label="Password" type={showNewPassword ? "text" : "password"} value={newPassword} autoComplete="off" onChange={(event) => setNewPassword(event.target.value)} />
+            <input aria-label="Password" type={showNewPassword ? "text" : "password"} value={newPassword} autoComplete="off" onChange={(event) => { setNewPassword(event.target.value); setPasswordCapped(false); }} />
             <button type="button" className="secondary" onClick={() => setShowNewPassword((shown) => !shown)}>{showNewPassword ? "Hide" : "Show"}</button>
-            {generator && <button type="button" className="secondary" onClick={() => void generateForCreate(newUsePassphrase)}>Generate</button>}
+            {generator && !fieldTooShort && <button type="button" className="secondary" onClick={() => void generateForCreate(newUsePassphrase)}>Generate</button>}
           </div>
         </label>
-        {generator && <div className="form-actions" role="group" aria-label="New login password mode">
+        {passwordCapped && <p className="review-hint">This field takes at most {maxLength} characters, so the password has {newPassword.length}.</p>}
+        {generator && !fieldTooShort && <div className="form-actions" role="group" aria-label="New login password mode">
           <button type="button" className={newUsePassphrase ? "secondary" : "generate-button"} aria-pressed={!newUsePassphrase} onClick={() => void switchCreateMode(false)}>Password</button>
           <button type="button" className={newUsePassphrase ? "generate-button" : "secondary"} aria-pressed={newUsePassphrase} onClick={() => void switchCreateMode(true)}>Passphrase</button>
         </div>}
+        {updatable.length > 0 && <>
+          <p className="review-hint">Update an existing login for {asked.origin} (its earlier password stays in History)</p>
+          {updatable.map((candidate) => <button key={candidate.id} type="button" className="secondary" disabled={!canUpdate} onClick={() => {
+            if (!canUpdate) return;
+            setSending(true);
+            void onUpdatePassword(candidate, newPassword).finally(() => setSending(false));
+          }}>Update password of {candidate.title}{candidate.username ? ` (${candidate.username})` : ""} &amp; fill</button>)}
+        </>}
+        <label className="field-label">Title<input aria-label="Title" type="text" value={newTitle} autoComplete="off" onChange={(event) => setNewTitle(event.target.value)} /></label>
+        <label className="field-label">User name<input aria-label="User name" type="text" placeholder="Optional" value={newUsername} autoComplete="off" onChange={(event) => setNewUsername(event.target.value)} /></label>
       </div>
       <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
       <div className="form-actions">
-        <button className="secondary" disabled={sending} onClick={() => setCreating(false)}>Back</button>
+        <button className="secondary" disabled={sending} onClick={() => setCreating(false)}>{signUp ? "Choose a login instead" : "Back"}</button>
         <button className="secondary" disabled={sending} onClick={onDeny}>Deny</button>
         <button className="generate-button" disabled={!canSave} onClick={() => {
           if (!canSave) return;
@@ -1276,7 +1342,8 @@ function FillPanel({
   );
 
   return <div className="device-panel">
-    <p className="review-hint">You asked for this in the browser. Choose a login, and its user name and password go to that page. The form is not submitted for you.</p>
+    <p className="review-hint">{signUp?.hasCurrentPassword ? "This page looks like a password change form. Fill your existing login into the current password field, or make a strong new password below." : "You asked for this in the browser. Choose a login, and its user name and password go to that page. The form is not submitted for you."}</p>
+    {signUp && <button type="button" className="generate-button" onClick={() => void openCreate()}>Make a strong password for {asked.origin}</button>}
     {asked.logins.map((candidate) => <button key={candidate.id} className={`peer-row fill-choice ${!chosenIsOther && chosen === candidate.id ? "selected" : ""}`} aria-pressed={!chosenIsOther && chosen === candidate.id} onClick={() => { setChosen(candidate.id); setChosenIsOther(false); }}>
       <div className="entry-logo logo-login">{candidate.title.slice(0, 1)}</div>
       <div><strong>{candidate.title}</strong><span>{[candidate.username || "No user name", candidate.hasTotp ? "2FA code" : "", candidate.conflict ? "has conflicting versions · the one your vault shows is sent" : ""].filter(Boolean).join(" · ")}</span></div>
@@ -1298,7 +1365,7 @@ function FillPanel({
       {filteredOther.length === 0 && <p className="review-hint">No other login matches “{otherQuery}”.</p>}
     </div>}
     {otherLogin && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>Different address</strong><span>“{otherLogin.title}” is saved for {otherLogin.url || "no website"}, not {asked.origin}. Only fill if you trust this page.</span></div></div>}
-    <button type="button" className="link-button" onClick={() => void openCreate()}>+ Create a new login for {asked.origin}</button>
+    {!signUp && <button type="button" className="link-button" onClick={() => void openCreate()}>+ Create a new login for {asked.origin}</button>}
     <p className="review-hint">{left > 0 ? `The browser waits ${left} more ${left === 1 ? "second" : "seconds"}.` : "The browser has stopped waiting."}</p>
     <div className="form-actions"><button className="secondary" disabled={sending} onClick={onDeny}>Deny</button><button className="generate-button" disabled={!selected || sending || cooling} onClick={() => { if (selected && !cooling) { setSending(true); onFill(selected, chosenIsOther); } }}>{selected ? (chosenIsOther ? `Fill ${selected.title} anyway` : `Fill ${selected.title}`) : "Choose a login"}</button></div>
   </div>;

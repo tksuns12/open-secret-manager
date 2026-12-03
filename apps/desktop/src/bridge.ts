@@ -77,8 +77,22 @@ const previewConflict: VersionSummary[] = [
 ];
 
 /** With `?login-fill`: a sign-in page asking for the login saved for its address.
- * With `?login-fill-none`: a subdomain sign-in page with no exact-origin match, offering same-site/other logins and new-login creation. */
-let previewLoginFill: FillAsked | null = previewAsks("login-fill-none") ? {
+ * With `?login-fill-none`: a subdomain sign-in page with no exact-origin match, offering same-site/other logins and new-login creation.
+ * With `?signup-fill`: a sign-up page with new-password fields (optional `&max=16` cap).
+ * With `?signup-change-fill`: a change-password page on a site with an existing login. */
+let previewLoginFill: FillAsked | null = previewAsks("signup-change-fill") ? {
+  requestId: "preview-signup-change", origin: "https://github.com", browser: "Chromium", secondsLeft: 120, session: "preview",
+  logins: [{ id: "2", title: "GitHub", username: "northstar-labs", url: "https://github.com", conflict: false }],
+  otherLogins: [],
+  notOffered: [],
+  signUp: { maxLength: Number(new URLSearchParams(globalThis.location?.search).get("max") ?? 0) || 0, hasCurrentPassword: true },
+} : previewAsks("signup-fill") ? {
+  requestId: "preview-signup-fill", origin: "https://newsite.example", browser: "Chromium", secondsLeft: 120, session: "preview",
+  logins: [],
+  otherLogins: [],
+  notOffered: [],
+  signUp: { maxLength: Number(new URLSearchParams(globalThis.location?.search).get("max") ?? 0) || 0, hasCurrentPassword: false },
+} : previewAsks("login-fill-none") ? {
   requestId: "preview-login-fill-none", origin: "https://auth.github.com", browser: "Firefox", secondsLeft: 120, session: "preview",
   logins: [],
   otherLogins: [
@@ -642,6 +656,14 @@ export const bridge: DesktopBridge = {
     const created = await this.createEntry({ title, kind: "login", username, password, url: previewLoginFill.origin, notes: "", favorite: false });
     previewLoginFill = null;
     return created.id;
+  },
+  async approveUpdatePassword(requestId, itemId, session, password) {
+    const invoke = native();
+    if (invoke) { await invoke("approve_update_password", { requestId, itemId, session, password }); return; }
+    if (!previewLoginFill) throw new Error("preview");
+    const target = previewEntries.find((entry) => entry.id === itemId);
+    if (!target) throw { code: "not_for_this_page" };
+    previewLoginFill = null;
   },
   async approveCard(requestId, itemId, session) {
     const invoke = native();

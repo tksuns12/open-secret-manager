@@ -46,6 +46,47 @@ final class AutoFillTests: UITestCase {
         XCTAssert(fixture.staticTexts["filled"].waitForLabel("|"))
     }
 
+    func testAutoFillGeneratesSavesAndFillsAStrongPassword() {
+        prepare()
+        askToFill()
+        unlock(in: fixture)
+        let makeButton = fixture.buttons["make-strong-password"]
+        XCTAssert(makeButton.waitForExistence(timeout: 30))
+        makeButton.tap()
+
+        let generatedLabel = fixture.staticTexts["generated-password"]
+        XCTAssert(generatedLabel.waitForExistence(timeout: 15))
+        let firstPassword = generatedLabel.label
+        XCTAssertGreaterThanOrEqual(firstPassword.count, 8)
+
+        // Regenerate produces a fresh password.
+        fixture.buttons["regenerate"].waitAndTap()
+        var secondPassword = generatedLabel.label
+        if secondPassword == firstPassword {
+            fixture.buttons["regenerate"].tap()
+            secondPassword = generatedLabel.label
+        }
+        XCTAssertGreaterThanOrEqual(secondPassword.count, 8)
+        XCTAssertNotEqual(secondPassword, firstPassword)
+
+        let usernameField = fixture.textFields["generate-username"]
+        usernameField.waitAndTap()
+        usernameField.typeText("signup@example.test")
+
+        let titleField = fixture.textFields["generate-title"]
+        titleField.waitAndTap()
+        titleField.typeText("Signup Test")
+
+        fixture.buttons["generate-save-fill"].waitAndTap()
+        XCTAssert(fixture.staticTexts["filled"].waitForLabel("signup@example.test|\(secondPassword)"))
+
+        // Reopening AutoFill confirms the generated login was persisted in the vault.
+        askToFill()
+        unlock(in: fixture)
+        fixture.buttons["fill:Signup Test"].waitAndTap(timeout: 30)
+        XCTAssert(fixture.staticTexts["filled"].waitForLabel("signup@example.test|\(secondPassword)"))
+    }
+
     /// iOS lets no other app fill a card: from iOS 18 its number goes into
     /// a field as text, which the owner asks for in the field's menu. The
     /// screen is unlocked with Face ID: unlocked with the password typed

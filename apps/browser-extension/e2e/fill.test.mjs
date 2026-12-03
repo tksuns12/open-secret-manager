@@ -19,10 +19,10 @@ async function asked(browser) {
     const status = await browser.pressedStatus().catch(() => null);
     throw new Error(`${error.message}; no request reached it, and the button shows ${JSON.stringify(status)}`);
   });
-  const [id, origin, kind, count] = shown.split(" ");
+  const [id, origin, kind, count, extra, maxLength, mode] = shown.split(" ");
   const logins = [];
   for (let offered = 0; offered < Number(count || 0); offered += 1) logins.push((await browser.app.expect("LOGIN")).split(" ")[0]);
-  return { id, origin, kind, count, logins };
+  return { id, origin, kind, count, logins, extra, maxLength, mode };
 }
 
 describe("with the desktop session and the real host", () => {
@@ -31,6 +31,7 @@ describe("with the desktop session and the real host", () => {
     browser = await start({
       logins: [
         ["site", "https://login.test/login"],
+        ["rotate", "https://rotate.test/change-password"],
         ["framing", "https://framing.test/"],
       ],
     });
@@ -71,6 +72,46 @@ describe("with the desktop session and the real host", () => {
     await browser.until(page, "✓", { says: /Filled the user name\./ });
     const form = await page.form();
     assert.deepEqual([form.username, form.submitted], ["site@example.test", false]);
+    await page.close();
+  });
+
+  test("a sign-up form sends signup_request with maxlength and fills both password and confirmation", async () => {
+    const page = await browser.open("https://signup.test/signup");
+    await browser.press(page);
+    const request = await asked(browser);
+    assert.deepEqual([request.origin, request.extra, request.maxLength, request.mode], ["https://signup.test", "signup", "24", "new"]);
+    browser.app.say("approve-new SignupSite signup@example.test Strong#NewPass!2026");
+    assert.match(await browser.app.expect("FILLED-NEW"), new RegExp(`^${request.id} `));
+    await browser.until(page, "✓", { says: /Filled the user name and password\. The form was not submitted\./ });
+    const form = await page.form();
+    assert.equal(form.username, "signup@example.test");
+    assert.equal(form.password, "Strong#NewPass!2026");
+    assert.equal(form.confirm, "Strong#NewPass!2026");
+    assert.equal(form.submitted, false);
+    assert.deepEqual(form.events, ["input:username", "change:username", "input:password", "change:password", "input:confirm", "change:confirm"]);
+    await page.close();
+  });
+
+  test("a change-password form fills current-password with an existing login and new+confirm on password update", async () => {
+    const page = await browser.open("https://rotate.test/change-password");
+    // 1. Fill existing login -> fills current-password only.
+    await browser.press(page);
+    const first = await asked(browser);
+    assert.deepEqual([first.origin, first.extra, first.maxLength, first.mode], ["https://rotate.test", "signup", "0", "change"]);
+    browser.app.say(`approve ${browser.items.rotate}`);
+    assert.equal(await browser.app.expect("FILLED"), `${first.id} ${browser.items.rotate}`);
+    await browser.until(page, "✓");
+    let form = await page.form();
+    assert.deepEqual([form.current, form.password, form.confirm], ["rotate password", "", ""]);
+
+    // 2. Generate & update password -> fills new + confirm without touching current-password.
+    await browser.press(page);
+    const second = await asked(browser);
+    browser.app.say(`approve-update ${browser.items.rotate} Rotated#Strong!99`);
+    assert.equal(await browser.app.expect("UPDATED"), `${second.id} ${browser.items.rotate}`);
+    await browser.until(page, "✓");
+    form = await page.form();
+    assert.deepEqual([form.current, form.password, form.confirm, form.submitted], ["rotate password", "Rotated#Strong!99", "Rotated#Strong!99", false]);
     await page.close();
   });
 
@@ -353,9 +394,13 @@ describe("with a host that answers wrongly", () => {
     // Chromium drops what it cannot read as a message and the request
     // stays unanswered; Firefox ends the connection. Neither fills.
     const garbled = await pressed("garbage");
-    await pause(1500);
-    const status = await browser.status(garbled);
-    assert.ok(BROWSER === "firefox" ? status.badge === "!" : status.badge === "…", JSON.stringify(status));
+    if (BROWSER === "firefox") {
+      await browser.until(garbled, "!", { says: /connection to Open Secret Manager was lost/ });
+    } else {
+      await pause(1500);
+      const status = await browser.status(garbled);
+      assert.equal(status.badge, "…", JSON.stringify(status));
+    }
     assert.deepEqual(fields(await garbled.form()), EMPTY);
     await garbled.close();
   });
@@ -427,6 +472,20 @@ describe("with a host that answers wrongly", () => {
     else assert.ok(closed, "the request was neither withdrawn nor its connection closed");
     await pause(300);
     assert.equal((await browser.status(page)).badge, "");
+    await page.close();
+  });
+
+  test("a sign-up page falls back seamlessly to fill_request v1 on an older desktop app", async () => {
+    browser.plan("older-app");
+    tabs += 1;
+    const page = await browser.open(`https://login.test/signup?tab=${tabs}`);
+    await browser.press(page);
+    await browser.until(page, "✓");
+    const form = await page.form();
+    assert.equal(form.username, "fake-user");
+    assert.equal(form.password, "fake-password");
+    assert.equal(form.confirm, "fake-password");
+    assert.equal(form.submitted, false);
     await page.close();
   });
 });

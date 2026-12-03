@@ -6,9 +6,15 @@
 // scripts, which cannot read it.
 
 import type { ToPage, FromPage } from "./page";
-import { CARD_FIELDS, type CardField, type CardValues } from "./protocol";
+import { CARD_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues } from "./protocol";
 
-type Target = { username: HTMLInputElement | null; password: HTMLInputElement | null };
+type Target = {
+  username: HTMLInputElement | null;
+  password: HTMLInputElement | null;
+  currentPassword: HTMLInputElement | null;
+  newPasswords: HTMLInputElement[];
+  newPasswordMaxLength: number;
+};
 
 /** Names this document. A navigation loads another, with another name. */
 const documentId = crypto.randomUUID();
@@ -120,18 +126,92 @@ function looksLikeName(input: HTMLInputElement): boolean {
   return /username|email/i.test(input.autocomplete) || /user|email|login/i.test(`${input.name} ${input.id}`);
 }
 
-/** The fields of a login form among `inputs`, in document order. */
+const CURRENT_PASSWORD_PARTS = ["현재", "기존"];
+const CURRENT_PASSWORD_WORDS = new Set(["current", "old"]);
+
+function autocompleteTokens(element: Element): string[] {
+  return (element.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function isCurrentPasswordHint(input: HTMLInputElement): boolean {
+  if (autocompleteTokens(input).includes("current-password")) return true;
+  const names = [
+    input.name,
+    input.id,
+    input.getAttribute("placeholder") ?? "",
+    input.getAttribute("aria-label") ?? "",
+    ...Array.from(input.labels ?? [], (label) => label.textContent ?? ""),
+  ].filter(Boolean);
+  if (names.some((name) => CURRENT_PASSWORD_PARTS.some((part) => name.toLowerCase().includes(part)))) return true;
+  return names.flatMap(wordsOf).some((word) => CURRENT_PASSWORD_WORDS.has(word));
+}
+
+/**
+ * Finds the password inputs that take a new password (and its confirmation),
+ * following the same rules as Android's `Form.newPasswords`:
+ * - Excludes numeric PIN fields (`inputmode="numeric"`).
+ * - Uses inputs marked `autocomplete="new-password"` (plus any trailing
+ *   non-current confirmation password input in the same form).
+ * - Otherwise, when 2+ visible password inputs are present, takes all except
+ *   any hinted/named as current/old password (or drops the first of 3+).
+ */
+function findNewPasswords(passwords: HTMLInputElement[]): HTMLInputElement[] {
+  const candidates = passwords.filter((input) => input.inputMode.toLowerCase() !== "numeric");
+  const said = candidates.filter((input) => autocompleteTokens(input).includes("new-password"));
+  if (said.length > 0) {
+    const firstNewIndex = candidates.indexOf(said[0]);
+    const matched = candidates.filter(
+      (input, index) => said.includes(input) || (index > firstNewIndex && !isCurrentPasswordHint(input)),
+    );
+    return matched.slice(0, 8);
+  }
+  if (candidates.length < 2) return [];
+  const current = candidates.filter(isCurrentPasswordHint);
+  if (current.length > 0) {
+    return candidates.filter((input) => !current.includes(input)).slice(0, 8);
+  }
+  return (candidates.length >= 3 ? candidates.slice(1) : candidates).slice(0, 8);
+}
+
+/** Smallest positive `maxlength` declared by `inputs` (clamped to MAX_PASSWORD_LENGTH_HINT), or 0 if none. */
+function newPasswordMaxLengthOf(inputs: HTMLInputElement[]): number {
+  let smallest = 0;
+  for (const input of inputs) {
+    const limit = input.maxLength;
+    if (limit > 0) {
+      const clamped = Math.min(limit, MAX_PASSWORD_LENGTH_HINT);
+      smallest = smallest === 0 ? clamped : Math.min(smallest, clamped);
+    }
+  }
+  return smallest;
+}
+
+/** The fields of a login, sign-up, or change-password form among `inputs`, in document order. */
 function among(inputs: HTMLInputElement[], focused: Element | null): Target | null {
   const fields = inputs.filter(usable);
-  const password = (usable(focused) && isPassword(focused) ? focused : null) ?? fields.find(isPassword) ?? null;
-  if (password) {
-    // The user name is asked for just before the password.
-    const before = fields.filter((input) => isName(input) && (input.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
-    return { username: before[before.length - 1] ?? null, password };
+  const passwords = fields.filter(isPassword);
+  if (passwords.length > 0) {
+    const newPasswords = findNewPasswords(passwords);
+    const currentPassword = newPasswords.length > 0
+      ? passwords.find((input) => !newPasswords.includes(input)) ?? null
+      : null;
+    const password = (usable(focused) && isPassword(focused) ? focused : null) ?? currentPassword ?? passwords[0];
+    const anchor = passwords[0];
+    // The user name is asked for just before the first password field.
+    const before = fields.filter((input) => isName(input) && (input.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+    return {
+      username: before[before.length - 1] ?? null,
+      password,
+      currentPassword,
+      newPasswords,
+      newPasswordMaxLength: newPasswordMaxLengthOf(newPasswords),
+    };
   }
   // A form that asks for the user name first and the password on a later page.
   const username = (usable(focused) && isName(focused) ? focused : null) ?? fields.find((input) => isName(input) && looksLikeName(input)) ?? null;
-  return username ? { username, password: null } : null;
+  return username
+    ? { username, password: null, currentPassword: null, newPasswords: [], newPasswordMaxLength: 0 }
+    : null;
 }
 
 /** The login form the owner means: the one being typed into, else the first one in the page. */
@@ -338,6 +418,13 @@ function attachPort(port: chrome.runtime.Port) {
         origin: self.origin,
         fields: target ? [...(target.username ? ["username" as const] : []), ...(target.password ? ["password" as const] : [])] : [],
         card: found ? CARD_FIELDS.filter((field) => found.has(field)) : [],
+        newPassword: target && target.newPasswords.length > 0
+          ? {
+            count: target.newPasswords.length,
+            maxLength: target.newPasswordMaxLength,
+            hasCurrent: target.currentPassword !== null,
+          }
+          : null,
       });
       return;
     }
@@ -358,8 +445,28 @@ function attachPort(port: chrome.runtime.Port) {
     used = true;
     const filled: ("username" | "password")[] = [];
     if (allowed && target) {
-      if (target.username?.isConnected && usable(target.username)) { put(target.username, message.username); filled.push("username"); }
-      if (target.password?.isConnected && usable(target.password)) { put(target.password, message.password); filled.push("password"); }
+      const fillNew = message.target === "new_password"
+        || (target.newPasswords.length > 0 && target.currentPassword === null);
+      if (fillNew && target.newPasswords.length > 0) {
+        // On a sign-up or change-password form, preserve a username already
+        // typed in the page when the desktop app sent an empty username.
+        if (target.username?.isConnected && usable(target.username) && message.username.length > 0) {
+          put(target.username, message.username);
+          filled.push("username");
+        }
+        let filledAny = false;
+        for (const field of target.newPasswords) {
+          if (field.isConnected && usable(field)) {
+            put(field, message.password);
+            filledAny = true;
+          }
+        }
+        if (filledAny) filled.push("password");
+      } else {
+        if (target.username?.isConnected && usable(target.username)) { put(target.username, message.username); filled.push("username"); }
+        const pwd = target.currentPassword ?? target.password;
+        if (pwd?.isConnected && usable(pwd)) { put(pwd, message.password); filled.push("password"); }
+      }
     }
     target = null;
     say({ type: "filled", fields: filled });

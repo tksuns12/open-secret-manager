@@ -11,6 +11,12 @@ export const CARD_VERSION = 2;
 /** The protocol version of a passkey's request, the same as a card's. */
 export const PASSKEY_VERSION = 2;
 
+/** The protocol version of a sign-up / new-password request (v2; falls back to v1 fill_request on older apps). */
+export const SIGNUP_VERSION = 2;
+
+/** Upper bound on a new-password field's reported maxlength hint. */
+export const MAX_PASSWORD_LENGTH_HINT = 1024;
+
 /** The largest site's options a passkey's request carries, in bytes of JSON. */
 export const MAX_PASSKEY_OPTIONS = 32 * 1024;
 
@@ -44,6 +50,19 @@ export type FillRequest = {
   documentId: string;
   /** The page's origin, as the browser reports it for the tab. */
   origin: string;
+};
+
+/** Asks for a login or freshly generated strong password for a sign-up or change-password form. */
+export type SignupRequest = {
+  type: "signup_request";
+  version: number;
+  requestId: string;
+  tabId: number;
+  frameId: number;
+  documentId: string;
+  origin: string;
+  maxLength: number;
+  hasCurrentPassword: boolean;
 };
 
 export type Cancel = { type: "cancel"; version: number; requestId: string };
@@ -81,10 +100,22 @@ export type FillReply = {
   password: string;
 };
 
+/** A newly created or updated password for a sign-up or change-password form. */
+export type SignupReply = {
+  type: "signup_reply";
+  requestId: string;
+  tabId: number;
+  frameId: number;
+  documentId: string;
+  origin: string;
+  username: string;
+  password: string;
+};
+
 /** The request ended without a login. */
 export type Failure = { type: "error"; requestId: string | null; code: string };
 
-export type Response = Waiting | FillReply | Failure | CardReply | PasskeyReply;
+export type Response = Waiting | FillReply | SignupReply | Failure | CardReply | PasskeyReply;
 
 /** The origin of a tab's address, if that address is an https page. Any
  * other page, and a tab whose address the browser does not tell, has none. */
@@ -101,6 +132,27 @@ export function pageOrigin(address: string | undefined): string | null {
 
 export function fillRequest(requestId: string, tabId: number, documentId: string, origin: string): FillRequest {
   return { type: "fill_request", version: VERSION, requestId, tabId, frameId: 0, documentId, origin };
+}
+
+export function signupRequest(
+  requestId: string,
+  tabId: number,
+  documentId: string,
+  origin: string,
+  maxLength: number,
+  hasCurrentPassword: boolean,
+): SignupRequest {
+  return {
+    type: "signup_request",
+    version: SIGNUP_VERSION,
+    requestId,
+    tabId,
+    frameId: 0,
+    documentId,
+    origin,
+    maxLength,
+    hasCurrentPassword,
+  };
 }
 
 export function cardRequest(requestId: string, tabId: number, topOrigin: string, frames: CardFrame[]): CardRequest {
@@ -154,6 +206,8 @@ export function readResponse(message: unknown): Response | null {
       return hasExactly(message, { requestId: "string" }) ? (message as Waiting) : null;
     case "fill_reply":
       return hasExactly(message, { requestId: "string", tabId: "number", frameId: "number", documentId: "string", origin: "string", username: "string", password: "string" }) ? (message as FillReply) : null;
+    case "signup_reply":
+      return hasExactly(message, { requestId: "string", tabId: "number", frameId: "number", documentId: "string", origin: "string", username: "string", password: "string" }) ? (message as SignupReply) : null;
     case "error":
       return Object.keys(message).length === 3 && typeof message.code === "string" && (message.requestId === null || typeof message.requestId === "string") ? (message as Failure) : null;
     case "passkey_reply":
@@ -169,6 +223,15 @@ export function readResponse(message: unknown): Response | null {
 /** Whether a reply answers exactly this request: the same request, tab,
  * frame, document, and origin. Only such a reply is filled. */
 export function answers(reply: FillReply, request: FillRequest): boolean {
+  return reply.requestId === request.requestId
+    && reply.tabId === request.tabId
+    && reply.frameId === request.frameId
+    && reply.documentId === request.documentId
+    && reply.origin === request.origin;
+}
+
+/** Whether a reply (new password or existing login) answers exactly this sign-up request. */
+export function answersSignup(reply: SignupReply | FillReply, request: SignupRequest): boolean {
   return reply.requestId === request.requestId
     && reply.tabId === request.tabId
     && reply.frameId === request.frameId

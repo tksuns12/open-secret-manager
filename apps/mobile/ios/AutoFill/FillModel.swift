@@ -51,6 +51,12 @@ final class FillModel: ObservableObject {
     @Published private(set) var all: [ItemSummary]?
     /// For a save: the logins the form could be filled with, under its username.
     @Published private(set) var candidates: [SaveCandidate] = []
+    /// Set while the owner is generating a strong password for a sign-up or
+    /// password-change form inside AutoFill.
+    @Published private(set) var generating = false
+    /// Existing logins matching the requester and username while generating a
+    /// new password, so the owner can update one instead of creating a duplicate.
+    @Published private(set) var generateCandidates: [SaveCandidate] = []
     /// For passkey registration: what the owner is asked and which on-site logins it may attach to.
     @Published private(set) var passkeyCreation: PasskeyCreation?
     /// For passkey sign-in: the passkeys the vault holds for the relying party.
@@ -554,6 +560,82 @@ final class FillModel: ObservableObject {
         onSaved()
     }
 
+    /// Opens the inline strong-password generator for a sign-up or change-password form.
+    func startGenerating() {
+        generateCandidates = []
+        generating = true
+    }
+
+    /// Leaves the inline generator back to the login/insert list.
+    func stopGenerating() {
+        generating = false
+        generateCandidates = []
+    }
+
+    /// Refreshes which existing logins for this requester match `username`
+    /// while the owner is generating a new password.
+    func refreshGenerateCandidates(username: String, password: String) async {
+        guard !inserting, let asked = requester.asked, !password.isEmpty else {
+            generateCandidates = []
+            return
+        }
+        generateCandidates = await call { device in
+            try device.saveCandidatesFor(requester: asked, username: username, password: password)
+        }?.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } ?? []
+    }
+
+    /// Saves a newly generated strong password into a new login for this
+    /// requester, then immediately fills it into the requesting form (or
+    /// inserts the password text in iOS 18+ text-insertion mode).
+    func saveAndFillNew(title: String, username: String, password: String) {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !password.isEmpty, let asked = requester.asked else { return }
+        Task {
+            guard await call("Saving…", {
+                try $0.saveNew(requester: asked, title: trimmedTitle, username: username, password: password)
+            }) != nil else { return }
+            close()
+            if inserting {
+                onText(password)
+            } else {
+                onFill(FillCredentials(username: username, password: password))
+            }
+        }
+    }
+
+    /// Updates an existing login for this requester with a freshly generated
+    /// strong password (keeping the old one in history), then fills it at once.
+    func updateAndFill(_ candidate: SaveCandidate, username: String, password: String) {
+        guard !inserting, !password.isEmpty, let asked = requester.asked else { return }
+        Task {
+            do {
+                busy = "Saving…"
+                defer { busy = nil }
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    queue.async { [device] in
+                        guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
+                        continuation.resume(with: Result {
+                            try device.updateSaved(
+                                requester: asked,
+                                id: candidate.id,
+                                revision: candidate.revision,
+                                username: username,
+                                password: password
+                            )
+                        })
+                    }
+                }
+                close()
+                onFill(FillCredentials(username: username.isEmpty ? candidate.username : username, password: password))
+            } catch MobileError.ChangedElsewhere {
+                notice = "That login changed since this screen read it · choose again"
+                await refreshGenerateCandidates(username: username, password: password)
+            } catch {
+                notice = describe(error)
+            }
+        }
+    }
+
     func cancel() {
         close()
         onCancel()
@@ -562,6 +644,7 @@ final class FillModel: ObservableObject {
     /// Locks and lets the device go: nothing of the vault stays open.
     func close() {
         closed = true
+        generating = false
         unlockedInRequestAt = nil
         verifyPasswordPrompt = nil
         let device = device

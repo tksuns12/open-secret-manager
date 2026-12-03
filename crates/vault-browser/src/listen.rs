@@ -2,7 +2,7 @@ use std::{io, time::Duration};
 
 use osm_browser_link::{
     frame::{self, Body, Prefix},
-    Forwarded, ForwardedCard, ForwardedPasskey, Refusal, Response, Waiting,
+    Forwarded, ForwardedCard, ForwardedPasskey, ForwardedSignup, Refusal, Response, Waiting,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -56,22 +56,25 @@ pub(crate) async fn converse(mut stream: impl AsyncRead + AsyncWrite + Unpin, de
     let Ok(Ok(body)) = timeout(config.exchange_within, read_frame(&mut stream)).await else {
         return;
     };
-    // A login's request, a card's, or a passkey's (strict duplicate-key rejection).
-    let (caller, asked) =
-        if let Ok(Forwarded { caller, request }) = osm_browser_link::read_strict(&body) {
-            (caller, Asked::Login(request))
-        } else if let Ok(ForwardedCard { caller, card }) = osm_browser_link::read_strict(&body) {
-            (caller, Asked::Card(card))
-        } else if let Ok(ForwardedPasskey {
-            caller,
-            ceremony,
-            passkey,
-        }) = osm_browser_link::read_strict(&body)
-        {
-            (caller, Asked::Passkey(ceremony, passkey))
-        } else {
-            return;
-        };
+    // A login's request, a sign-up's, a card's, or a passkey's (strict duplicate-key rejection).
+    let (caller, asked) = if let Ok(Forwarded { caller, request }) =
+        osm_browser_link::read_strict(&body)
+    {
+        (caller, Asked::Login(request))
+    } else if let Ok(ForwardedSignup { caller, signup }) = osm_browser_link::read_strict(&body) {
+        (caller, Asked::Signup(signup))
+    } else if let Ok(ForwardedCard { caller, card }) = osm_browser_link::read_strict(&body) {
+        (caller, Asked::Card(card))
+    } else if let Ok(ForwardedPasskey {
+        caller,
+        ceremony,
+        passkey,
+    }) = osm_browser_link::read_strict(&body)
+    {
+        (caller, Asked::Passkey(ceremony, passkey))
+    } else {
+        return;
+    };
     let request_id = asked.request_id().to_owned();
     let (ticket, deadline, mut answered) = match desk.submit(caller, asked) {
         Ok(taken) => taken,

@@ -2,13 +2,21 @@
 // to each other, over a connection that lasts as long as the page's
 // document does: the page itself, or, for a card, a frame in it.
 
-import { CARD_FIELDS, type CardField, type CardValues } from "./protocol.ts";
+import { CARD_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues } from "./protocol.ts";
 
 /** Asks the page's script to find the login form and the card form, and name its document. */
 export type Prepare = { type: "prepare" };
 
 /** Hands the owner's choice to the page's script. */
-export type Fill = { type: "fill"; documentId: string; origin: string; username: string; password: string };
+export type Fill = {
+  type: "fill";
+  documentId: string;
+  origin: string;
+  username: string;
+  password: string;
+  /** `"new_password"` fills the form's new-password fields (and confirmation) rather than current-password. */
+  target?: "login" | "new_password";
+};
 
 /** Hands the owner's card to the script of one document: only the values of the fields it found, the others empty. */
 export type FillCard = { type: "fill_card"; documentId: string; origin: string; card: CardValues };
@@ -17,12 +25,22 @@ export type ToPage = Prepare | Fill | FillCard;
 
 export type Field = "username" | "password";
 
+/** Describes a sign-up or change-password form's new-password fields. */
+export type NewPasswordInfo = { count: number; maxLength: number; hasCurrent: boolean };
+
 /**
  * What the page's script found: the fields of a login form (in the page
  * itself only) and of a card form. None of either means there is nothing
  * to fill. `origin` is the document's own.
  */
-export type Prepared = { type: "prepared"; documentId: string; origin: string; fields: Field[]; card: CardField[] };
+export type Prepared = {
+  type: "prepared";
+  documentId: string;
+  origin: string;
+  fields: Field[];
+  card: CardField[];
+  newPassword: NewPasswordInfo | null;
+};
 
 /** Which fields were filled; none if the fill was not for this document. */
 export type Filled = { type: "filled"; fields: Field[] };
@@ -44,14 +62,25 @@ function areSomeCardFields(fields: unknown): fields is CardField[] {
   return Array.isArray(fields) && fields.every((field) => CARD_FIELDS.includes(field)) && new Set(fields).size === fields.length;
 }
 
+function isNewPasswordInfo(value: unknown): value is NewPasswordInfo | null {
+  if (value === null) return true;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const info = value as Record<string, unknown>;
+  return Object.keys(info).length === 3
+    && typeof info.count === "number" && Number.isInteger(info.count) && info.count >= 1 && info.count <= 8
+    && typeof info.maxLength === "number" && Number.isInteger(info.maxLength) && info.maxLength >= 0 && info.maxLength <= MAX_PASSWORD_LENGTH_HINT
+    && typeof info.hasCurrent === "boolean";
+}
+
 /** Whether `message` is the page's script saying what it found. */
 export function isPrepared(message: unknown): message is Prepared {
   const value = message as Partial<Prepared> | null;
-  return typeof value === "object" && value !== null && value.type === "prepared" && Object.keys(value).length === 5
+  return typeof value === "object" && value !== null && value.type === "prepared" && Object.keys(value).length === 6
     && typeof value.documentId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(value.documentId)
     && typeof value.origin === "string"
     && areFields(value.fields)
-    && areSomeCardFields(value.card);
+    && areSomeCardFields(value.card)
+    && isNewPasswordInfo(value.newPassword);
 }
 
 /** Whether `message` is the page's script saying which of a card's fields it filled. */

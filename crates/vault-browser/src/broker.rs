@@ -4,18 +4,19 @@ use std::{
 };
 
 use osm_browser_link::{
-    Caller, CardRequest, Ceremony, FillRequest, Origin, PasskeyRequest, Refusal,
+    Caller, CardRequest, Ceremony, FillRequest, Origin, PasskeyRequest, Refusal, SignupRequest,
 };
 use osm_vault_core::passkey::{Registering, Signing};
 
 /// How many request IDs are remembered, to refuse one that comes again.
 const REMEMBERED: usize = 65_536;
 
-/// What a request asks for: a login for a page, a card for the documents
-/// of a tab, or a passkey for a page.
+/// What a request asks for: a login or sign-up password for a page, a card for
+/// the documents of a tab, or a passkey for a page.
 #[derive(Debug)]
 pub(crate) enum Asked {
     Login(FillRequest),
+    Signup(SignupRequest),
     Card(CardRequest),
     Passkey(Ceremony, PasskeyRequest),
 }
@@ -24,6 +25,7 @@ impl Asked {
     pub fn request_id(&self) -> &str {
         match self {
             Self::Login(request) => &request.request_id,
+            Self::Signup(request) => &request.request_id,
             Self::Card(request) => &request.request_id,
             Self::Passkey(_, request) => &request.request_id,
         }
@@ -48,6 +50,7 @@ impl Asked {
     pub(crate) fn check(&self) -> Result<Origin, Refusal> {
         match self {
             Self::Login(request) => request.check(),
+            Self::Signup(request) => request.check(),
             Self::Card(request) => request.check(),
             // And the site's options, which only the app reads: a request
             // it does not answer is left to the browser.
