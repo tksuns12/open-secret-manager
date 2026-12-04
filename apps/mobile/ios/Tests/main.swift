@@ -99,22 +99,29 @@ do {
     check(fails({ try device.fill(requester: .page(origins: ["https://bank.example.test"]), id: "fixture-bank", asks: .oneTimeCode) }) { if case .NotForThisPage = $0 { true } else { false } }, "a code fills no other page")
     check(fails({ try device.fill(requester: mailPage, id: "fixture-mail", asks: .oneTimeCode) }) { if case .NoOneTimeCode = $0 { true } else { false } }, "a login without a code fills none")
     // The owner's edits cross the other way, unicode and all.
-    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil, identity: nil)
+    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil, identity: nil, customFields: [CustomFieldDraft(name: "PIN", value: "2468")])
     let created = try device.createItem(draft: draft)
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "a new login keeps its password intact")
     let read = try device.item(id: created)
     check(read.tags == ["dev", "work"], "tags are trimmed and case-insensitively deduplicated")
+    check(read.fields == ["PIN"], "custom fields created from draft appear by name only")
+    check(try device.field(id: created, name: "PIN") == "2468", "custom field value is stored and copied through Device.field")
     check(try device.items().first { $0.id == created }?.tags == ["dev", "work"], "item summary exposes tags")
     var renamed = draft
     renamed.username = "someone else"
     renamed.password = nil
     renamed.tags = ["ops"]
+    renamed.customFields = [CustomFieldDraft(name: "PIN", value: nil), CustomFieldDraft(name: "Support", value: "1588-0000")]
     try device.updateItem(id: created, revision: read.revision, draft: renamed)
     check(try device.item(id: created).username == "someone else", "an edit is kept")
     check(try device.item(id: created).tags == ["ops"], "an edit updates tags")
+    check(try device.item(id: created).fields == ["PIN", "Support"], "custom fields keep untouched values and add new ones")
+    check(try device.field(id: created, name: "PIN") == "2468", "untouched custom field keeps its stored value")
+    check(try device.field(id: created, name: "Support") == "1588-0000", "added custom field stores its value")
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "an edit keeps the password it does not name")
     check(fails({ try device.updateItem(id: created, revision: read.revision, draft: renamed) }) { if case .ChangedElsewhere = $0 { true } else { false } }, "an edit of an older reading is refused")
     var passport = draft
+    passport.customFields = nil
     passport.kind = .identity
     passport.title = "Passport"
     passport.username = ""
@@ -161,6 +168,15 @@ do {
     let saved = try device.saveNew(requester: forum, title: "Forum again", username: "me", password: "x")
     check(try device.item(id: saved).url == "https://forum.example.test", "a new login is saved for its page")
     try device.deleteItem(id: saved, revision: try device.item(id: saved).revision)
+    if let trashed = try device.deletedItems().first(where: { $0.id == saved }) {
+        try device.dismissDeleted(id: trashed.id, heads: trashed.heads)
+        check(try !device.deletedItems().contains { $0.id == saved }, "dismissDeleted hides an item from Recently deleted")
+    } else {
+        check(false, "deleted saved item appears in Recently deleted")
+    }
+    let trashCount = UInt32(try device.deletedItems().count)
+    check(try device.emptyTrash() == trashCount, "emptyTrash dismisses every remaining deleted item")
+    check(try device.deletedItems().isEmpty, "Recently deleted is empty after emptyTrash")
     var options = defaultPasswordOptions()
     options.length = 24
     check(try generatePassword(options: options).count == 24, "the generator makes the length asked for")

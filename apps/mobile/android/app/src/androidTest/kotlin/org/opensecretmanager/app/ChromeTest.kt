@@ -87,6 +87,7 @@ class ChromeTest {
                         card = null,
                         identity = null,
                         tags = emptyList(),
+                        customFields = null,
                     ),
                 )
             }

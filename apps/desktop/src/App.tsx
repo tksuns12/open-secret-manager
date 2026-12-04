@@ -441,6 +441,28 @@ function App() {
     }
   }
 
+  async function dismissDeleted(item: DeletedEntry) {
+    try {
+      await bridge.dismissDeletedEntry(item.id, item.heads);
+      setDeleted(await bridge.deletedEntries());
+      setNotice(`${item.title} removed from Recently deleted · on all your devices at the next sync`);
+    } catch (error) {
+      setNotice(commandMessage(error, "It could not be removed"));
+    }
+  }
+
+  async function emptyTrash() {
+    try {
+      const removed = await bridge.emptyTrash();
+      setDeleted(await bridge.deletedEntries());
+      setNotice(removed === 0
+        ? "Recently deleted is already empty"
+        : `${removed} ${removed === 1 ? "item" : "items"} removed from Recently deleted · on all your devices at the next sync`);
+    } catch (error) {
+      setNotice(commandMessage(error, "Recently deleted could not be emptied"));
+    }
+  }
+
   async function changeGenerator(choice: GeneratorChoice) {
     setGenerator(choice);
     try {
@@ -979,7 +1001,7 @@ function App() {
       {devicesOpen && <div className="modal-backdrop" onClick={() => setDevicesOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DEVICES</p><h2>Devices and sync</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDevicesOpen(false)}><X size={18} /></button></div>{!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}<DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { setDevicesOpen(false); setNotice("Enter the vault password to unlock"); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice("Invitation copied · it works once · cleared in 30 seconds"), (error) => setNotice(commandMessage(error, "Nothing was copied"))); }}  onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} /></div></div>}
       {browserOpen && <div className="modal-backdrop" onClick={() => setBrowserOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">BROWSER</p><h2>Filling into a browser</h2></div><button className="icon-button" aria-label="Close" onClick={() => setBrowserOpen(false)}><X size={18} /></button></div><BrowserPanel locked={locked} onNotice={setNotice} /></div></div>}
       {history && !locked && <div className="modal-backdrop" onClick={() => setHistory(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">HISTORY</p><h2>{history.title}</h2></div><button className="icon-button" aria-label="Close" onClick={() => setHistory(null)}><X size={18} /></button></div><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), "Version restored")} /></div></div>}
-      {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} /></div></div>}
+      {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} /></div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} /></div></div>}
       {importOpen && !locked && <div className="modal-backdrop" onClick={closeImport}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">IMPORT</p><h2>Bring in logins from another app</h2></div><button className="icon-button" aria-label="Close" onClick={closeImport}><X size={18} /></button></div><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></div></div>}
       {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : fill.identity ? "Fill an identity" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? `Make a strong password for ${fill.origin}` : `Fill ${fill.card ? "a card" : fill.identity ? "an identity" : "a login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</div></div>}
@@ -2136,16 +2158,23 @@ function HistoryPanel({ versions, onRestore }: { versions: HistoryEntry[]; onRes
   </>;
 }
 
-/** The items deleted on any device, which can be brought back as they were. */
-function DeletedPanel({ items, onRestore }: { items: DeletedEntry[]; onRestore: (item: DeletedEntry) => void }) {
+/** The items deleted on any device, which can be brought back or dismissed from Recently deleted. */
+function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: DeletedEntry[]; onRestore: (item: DeletedEntry) => void; onDismiss: (item: DeletedEntry) => void; onEmpty: () => void }) {
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [confirmingEmpty, setConfirmingEmpty] = useState(false);
   if (items.length === 0) return <p className="review-hint">Nothing has been deleted.</p>;
   return <>
     <p className="review-hint">Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted.</p>
+    {confirmingEmpty
+      ? <div className="delete-confirm"><span>Remove all {items.length} {items.length === 1 ? "item" : "items"} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirmingEmpty(false)}>Keep</button><button type="button" className="generate-button" onClick={() => { setConfirmingEmpty(false); setConfirmingId(null); onEmpty(); }}>Empty trash</button></div></div>
+      : <div className="form-actions"><button type="button" className="secondary" onClick={() => { setConfirmingId(null); setConfirmingEmpty(true); }}>Empty trash…</button></div>}
     <div className="version-list">{items.map((item) => <div key={item.id} className="version-card">
       <div className="version-meta"><strong>{item.title}</strong><code>{kindLabel(item.kind)}</code></div>
       <span className="history-change">{[item.username, item.url].filter(Boolean).join(" · ") || "—"}</span>
       <span className="version-deleted">Deleted on {item.thisDevice ? "this device" : `device ${item.device}`}{item.deletedAt === null ? "" : ` · ${savedTime(item.deletedAt)}`}</span>
-      <button className="generate-button" onClick={() => onRestore(item)}>Restore</button>
+      {confirmingId === item.id
+        ? <div className="delete-confirm"><span>Remove {item.title} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirmingId(null)}>Keep</button><button type="button" className="generate-button" onClick={() => { setConfirmingId(null); onDismiss(item); }}>Remove</button></div></div>
+        : <div className="form-actions"><button type="button" className="generate-button" onClick={() => onRestore(item)}>Restore</button><button type="button" className="secondary" onClick={() => { setConfirmingEmpty(false); setConfirmingId(item.id); }}>Remove…</button></div>}
     </div>)}</div>
   </>;
 }
@@ -2308,6 +2337,7 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
 
 const importSources: { format: ImportFormat; name: string; detail: string }[] = [
   { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
+  { format: "cxf", name: "FIDO CXF", detail: "Passkeys and credentials in Credential Exchange JSON" },
   { format: "1password", name: "1Password", detail: "Logins and notes exported as CSV" },
   { format: "keepassxc", name: "KeePassXC", detail: "Entries exported as CSV" },
   { format: "chrome", name: "Chrome", detail: "Passwords exported as CSV" },
@@ -2447,6 +2477,10 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
   const [notes, setNotes] = useState(detail?.notes ?? "");
   const [tagsText, setTagsText] = useState((detail?.tags ?? []).join(", "));
   const [favorite, setFavorite] = useState(detail?.favorite ?? false);
+  const nextCustomFieldKey = useRef(0);
+  const [customFields, setCustomFields] = useState<{ key: string; name: string; existing: boolean; value: string; showValue: boolean }[]>(() =>
+    (detail?.fields ?? []).map((name, index) => ({ key: `existing-${index}-${name}`, name, existing: true, value: "", showValue: false })),
+  );
   const [saving, setSaving] = useState(false);
   const stored = detail?.card;
   const [cardholder, setCardholder] = useState(stored?.cardholder ?? "");
@@ -2525,8 +2559,27 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
         passportNumber: removeIdPassport ? "" : idPassport.trim() ? idPassport : undefined,
         licenseNumber: removeIdLicense ? "" : idLicense.trim() ? idLicense : undefined,
       } : undefined,
+      customFields: customFields
+        .filter((row) => row.existing || row.name.trim() || row.value)
+        .map((row) => ({
+          name: row.name.trim(),
+          value: row.value ? row.value : undefined,
+        })),
     });
     setSaving(false);
+  }
+
+  function addCustomField() {
+    nextCustomFieldKey.current += 1;
+    setCustomFields((rows) => [...rows, { key: `new-${nextCustomFieldKey.current}`, name: "", existing: false, value: "", showValue: false }]);
+  }
+
+  function updateCustomField(key: string, patch: Partial<{ name: string; value: string; showValue: boolean }>) {
+    setCustomFields((rows) => rows.map((row) => row.key === key ? { ...row, ...patch } : row));
+  }
+
+  function removeCustomField(key: string) {
+    setCustomFields((rows) => rows.filter((row) => row.key !== key));
   }
 
   return <form className="entry-form" onSubmit={submit}>
@@ -2586,6 +2639,22 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
       <label>TOTP secret<input type="password" value={totpSecret} disabled={removeTotp} onChange={(event) => setTotpSecret(event.target.value)} placeholder={detail?.hasTotp ? "Unchanged" : "Base32 secret or otpauth:// URI (optional)"} autoComplete="off" /></label>
       {detail?.hasTotp && <label className="check-row"><input type="checkbox" checked={removeTotp} onChange={(event) => setRemoveTotp(event.target.checked)} /> Remove one-time code</label>}
     </>}
+    <div className="custom-fields-section">
+      <div className="custom-fields-head">
+        <span>Custom fields</span>
+        <button type="button" className="secondary" onClick={addCustomField}><Plus size={13} /> Add field</button>
+      </div>
+      {customFields.length > 0 && <div className="custom-fields-list">{customFields.map((row, index) => <div key={row.key} className="custom-field-row">
+        {row.existing
+          ? <span className="custom-field-name" title={row.name}>{row.name}</span>
+          : <input aria-label={`Custom field name ${index + 1}`} value={row.name} onChange={(event) => updateCustomField(row.key, { name: event.target.value })} placeholder="Field name" autoComplete="off" />}
+        <div className="field-row">
+          <input aria-label={row.existing ? `Replace ${row.name}` : `Custom field value ${index + 1}`} type={row.showValue ? "text" : "password"} value={row.value} onChange={(event) => updateCustomField(row.key, { value: event.target.value })} placeholder={row.existing ? "Unchanged" : "Value"} autoComplete="off" />
+          <button type="button" className="icon-button" title={row.showValue ? "Hide" : "Show"} onClick={() => updateCustomField(row.key, { showValue: !row.showValue })}>{row.showValue ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+          <button type="button" className="icon-button" aria-label={`Remove ${row.name || `custom field ${index + 1}`}`} title="Remove field" onClick={() => removeCustomField(row.key)}><X size={15} /></button>
+        </div>
+      </div>)}</div>}
+    </div>
     <label>Tags<input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="e.g. work, finance" autoComplete="off" /></label>
     <label>Notes<textarea rows={kind === "secure_note" ? 7 : 3} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
     <label className="check-row"><input type="checkbox" checked={favorite} onChange={(event) => setFavorite(event.target.checked)} /> Favorite</label>

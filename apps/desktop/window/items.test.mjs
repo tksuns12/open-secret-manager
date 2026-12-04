@@ -940,3 +940,78 @@ test("an identity's fill lists requested non-secret fields and sends the identit
   await toast(page).filter({ hasText: "Home address was sent to the page · the form was not submitted" }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test("custom fields can be added, kept masked, replaced, and removed in the editor", async () => {
+  const { page, errors } = await window.open();
+  const editor = page.locator(".entry-editor");
+  await page.getByRole("button", { name: /New item/ }).click();
+  await editor.getByLabel("Title").fill("Brokerage");
+  await editor.getByRole("button", { name: /Add field/ }).click();
+  await editor.getByLabel("Custom field name 1").fill("PIN");
+  await editor.getByLabel("Custom field value 1").fill("2468");
+  await editor.getByRole("button", { name: /Add field/ }).click();
+  await editor.getByLabel("Custom field name 2").fill("Branch");
+  await editor.getByLabel("Custom field value 2").fill("Seoul");
+  await editor.getByRole("button", { name: "Create item" }).click();
+
+  await page.locator(".entry-row.selected", { hasText: "Brokerage" }).waitFor();
+  await page.locator(".record-card", { hasText: "PIN" }).waitFor();
+  await page.locator(".record-card", { hasText: "Branch" }).waitFor();
+  // Custom field values are masked, never sent to the detail view.
+  assert.equal(await page.locator(".record-card", { hasText: "2468" }).count(), 0);
+  assert.equal(await page.locator(".record-card", { hasText: "Seoul" }).count(), 0);
+
+  // Editing shows existing fields with Unchanged placeholders, lets us remove one and add another.
+  await page.getByRole("button", { name: "Edit" }).click();
+  assert.equal(await editor.getByLabel("Replace PIN").getAttribute("placeholder"), "Unchanged");
+  await editor.getByRole("button", { name: "Remove Branch" }).click();
+  await editor.getByRole("button", { name: /Add field/ }).click();
+  await editor.getByLabel("Custom field name 2").fill("Account ID");
+  await editor.getByLabel("Custom field value 2").fill("ACC-77");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+
+  await page.locator(".record-card", { hasText: "PIN" }).waitFor();
+  await page.locator(".record-card", { hasText: "Account ID" }).waitFor();
+  assert.equal(await page.locator(".record-card", { hasText: "Branch" }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("recently deleted supports removing one item or emptying trash with honest history notice", async () => {
+  const { page, errors } = await window.open();
+  // Delete two items so both appear in Recently deleted.
+  for (const name of ["Studio Wi-Fi", "Recovery codes"]) {
+    await page.locator(".entry-row", { hasText: name }).click();
+    await page.getByRole("button", { name: /Edit$/ }).click();
+    await page.getByRole("button", { name: "Delete…" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.locator(".entry-row", { hasText: name }).waitFor({ state: "detached" });
+  }
+
+  await page.getByRole("button", { name: /Recently deleted/ }).click();
+  const wifiCard = page.locator(".version-card", { hasText: "Studio Wi-Fi" });
+  await wifiCard.waitFor();
+  await wifiCard.getByRole("button", { name: "Remove…" }).click();
+  await wifiCard.getByText(/Signed history remains encrypted in the vault log and backups/).waitFor();
+  await wifiCard.getByRole("button", { name: "Remove", exact: true }).click();
+  await toast(page).filter({ hasText: "Studio Wi-Fi removed from Recently deleted" }).waitFor();
+  assert.equal(await page.locator(".version-card", { hasText: "Studio Wi-Fi" }).count(), 0);
+  await page.locator(".version-card", { hasText: "Recovery codes" }).waitFor();
+
+  // Empty trash clears the remaining item after confirmation.
+  await page.getByRole("button", { name: "Empty trash…" }).click();
+  await page.locator(".delete-confirm").getByRole("button", { name: "Empty trash" }).click();
+  await toast(page).filter({ hasText: "1 item removed from Recently deleted" }).waitFor();
+  await page.getByText("Nothing has been deleted.").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("import dialog offers FIDO CXF alongside other password manager formats", async () => {
+  const { page, errors } = await window.open();
+  await page.getByTitle("Import").click();
+  const cxfButton = page.getByRole("button", { name: /FIDO CXF/ });
+  await cxfButton.waitFor();
+  await cxfButton.click();
+  await page.getByLabel("What the import adds").waitFor();
+  await page.getByRole("button", { name: "Choose another" }).click();
+  assert.deepEqual(errors, []);
+});

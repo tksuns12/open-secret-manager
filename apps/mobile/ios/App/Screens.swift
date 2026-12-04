@@ -841,6 +841,8 @@ private struct PasswordChange: View {
 private struct DeletedList: View {
     @ObservedObject var model: VaultModel
     let deleted: [DeletedEntry]
+    @State private var confirmingDismiss: DeletedEntry?
+    @State private var confirmingEmpty = false
 
     var body: some View {
         List {
@@ -851,6 +853,10 @@ private struct DeletedList: View {
                     : "Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted.")
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("deleted-hint")
+                if !deleted.isEmpty {
+                    Button("Empty trash…", role: .destructive) { confirmingEmpty = true }
+                        .accessibilityIdentifier("empty-trash")
+                }
             }
             .listRowBackground(Color.clear)
             ForEach(deleted, id: \.id) { entry in
@@ -863,14 +869,19 @@ private struct DeletedList: View {
                             if !shown.isEmpty { Text(shown.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                             Text("Deleted on " + (entry.thisDevice ? "this phone" : "device \(entry.device)")
                                 + (entry.deletedAt.map { " · " + savedTime($0) } ?? "")).font(.caption).foregroundStyle(.secondary)
-                            if restoresHere(entry.kind) {
-                                Button("Restore") { model.restoreDeleted(entry) }
-                                    .buttonStyle(.bordered)
-                                    .padding(.top, 4)
-                                    .accessibilityIdentifier("restore:\(entry.title)")
-                            } else {
-                                Text("Identities are restored on your computer.").font(.caption)
+                            HStack(spacing: 12) {
+                                if restoresHere(entry.kind) {
+                                    Button("Restore") { model.restoreDeleted(entry) }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityIdentifier("restore:\(entry.title)")
+                                } else {
+                                    Text("Identities are restored on your computer.").font(.caption)
+                                }
+                                Button("Remove", role: .destructive) { confirmingDismiss = entry }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("dismiss-deleted:\(entry.title)")
                             }
+                            .padding(.top, 4)
                         }
                     }
                 }
@@ -879,7 +890,33 @@ private struct DeletedList: View {
           .listRowBackground(OSM.card)
         }
         .osmList()
+        .alert("Remove from Recently deleted?", isPresented: Binding(get: { confirmingDismiss != nil }, set: { if !$0 { confirmingDismiss = nil } })) {
+            Button("Keep", role: .cancel) { confirmingDismiss = nil }
+            Button("Remove", role: .destructive) {
+                if let entry = confirmingDismiss {
+                    confirmingDismiss = nil
+                    model.dismissDeleted(entry)
+                }
+            }.accessibilityIdentifier("confirm-dismiss-deleted")
+        } message: {
+            Text("Remove \(confirmingDismiss?.title ?? "this item") from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+        }
+        .alert("Empty Recently deleted?", isPresented: $confirmingEmpty) {
+            Button("Keep", role: .cancel) {}
+            Button("Empty trash", role: .destructive) { model.emptyTrash() }
+                .accessibilityIdentifier("confirm-empty-trash")
+        } message: {
+            Text("Remove all \(deleted.count) \(deleted.count == 1 ? "item" : "items") from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+        }
     }
+}
+
+private struct EditableCustomField: Identifiable {
+    let id = UUID()
+    var name: String
+    let existing: Bool
+    var value: String = ""
+    var showValue: Bool = false
 }
 
 /// Writing a login or a secure note: a new one, or `detail` as it was read.
@@ -903,6 +940,7 @@ private struct ItemEditor: View {
     @State private var notes: String
     @State private var tagsText: String
     @State private var favorite: Bool
+    @State private var customFields: [EditableCustomField]
     @State private var cardholder: String
     @State private var number: String
     @State private var showNumber = false
@@ -954,6 +992,19 @@ private struct ItemEditor: View {
         _notes = State(initialValue: draft?.notes ?? detail?.notes ?? "")
         _tagsText = State(initialValue: (draft?.tags ?? detail?.tags ?? []).joined(separator: ", "))
         _favorite = State(initialValue: draft?.favorite ?? detail?.favorite ?? false)
+        let existingNames = Set(detail?.fields ?? [])
+        let initialCustomFields: [EditableCustomField] = if let draftFields = draft?.customFields {
+            draftFields.map { field in
+                EditableCustomField(
+                    name: field.name,
+                    existing: existingNames.contains(field.name) || field.value == nil,
+                    value: field.value ?? ""
+                )
+            }
+        } else {
+            (detail?.fields ?? []).map { EditableCustomField(name: $0, existing: true) }
+        }
+        _customFields = State(initialValue: initialCustomFields)
         _cardholder = State(initialValue: draft?.card?.cardholder ?? detail?.card?.cardholder ?? "")
         _number = State(initialValue: draft?.card?.number ?? "")
         _expiryMonth = State(initialValue: draft?.card?.expiryMonth ?? detail?.card?.expiryMonth ?? "")
@@ -1027,7 +1078,15 @@ private struct ItemEditor: View {
                 ssn: removeIdSsn ? "" : idSsn.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idSsn,
                 passportNumber: removeIdPassport ? "" : idPassport.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idPassport,
                 licenseNumber: removeIdLicense ? "" : idLicense.trimmingCharacters(in: .whitespaces).isEmpty ? nil : idLicense
-            )
+            ),
+            customFields: customFields
+                .filter { $0.existing || !$0.name.trimmingCharacters(in: .whitespaces).isEmpty || !$0.value.isEmpty }
+                .map { row in
+                    CustomFieldDraft(
+                        name: row.name.trimmingCharacters(in: .whitespaces),
+                        value: row.value.isEmpty ? nil : row.value
+                    )
+                }
         )
     }
 
@@ -1298,6 +1357,48 @@ private struct ItemEditor: View {
                     if detail?.identity?.hasSsn == true || detail?.identity?.hasPassportNumber == true || detail?.identity?.hasLicenseNumber == true {
                         Text("Left blank, stored identification numbers stay as they are.")
                     }
+                }
+            }
+            Section {
+                ForEach($customFields) { $row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if row.existing {
+                            Text(row.name).font(.subheadline).bold()
+                        } else {
+                            TextField("Field name", text: $row.name)
+                                .autocorrectionDisabled()
+                        }
+                        Group {
+                            if row.showValue {
+                                TextField(row.existing ? "Unchanged" : "Value", text: $row.value)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField(row.existing ? "Unchanged" : "Value", text: $row.value)
+                            }
+                        }
+                        .textContentType(.oneTimeCode)
+                        HStack {
+                            Button(row.showValue ? "Hide" : "Show") { row.showValue.toggle() }
+                            Spacer()
+                            Button("Remove", role: .destructive) {
+                                customFields.removeAll { $0.id == row.id }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                    .padding(.vertical, 2)
+                }
+                Button("Add field") {
+                    customFields.append(EditableCustomField(name: "", existing: false))
+                }
+                .accessibilityIdentifier("add-custom-field")
+            } header: {
+                Text("Custom fields")
+            } footer: {
+                if customFields.contains(where: { $0.existing }) {
+                    Text("Left blank, stored custom field values stay as they are.")
                 }
             }
             Section {

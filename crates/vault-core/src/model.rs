@@ -623,6 +623,7 @@ impl std::str::FromStr for UnlockSession {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportFormat {
     BitwardenJson,
+    FidoCxfJson,
     ChromeCsv,
     FirefoxCsv,
     KeePassXcCsv,

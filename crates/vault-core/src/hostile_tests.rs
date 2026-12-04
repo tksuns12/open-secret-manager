@@ -24,6 +24,7 @@ const MARKER: &str = "hunter2-do-not-repeat";
 fn formats() -> impl Strategy<Value = ImportFormat> {
     prop_oneof![
         Just(ImportFormat::BitwardenJson),
+        Just(ImportFormat::FidoCxfJson),
         Just(ImportFormat::ChromeCsv),
         Just(ImportFormat::FirefoxCsv),
         Just(ImportFormat::KeePassXcCsv),

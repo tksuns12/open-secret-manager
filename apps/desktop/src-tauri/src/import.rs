@@ -58,6 +58,11 @@ fn format_of(name: &str) -> Result<(ImportFormat, &'static str, &'static str), C
             "Bitwarden export (unencrypted JSON)",
             "json",
         )),
+        "cxf" => Ok((
+            ImportFormat::FidoCxfJson,
+            "FIDO Credential Exchange (JSON)",
+            "json",
+        )),
         "chrome" => Ok((ImportFormat::ChromeCsv, "Chrome passwords (CSV)", "csv")),
         "firefox" => Ok((ImportFormat::FirefoxCsv, "Firefox logins (CSV)", "csv")),
         "keepassxc" => Ok((ImportFormat::KeePassXcCsv, "KeePassXC export (CSV)", "csv")),

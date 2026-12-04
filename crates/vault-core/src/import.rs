@@ -22,6 +22,7 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
     }
     let (items, warnings) = match format {
         ImportFormat::BitwardenJson => parse_bitwarden(bytes)?,
+        ImportFormat::FidoCxfJson => parse_fido_cxf(bytes)?,
         ImportFormat::ChromeCsv => parse_csv(bytes, CsvFlavor::Chrome)?,
         ImportFormat::FirefoxCsv => parse_csv(bytes, CsvFlavor::Firefox)?,
         ImportFormat::KeePassXcCsv => parse_csv(bytes, CsvFlavor::KeePassXc)?,
@@ -775,4 +776,1464 @@ fn field(record: &csv::StringRecord, indices: &HashMap<String, usize>, name: &st
         .and_then(|index| record.get(*index))
         .unwrap_or_default()
         .to_owned()
+}
+
+const MAX_CXF_ACCOUNTS: usize = 1024;
+const MAX_CXF_COLLECTIONS: usize = 10_000;
+const MAX_CXF_CREDENTIALS_PER_ITEM: usize = 256;
+
+struct CxfExport {
+    version_major: u32,
+    accounts: Vec<CxfAccount>,
+}
+
+struct CxfAccount {
+    collections: Vec<CxfCollection>,
+    items: Vec<CxfItem>,
+}
+
+struct CxfCollection {
+    title: String,
+    item_ids: Vec<String>,
+}
+
+impl Drop for CxfCollection {
+    fn drop(&mut self) {
+        self.title.zeroize();
+        for id in &mut self.item_ids {
+            id.zeroize();
+        }
+    }
+}
+
+struct CxfItem {
+    id: Option<String>,
+    title: String,
+    creation_at: Option<u64>,
+    favorite: bool,
+    tags: Vec<String>,
+    scope_urls: Vec<String>,
+    credentials: Vec<CxfCredential>,
+}
+
+impl Drop for CxfItem {
+    fn drop(&mut self) {
+        self.id.zeroize();
+        self.title.zeroize();
+        for tag in &mut self.tags {
+            tag.zeroize();
+        }
+        for url in &mut self.scope_urls {
+            url.zeroize();
+        }
+    }
+}
+
+#[derive(Default)]
+struct CxfFieldValue {
+    label: Option<String>,
+    value: String,
+}
+
+impl Drop for CxfFieldValue {
+    fn drop(&mut self) {
+        self.label.zeroize();
+        self.value.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for CxfFieldValue {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct FieldVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = CxfFieldValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a CXF EditableField object or scalar value")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue {
+                    label: None,
+                    value: v.to_owned(),
+                })
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue {
+                    label: None,
+                    value: v,
+                })
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue {
+                    label: None,
+                    value: v.to_string(),
+                })
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue {
+                    label: None,
+                    value: v.to_string(),
+                })
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue {
+                    label: None,
+                    value: v.to_string(),
+                })
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(CxfFieldValue::default())
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut label: Option<String> = None;
+                let mut value = String::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "label" => {
+                            label = map.next_value::<Option<String>>()?;
+                        }
+                        "value" => {
+                            let scalar = map.next_value::<Option<CxfScalar>>()?;
+                            if let Some(mut scalar) = scalar {
+                                value = std::mem::take(&mut scalar.0);
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(CxfFieldValue { label, value })
+            }
+        }
+
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+struct CxfScalar(String);
+
+impl Drop for CxfScalar {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for CxfScalar {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ScalarVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ScalarVisitor {
+            type Value = CxfScalar;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a scalar value")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v.to_string()))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v.to_string()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v.to_string()))
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(v.to_string()))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(CxfScalar(String::new()))
+            }
+        }
+
+        deserializer.deserialize_any(ScalarVisitor)
+    }
+}
+
+struct CxfUint(Option<u64>);
+
+impl<'de> Deserialize<'de> for CxfUint {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct UintVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for UintVisitor {
+            type Value = CxfUint;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an unsigned integer or numeric string")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfUint(Some(v)))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(CxfUint(u64::try_from(v).ok()))
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfUint(v.trim().parse::<u64>().ok()))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(CxfUint(None))
+            }
+        }
+
+        deserializer.deserialize_any(UintVisitor)
+    }
+}
+
+struct CxfVersionMajor(u32);
+
+impl<'de> Deserialize<'de> for CxfVersionMajor {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct VersionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for VersionVisitor {
+            type Value = CxfVersionMajor;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a CXF version object or major version integer")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                u32::try_from(v)
+                    .map(CxfVersionMajor)
+                    .map_err(|_| E::custom("invalid CXF version"))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut major: Option<u32> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "major" {
+                        major = Some(map.next_value::<u32>()?);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                major
+                    .map(CxfVersionMajor)
+                    .ok_or_else(|| serde::de::Error::missing_field("major"))
+            }
+        }
+
+        deserializer.deserialize_any(VersionVisitor)
+    }
+}
+
+struct CxfLinkedItem(Option<String>);
+
+impl<'de> Deserialize<'de> for CxfLinkedItem {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct LinkedVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for LinkedVisitor {
+            type Value = CxfLinkedItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an item ID or linked item object")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfLinkedItem((!v.is_empty()).then(|| v.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(CxfLinkedItem((!v.is_empty()).then_some(v)))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut item: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "item" {
+                        item = map.next_value::<Option<String>>()?;
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(CxfLinkedItem(item.filter(|id| !id.is_empty())))
+            }
+        }
+
+        deserializer.deserialize_any(LinkedVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CxfCredential {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    username: Option<CxfFieldValue>,
+    #[serde(default)]
+    user_name: Option<String>,
+    #[serde(default)]
+    password: Option<CxfFieldValue>,
+    #[serde(default)]
+    urls: Vec<String>,
+    // Passkey fields
+    #[serde(default)]
+    credential_id: Option<String>,
+    #[serde(default)]
+    rp_id: Option<String>,
+    #[serde(default)]
+    user_display_name: Option<String>,
+    #[serde(default)]
+    user_handle: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    creation_date: Option<String>,
+    #[serde(default)]
+    creation_at: Option<CxfUint>,
+    #[serde(default)]
+    counter: Option<CxfUint>,
+    #[serde(default)]
+    sign_count: Option<CxfUint>,
+    // TOTP fields
+    #[serde(default)]
+    secret: Option<CxfFieldValue>,
+    #[serde(default)]
+    period: Option<CxfUint>,
+    #[serde(default)]
+    digits: Option<CxfUint>,
+    #[serde(default)]
+    algorithm: Option<String>,
+    // Note fields
+    #[serde(default)]
+    content: Option<CxfFieldValue>,
+    // Credit card & document fields
+    #[serde(default)]
+    number: Option<CxfFieldValue>,
+    #[serde(default)]
+    full_name: Option<CxfFieldValue>,
+    #[serde(default)]
+    card_type: Option<CxfFieldValue>,
+    #[serde(default)]
+    verification_number: Option<CxfFieldValue>,
+    #[serde(default)]
+    expiry_date: Option<CxfFieldValue>,
+    #[serde(default)]
+    valid_from: Option<CxfFieldValue>,
+    #[serde(default)]
+    pin: Option<CxfFieldValue>,
+    #[serde(default)]
+    document_number: Option<CxfFieldValue>,
+    // Person name & address fields
+    #[serde(default)]
+    title: Option<CxfFieldValue>,
+    #[serde(default)]
+    given_name: Option<CxfFieldValue>,
+    #[serde(default)]
+    middle_name: Option<CxfFieldValue>,
+    #[serde(default)]
+    surname: Option<CxfFieldValue>,
+    #[serde(default)]
+    organization: Option<CxfFieldValue>,
+    #[serde(default)]
+    street_address: Option<CxfFieldValue>,
+    #[serde(default)]
+    dependent_locality: Option<CxfFieldValue>,
+    #[serde(default)]
+    city: Option<CxfFieldValue>,
+    #[serde(default)]
+    territory: Option<CxfFieldValue>,
+    #[serde(default)]
+    postal_code: Option<CxfFieldValue>,
+    #[serde(default)]
+    country: Option<CxfFieldValue>,
+    #[serde(default)]
+    tel: Option<CxfFieldValue>,
+    #[serde(default)]
+    email: Option<CxfFieldValue>,
+    // Custom fields
+    #[serde(default)]
+    fields: Vec<CxfFieldValue>,
+}
+
+impl Drop for CxfCredential {
+    fn drop(&mut self) {
+        self.kind.zeroize();
+        self.user_name.zeroize();
+        for url in &mut self.urls {
+            url.zeroize();
+        }
+        self.credential_id.zeroize();
+        self.rp_id.zeroize();
+        self.user_display_name.zeroize();
+        self.user_handle.zeroize();
+        self.key.zeroize();
+        self.creation_date.zeroize();
+        self.algorithm.zeroize();
+    }
+}
+
+impl CxfCredential {
+    fn passkey(&self, item_created_at: Option<u64>) -> Option<Passkey> {
+        let credential_id = decoded(self.credential_id.as_deref()?)?;
+        let rp_id = self.rp_id.as_deref()?;
+        let user_handle = decoded(self.user_handle.as_deref()?)?;
+        let key = Zeroizing::new(decoded(self.key.as_deref()?)?);
+        let user_name = self
+            .username
+            .as_ref()
+            .map(|field| field.value.as_str())
+            .filter(|name| !name.is_empty())
+            .or(self.user_name.as_deref())
+            .unwrap_or_default();
+        let created_at = self
+            .creation_at
+            .as_ref()
+            .and_then(|v| v.0)
+            .or_else(|| self.creation_date.as_deref().and_then(seconds_of))
+            .or(item_created_at)
+            .unwrap_or_default();
+        let sign_count = self
+            .sign_count
+            .as_ref()
+            .and_then(|v| v.0)
+            .or_else(|| self.counter.as_ref().and_then(|v| v.0))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_default();
+        passkey::imported(
+            &credential_id,
+            rp_id,
+            &user_handle,
+            user_name,
+            self.user_display_name.as_deref().unwrap_or_default(),
+            &key,
+            created_at,
+            sign_count,
+        )
+    }
+}
+
+struct BoundedCxfExportSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfExportSeed<'_> {
+    type Value = CxfExport;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ExportVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ExportVisitor<'_> {
+            type Value = CxfExport;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a FIDO CXF JSON export object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut version_major: Option<u32> = None;
+                let mut accounts: Option<Vec<CxfAccount>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "version" => {
+                            if version_major.is_some() {
+                                return Err(serde::de::Error::duplicate_field("version"));
+                            }
+                            version_major = Some(map.next_value::<CxfVersionMajor>()?.0);
+                        }
+                        "accounts" => {
+                            if accounts.is_some() {
+                                return Err(serde::de::Error::duplicate_field("accounts"));
+                            }
+                            accounts = Some(map.next_value_seed(BoundedCxfAccountsSeed {
+                                remaining_items: self.remaining_items,
+                                too_many: self.too_many,
+                            })?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let version_major =
+                    version_major.ok_or_else(|| serde::de::Error::missing_field("version"))?;
+                let accounts =
+                    accounts.ok_or_else(|| serde::de::Error::missing_field("accounts"))?;
+                Ok(CxfExport {
+                    version_major,
+                    accounts,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ExportVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfAccountsSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfAccountsSeed<'_> {
+    type Value = Vec<CxfAccount>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct AccountsVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for AccountsVisitor<'_> {
+            type Value = Vec<CxfAccount>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of CXF accounts")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut accounts =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_CXF_ACCOUNTS));
+                while let Some(account) = seq.next_element_seed(BoundedCxfAccountSeed {
+                    remaining_items: self.remaining_items,
+                    too_many: self.too_many,
+                })? {
+                    if accounts.len() >= MAX_CXF_ACCOUNTS {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many accounts"));
+                    }
+                    accounts.push(account);
+                }
+                Ok(accounts)
+            }
+        }
+
+        deserializer.deserialize_seq(AccountsVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfAccountSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfAccountSeed<'_> {
+    type Value = CxfAccount;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct AccountVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for AccountVisitor<'_> {
+            type Value = CxfAccount;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a CXF account object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut collections = Vec::new();
+                let mut items = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "collections" => {
+                            collections = map.next_value_seed(BoundedCxfCollectionsSeed {
+                                too_many: self.too_many,
+                            })?;
+                        }
+                        "items" => {
+                            items = map.next_value_seed(BoundedCxfItemsSeed {
+                                remaining_items: self.remaining_items,
+                                too_many: self.too_many,
+                            })?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(CxfAccount { collections, items })
+            }
+        }
+
+        deserializer.deserialize_map(AccountVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfCollectionsSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfCollectionsSeed<'_> {
+    type Value = Vec<CxfCollection>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct CollectionsVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for CollectionsVisitor<'_> {
+            type Value = Vec<CxfCollection>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of CXF collections")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct RawCollection {
+                    #[serde(default)]
+                    title: String,
+                    #[serde(default, alias = "itemIds")]
+                    items: Vec<CxfLinkedItem>,
+                }
+
+                let mut collections =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_CXF_COLLECTIONS));
+                while let Some(raw) = seq.next_element::<RawCollection>()? {
+                    if collections.len() >= MAX_CXF_COLLECTIONS {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many collections"));
+                    }
+                    collections.push(CxfCollection {
+                        title: raw.title,
+                        item_ids: raw.items.into_iter().filter_map(|link| link.0).collect(),
+                    });
+                }
+                Ok(collections)
+            }
+        }
+
+        deserializer.deserialize_seq(CollectionsVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfItemsSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfItemsSeed<'_> {
+    type Value = Vec<CxfItem>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ItemsVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ItemsVisitor<'_> {
+            type Value = Vec<CxfItem>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of CXF items")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut items =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(*self.remaining_items));
+                while let Some(item) = seq.next_element_seed(BoundedCxfItemSeed {
+                    too_many: self.too_many,
+                })? {
+                    if *self.remaining_items == 0 {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many items"));
+                    }
+                    *self.remaining_items -= 1;
+                    items.push(item);
+                }
+                Ok(items)
+            }
+        }
+
+        deserializer.deserialize_seq(ItemsVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfItemSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfItemSeed<'_> {
+    type Value = CxfItem;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ItemVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ItemVisitor<'_> {
+            type Value = CxfItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a CXF item object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                struct RawScope {
+                    #[serde(default)]
+                    urls: Vec<String>,
+                }
+
+                let mut id = None;
+                let mut title = String::new();
+                let mut creation_at = None;
+                let mut favorite = false;
+                let mut tags = Vec::new();
+                let mut scope_urls = Vec::new();
+                let mut credentials = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => id = map.next_value::<Option<String>>()?,
+                        "title" => title = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                        "creationAt" => {
+                            creation_at = map.next_value::<Option<CxfUint>>()?.and_then(|v| v.0)
+                        }
+                        "favorite" => favorite = map.next_value::<Option<bool>>()?.unwrap_or(false),
+                        "tags" => {
+                            tags = map.next_value::<Option<Vec<String>>>()?.unwrap_or_default()
+                        }
+                        "scope" => {
+                            if let Some(scope) = map.next_value::<Option<RawScope>>()? {
+                                scope_urls = scope.urls;
+                            }
+                        }
+                        "credentials" => {
+                            credentials = map.next_value_seed(BoundedCxfCredentialsSeed {
+                                too_many: self.too_many,
+                            })?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(CxfItem {
+                    id,
+                    title,
+                    creation_at,
+                    favorite,
+                    tags,
+                    scope_urls,
+                    credentials,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ItemVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedCxfCredentialsSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedCxfCredentialsSeed<'_> {
+    type Value = Vec<CxfCredential>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct CredsVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for CredsVisitor<'_> {
+            type Value = Vec<CxfCredential>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of CXF credentials")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut creds = Vec::with_capacity(
+                    seq.size_hint()
+                        .unwrap_or(0)
+                        .min(MAX_CXF_CREDENTIALS_PER_ITEM),
+                );
+                while let Some(cred) = seq.next_element::<CxfCredential>()? {
+                    if creds.len() >= MAX_CXF_CREDENTIALS_PER_ITEM {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many credentials"));
+                    }
+                    creds.push(cred);
+                }
+                Ok(creds)
+            }
+        }
+
+        deserializer.deserialize_seq(CredsVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+/// Inserts a non-empty field value into `target` if the slot is vacant,
+/// zeroizing unused text.
+fn insert_cxf_field(
+    target: &mut BTreeMap<String, String>,
+    key: &str,
+    value: Option<CxfFieldValue>,
+) {
+    let Some(mut field) = value else {
+        return;
+    };
+    let text = std::mem::take(&mut field.value);
+    if text.is_empty() {
+        return;
+    }
+    match target.entry(key.to_owned()) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(text);
+        }
+        std::collections::btree_map::Entry::Occupied(_) => {
+            let mut text = text;
+            text.zeroize();
+        }
+    }
+}
+
+/// Parses a CXF `year-month` expiry date (`YYYY-MM`, `YYYY/MM`, `MM/YYYY`, or
+/// `MM/YY`) into `(month_2digit, year_4digit)`.
+fn parse_cxf_expiry(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let (left, right) = trimmed
+        .split_once('-')
+        .or_else(|| trimmed.split_once('/'))?;
+    let left = left.trim();
+    let right = right.trim();
+    if left.len() == 4
+        && left.bytes().all(|b| b.is_ascii_digit())
+        && (1..=2).contains(&right.len())
+        && right.bytes().all(|b| b.is_ascii_digit())
+    {
+        let month: u32 = right.parse().ok()?;
+        if (1..=12).contains(&month) {
+            return Some((format!("{month:02}"), left.to_owned()));
+        }
+    } else if (1..=2).contains(&left.len())
+        && left.bytes().all(|b| b.is_ascii_digit())
+        && (right.len() == 4 || right.len() == 2)
+        && right.bytes().all(|b| b.is_ascii_digit())
+    {
+        let month: u32 = left.parse().ok()?;
+        if (1..=12).contains(&month) {
+            let year = if right.len() == 2 {
+                format!("20{right}")
+            } else {
+                right.to_owned()
+            };
+            return Some((format!("{month:02}"), year));
+        }
+    }
+    None
+}
+
+fn cxf_totp_secret(cred: &mut CxfCredential) -> std::result::Result<Option<String>, &'static str> {
+    let Some(mut raw_field) = cred.secret.take() else {
+        return Ok(None);
+    };
+    let raw = Zeroizing::new(std::mem::take(&mut raw_field.value));
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with("otpauth://") {
+        return Ok(Some(trimmed.to_owned()));
+    }
+    let period = cred.period.as_ref().and_then(|v| v.0).unwrap_or(30);
+    let digits = cred.digits.as_ref().and_then(|v| v.0).unwrap_or(6);
+    if period == 0 {
+        return Err("TOTP period must be positive; skipped");
+    }
+    if digits != 6 && digits != 8 {
+        return Err("TOTP digits must be 6 or 8; skipped");
+    }
+    let alg = match cred
+        .algorithm
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => "SHA1",
+        Some(value)
+            if value.eq_ignore_ascii_case("sha1") || value.eq_ignore_ascii_case("sha-1") =>
+        {
+            "SHA1"
+        }
+        Some(value)
+            if value.eq_ignore_ascii_case("sha256") || value.eq_ignore_ascii_case("sha-256") =>
+        {
+            "SHA256"
+        }
+        Some(value)
+            if value.eq_ignore_ascii_case("sha512") || value.eq_ignore_ascii_case("sha-512") =>
+        {
+            "SHA512"
+        }
+        Some(_) => return Err("unsupported TOTP algorithm; skipped"),
+    };
+    if alg == "SHA1" && digits == 6 && period == 30 {
+        return Ok(Some(trimmed.to_owned()));
+    }
+    let cleaned: Zeroizing<String> = Zeroizing::new(
+        trimmed
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace() && *ch != '-')
+            .collect(),
+    );
+    if cleaned.is_empty()
+        || !cleaned
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'=')
+    {
+        return Err("invalid TOTP secret characters; skipped");
+    }
+    Ok(Some(format!(
+        "otpauth://totp/?secret={}&algorithm={alg}&digits={digits}&period={period}",
+        cleaned.as_str()
+    )))
+}
+
+fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
+    let mut remaining_items = MAX_IMPORT_ITEMS;
+    let mut too_many_flag = false;
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let parsed = serde::de::DeserializeSeed::deserialize(
+        BoundedCxfExportSeed {
+            remaining_items: &mut remaining_items,
+            too_many: &mut too_many_flag,
+        },
+        &mut deserializer,
+    )
+    .and_then(|value| {
+        deserializer.end()?;
+        Ok(value)
+    });
+    let mut export = match parsed {
+        Ok(export) => export,
+        Err(_) if too_many_flag => return Err(too_many()),
+        Err(error) => {
+            return Err(Error::InvalidImport(format!(
+                "not a FIDO CXF JSON export (line {}, column {})",
+                error.line(),
+                error.column()
+            )));
+        }
+    };
+    if export.version_major > 1 {
+        return Err(Error::InvalidImport("unsupported FIDO CXF version".into()));
+    }
+
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut row = 0_usize;
+
+    for mut account in std::mem::take(&mut export.accounts) {
+        let mut collection_tags: HashMap<String, Vec<String>> = HashMap::new();
+        for collection in &account.collections {
+            let tag = collection.title.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            for item_id in &collection.item_ids {
+                collection_tags
+                    .entry(item_id.clone())
+                    .or_default()
+                    .push(tag.to_owned());
+            }
+        }
+
+        for mut source in std::mem::take(&mut account.items) {
+            row += 1;
+            if source.title.trim().is_empty() {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "empty title; skipped".into(),
+                });
+                continue;
+            }
+
+            let mut has_login = false;
+            let mut has_card = false;
+            let mut has_identity = false;
+            let mut has_note = false;
+            let mut has_custom = false;
+
+            let mut username = String::new();
+            let mut password = String::new();
+            let mut url = source
+                .scope_urls
+                .iter_mut()
+                .find(|candidate| !candidate.trim().is_empty())
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let mut notes = String::new();
+            let mut totp_secret: Option<String> = None;
+            let mut custom_fields = BTreeMap::new();
+            let mut passkeys: Vec<Passkey> = Vec::new();
+            let mut skipped_passkeys = 0_usize;
+
+            for mut cred in std::mem::take(&mut source.credentials) {
+                match cred.kind.as_str() {
+                    "basic-auth" => {
+                        has_login = true;
+                        if username.is_empty() {
+                            if let Some(mut field) = cred.username.take() {
+                                username = std::mem::take(&mut field.value);
+                            }
+                        }
+                        if password.is_empty() {
+                            if let Some(mut field) = cred.password.take() {
+                                password = std::mem::take(&mut field.value);
+                            }
+                        }
+                        if url.is_empty() {
+                            if let Some(found) = cred
+                                .urls
+                                .iter_mut()
+                                .find(|candidate| !candidate.trim().is_empty())
+                            {
+                                url = std::mem::take(found);
+                            }
+                        }
+                    }
+                    "passkey" => match cred.passkey(source.creation_at) {
+                        Some(passkey)
+                            if passkeys.len() < passkey::MAX_PASSKEYS
+                                && !passkeys.iter().any(|kept| {
+                                    kept.rp_id == passkey.rp_id
+                                        && kept.credential_id == passkey.credential_id
+                                }) =>
+                        {
+                            has_login = true;
+                            passkeys.push(passkey);
+                        }
+                        _ => skipped_passkeys += 1,
+                    },
+                    "totp" => {
+                        if totp_secret.is_none() {
+                            match cxf_totp_secret(&mut cred) {
+                                Ok(Some(secret)) => {
+                                    has_login = true;
+                                    totp_secret = Some(secret);
+                                }
+                                Ok(None) => {}
+                                Err(reason) => warnings.push(ImportWarning {
+                                    row,
+                                    message: reason.into(),
+                                }),
+                            }
+                        }
+                    }
+                    "note" => {
+                        has_note = true;
+                        if let Some(mut content) = cred.content.take() {
+                            let text = std::mem::take(&mut content.value);
+                            if !text.is_empty() {
+                                if !notes.is_empty() {
+                                    notes.push_str("\n\n");
+                                }
+                                notes.push_str(&text);
+                                let mut text = text;
+                                text.zeroize();
+                            }
+                        }
+                    }
+                    "credit-card" => {
+                        has_card = true;
+                        insert_cxf_field(&mut custom_fields, card::NUMBER, cred.number.take());
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            card::CARDHOLDER,
+                            cred.full_name.take(),
+                        );
+                        insert_cxf_field(&mut custom_fields, card::BRAND, cred.card_type.take());
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            card::SECURITY_CODE,
+                            cred.verification_number.take(),
+                        );
+                        if let Some(mut expiry) = cred.expiry_date.take() {
+                            let raw = Zeroizing::new(std::mem::take(&mut expiry.value));
+                            if let Some((month, year)) = parse_cxf_expiry(&raw) {
+                                custom_fields
+                                    .entry(card::EXPIRY_MONTH.to_owned())
+                                    .or_insert(month);
+                                custom_fields
+                                    .entry(card::EXPIRY_YEAR.to_owned())
+                                    .or_insert(year);
+                            }
+                        }
+                        insert_cxf_field(&mut custom_fields, "PIN", cred.pin.take());
+                        insert_cxf_field(&mut custom_fields, "Valid from", cred.valid_from.take());
+                    }
+                    "person-name" => {
+                        has_identity = true;
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::TITLE,
+                            cred.title.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::FIRST_NAME,
+                            cred.given_name.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::MIDDLE_NAME,
+                            cred.middle_name.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::LAST_NAME,
+                            cred.surname.take(),
+                        );
+                    }
+                    "address" => {
+                        has_identity = true;
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::COMPANY,
+                            cred.organization.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::ADDRESS_1,
+                            cred.street_address.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::ADDRESS_2,
+                            cred.dependent_locality.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::CITY,
+                            cred.city.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::STATE,
+                            cred.territory.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::POSTAL_CODE,
+                            cred.postal_code.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::COUNTRY,
+                            cred.country.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::PHONE,
+                            cred.tel.take(),
+                        );
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::EMAIL,
+                            cred.email.take(),
+                        );
+                    }
+                    "passport" => {
+                        has_identity = true;
+                        let number = cred.document_number.take().or_else(|| cred.number.take());
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::PASSPORT_NUMBER,
+                            number,
+                        );
+                    }
+                    "drivers-license" => {
+                        has_identity = true;
+                        let number = cred.document_number.take().or_else(|| cred.number.take());
+                        insert_cxf_field(
+                            &mut custom_fields,
+                            crate::identity::LICENSE_NUMBER,
+                            number,
+                        );
+                    }
+                    "social-security-number" => {
+                        has_identity = true;
+                        let number = cred.number.take().or_else(|| cred.document_number.take());
+                        insert_cxf_field(&mut custom_fields, crate::identity::SSN, number);
+                    }
+                    "identity-document" => {
+                        has_identity = true;
+                        let number = cred.document_number.take().or_else(|| cred.number.take());
+                        insert_cxf_field(&mut custom_fields, "Document number", number);
+                    }
+                    "custom-fields" => {
+                        has_custom = true;
+                        for mut field in std::mem::take(&mut cred.fields) {
+                            let label = field
+                                .label
+                                .take()
+                                .map(|text| text.trim().to_owned())
+                                .unwrap_or_default();
+                            let value = std::mem::take(&mut field.value);
+                            if !label.is_empty() && !value.is_empty() {
+                                match custom_fields.entry(label) {
+                                    std::collections::btree_map::Entry::Vacant(slot) => {
+                                        slot.insert(value);
+                                    }
+                                    std::collections::btree_map::Entry::Occupied(_) => {
+                                        let mut value = value;
+                                        value.zeroize();
+                                    }
+                                }
+                            } else {
+                                let mut value = value;
+                                value.zeroize();
+                            }
+                        }
+                    }
+                    other => {
+                        let safe_name = (!other.is_empty()
+                            && other.len() <= 32
+                            && other.bytes().all(|b| {
+                                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+                            }))
+                        .then_some(other);
+                        warnings.push(ImportWarning {
+                            row,
+                            message: match safe_name {
+                                Some(name) => {
+                                    format!("unsupported CXF credential type {name}; skipped")
+                                }
+                                None => "unsupported CXF credential type; skipped".into(),
+                            },
+                        });
+                    }
+                }
+            }
+
+            if skipped_passkeys > 0 {
+                warnings.push(ImportWarning {
+                    row,
+                    message: format!(
+                        "{skipped_passkeys} passkey{} not imported: this app takes P-256 keys for a site's domain, \
+                         at most {} on a login",
+                        if skipped_passkeys == 1 { " was" } else { "s were" },
+                        passkey::MAX_PASSKEYS
+                    ),
+                });
+            }
+
+            let kind = if has_login {
+                ItemKind::Login
+            } else if has_card {
+                ItemKind::Card
+            } else if has_identity {
+                ItemKind::Identity
+            } else if has_note || has_custom {
+                ItemKind::SecureNote
+            } else {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "no supported credentials; skipped".into(),
+                });
+                continue;
+            };
+
+            if kind == ItemKind::Login && username.is_empty() {
+                if let Some(first_name) = passkeys
+                    .iter()
+                    .find(|pk| !pk.user_name.is_empty())
+                    .map(|pk| pk.user_name.clone())
+                {
+                    username = first_name;
+                }
+            }
+
+            if !url.is_empty() && url::Url::parse(&url).is_err() {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "URL is not absolute; imported unchanged".into(),
+                });
+            }
+
+            let mut raw_tags = std::mem::take(&mut source.tags);
+            if let Some(item_id) = source.id.as_deref() {
+                if let Some(extra) = collection_tags.get(item_id) {
+                    raw_tags.extend(extra.iter().cloned());
+                }
+            }
+            let tags = crate::normalize_tags(raw_tags);
+
+            items.push(Item {
+                id: Uuid::new_v4().to_string(),
+                title: std::mem::take(&mut source.title),
+                kind,
+                username: if kind == ItemKind::Login {
+                    username
+                } else {
+                    username.zeroize();
+                    String::new()
+                },
+                password: if kind == ItemKind::Login {
+                    password
+                } else {
+                    password.zeroize();
+                    String::new()
+                },
+                url: if kind == ItemKind::Login {
+                    url
+                } else {
+                    url.zeroize();
+                    String::new()
+                },
+                notes,
+                totp_secret: if kind == ItemKind::Login {
+                    totp_secret
+                } else {
+                    totp_secret.zeroize();
+                    None
+                },
+                custom_fields,
+                tags,
+                favorite: source.favorite,
+                passkeys: if kind == ItemKind::Login {
+                    passkeys
+                } else {
+                    Vec::new()
+                },
+                unknown_fields: BTreeMap::new(),
+            });
+        }
+    }
+
+    Ok((items, warnings))
 }

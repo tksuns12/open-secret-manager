@@ -4637,3 +4637,455 @@ fn a_table_rewritten_while_the_vault_is_open_and_locked_is_refused_at_unlock() {
     assert!(!locked.is_unlocked());
     assert!(fs::read(&path).unwrap() == before);
 }
+
+#[test]
+fn dismiss_deleted_and_empty_trash_hide_items_while_preserving_sync_and_row_seal() {
+    let dir = tempdir().unwrap();
+    let path_a = dir.path().join("a.db");
+    let (mut a, _) = Vault::create(&path_a, "password").unwrap();
+
+    let first_item = login("Alpha");
+    let second_item = login("Beta");
+    let third_item = login("Gamma");
+    let rev1 = a.put(first_item.clone()).unwrap();
+    let rev2 = a.put(second_item.clone()).unwrap();
+    let rev3 = a.put(third_item.clone()).unwrap();
+
+    // Live items cannot be dismissed, nor can reserved IDs or empty heads.
+    assert!(matches!(
+        a.dismiss_deleted(&first_item.id, std::slice::from_ref(&rev1.revision)),
+        Err(Error::Conflict { .. })
+    ));
+    assert!(matches!(
+        a.dismiss_deleted(
+            crate::storage::RESERVED_IDS[0],
+            std::slice::from_ref(&rev1.revision)
+        ),
+        Err(Error::InvalidItem(_))
+    ));
+    assert!(matches!(
+        a.dismiss_deleted(&first_item.id, &[]),
+        Err(Error::InvalidItem(_))
+    ));
+
+    // Delete all three items so they appear in Recently deleted.
+    let del1 = a.delete(&first_item.id, &rev1.revision).unwrap();
+    a.delete(&second_item.id, &rev2.revision).unwrap();
+    a.delete(&third_item.id, &rev3.revision).unwrap();
+    assert_eq!(a.deleted_items().unwrap().len(), 3);
+
+    // Dismissing one hides it, leaves the others, and rejects stale head reuse.
+    a.dismiss_deleted(&first_item.id, std::slice::from_ref(&del1.revision))
+        .unwrap();
+    assert_eq!(a.deleted_items().unwrap().len(), 2);
+    assert!(a
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.item_id != first_item.id));
+    assert!(matches!(
+        a.dismiss_deleted(&first_item.id, std::slice::from_ref(&del1.revision)),
+        Err(Error::Conflict { .. })
+    ));
+    // Immutable signed history remains intact on disk.
+    assert!(a.history(&first_item.id).unwrap().len() >= 3);
+
+    // Empty trash clears the remaining two items and is idempotent.
+    assert_eq!(a.empty_trash().unwrap(), 2);
+    assert!(a.deleted_items().unwrap().is_empty());
+    assert_eq!(a.empty_trash().unwrap(), 0);
+
+    // Reopening verifies row_seal stayed intact (no rows deleted).
+    drop(a);
+    let mut a = reopened(&path_a, "password");
+    assert!(!a.rows_changed());
+    assert!(a.deleted_items().unwrap().is_empty());
+
+    // Locked vault refuses both operations.
+    a.lock();
+    assert!(matches!(
+        a.dismiss_deleted(&first_item.id, std::slice::from_ref(&del1.revision)),
+        Err(Error::Locked)
+    ));
+    assert!(matches!(a.empty_trash(), Err(Error::Locked)));
+}
+
+#[test]
+fn trash_purge_converges_across_devices_and_preserves_concurrent_restore() {
+    let dir = tempdir().unwrap();
+    let (mut a, _) = Vault::create(dir.path().join("a.db"), "password").unwrap();
+    let mut b = Vault::join(
+        dir.path().join("b.db"),
+        "password",
+        crate::PendingDevice::generate(),
+        a.enrollment_material().unwrap(),
+    )
+    .unwrap();
+    authorize(&mut a, &b);
+
+    // 1. Concurrent delete (B) vs delete+dismiss (A) converges to hidden on both.
+    let item_both = login("BothDeleted");
+    let rev_both = a.put(item_both.clone()).unwrap();
+    // 2. Concurrent restore (B) vs dismiss (A) keeps the restored item live (conflict).
+    let item_race = login("RestoreRace");
+    let rev_race = a.put(item_race.clone()).unwrap();
+    let del_race = a.delete(&item_race.id, &rev_race.revision).unwrap();
+    // 3. Re-delete after restore reappears in Recently deleted.
+    let item_redelete = login("ReDeleted");
+    let rev_redelete = a.put(item_redelete.clone()).unwrap();
+    let del_redelete = a.delete(&item_redelete.id, &rev_redelete.revision).unwrap();
+    a.dismiss_deleted(
+        &item_redelete.id,
+        std::slice::from_ref(&del_redelete.revision),
+    )
+    .unwrap();
+
+    deliver(&mut b, &a);
+
+    // Device A deletes and dismisses `item_both`, while B independently deletes it.
+    let del_both_a = a.delete(&item_both.id, &rev_both.revision).unwrap();
+    a.dismiss_deleted(&item_both.id, std::slice::from_ref(&del_both_a.revision))
+        .unwrap();
+    b.delete(&item_both.id, &rev_both.revision).unwrap();
+
+    // Device A dismisses `item_race`, while B concurrently restores it.
+    a.dismiss_deleted(&item_race.id, std::slice::from_ref(&del_race.revision))
+        .unwrap();
+    b.restore(
+        &item_race.id,
+        &rev_race.revision,
+        std::slice::from_ref(&del_race.revision),
+    )
+    .unwrap();
+
+    // Sync in both directions: order does not matter.
+    deliver(&mut b, &a);
+    deliver(&mut a, &b);
+
+    // `item_both` is hidden from Recently deleted on both devices.
+    assert!(a
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.item_id != item_both.id));
+    assert!(b
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.item_id != item_both.id));
+
+    // `item_race` stays live in conflict on both devices and is not in trash.
+    let live_a = a.get(&item_race.id).unwrap();
+    let live_b = b.get(&item_race.id).unwrap();
+    assert!(live_a.conflict && live_b.conflict);
+    assert!(a
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.item_id != item_race.id));
+
+    // Restoring a dismissed item from history and deleting it again puts it back in trash.
+    let current_heads: Vec<String> = a
+        .history(&item_redelete.id)
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.current)
+        .map(|v| v.revision)
+        .collect();
+    let restored = a
+        .restore(&item_redelete.id, &rev_redelete.revision, &current_heads)
+        .unwrap();
+    a.delete(&item_redelete.id, &restored.revision).unwrap();
+    assert!(a
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.item_id == item_redelete.id));
+}
+
+#[test]
+fn fido_cxf_import_reads_passkeys_logins_totp_cards_identities_notes_and_rejects_bad_input() {
+    use crate::ItemKind;
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate, pkcs8::EncodePrivateKey, SecretKey};
+
+    let signing_key = SigningKey::try_generate().unwrap();
+    let pkcs8 = SecretKey::from(&signing_key).to_pkcs8_der().unwrap();
+    let key_b64 = Base64UrlUnpadded::encode_string(pkcs8.as_bytes());
+    let cred_id_b64 = Base64UrlUnpadded::encode_string(b"cxf-cred-id-0001");
+    let user_handle_b64 = Base64UrlUnpadded::encode_string(b"cxf-user-handle");
+
+    let export = serde_json::json!({
+        "version": { "major": 1, "minor": 0 },
+        "exporterRpId": "exporter.example",
+        "timestamp": 1730000000,
+        "accounts": [
+            {
+                "id": "acc-1",
+                "collections": [
+                    { "id": "col-1", "title": "Work", "items": [{ "item": "item-login" }] },
+                    { "id": "col-2", "title": "Finance", "itemIds": ["item-card"] }
+                ],
+                "items": [
+                    {
+                        "id": "item-login",
+                        "title": "GitHub",
+                        "creationAt": 1700000000,
+                        "favorite": true,
+                        "tags": ["dev", "WORK"],
+                        "scope": { "urls": ["https://github.com/login"] },
+                        "credentials": [
+                            {
+                                "type": "basic-auth",
+                                "username": { "fieldType": "string", "value": "octocat" },
+                                "password": { "fieldType": "concealed-string", "value": "cxf-secret-pw" }
+                            },
+                            {
+                                "type": "totp",
+                                "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                                "algorithm": "sha256",
+                                "digits": 8,
+                                "period": 60
+                            },
+                            {
+                                "type": "passkey",
+                                "credentialId": cred_id_b64,
+                                "rpId": "github.com",
+                                "username": "octocat",
+                                "userDisplayName": "The Octocat",
+                                "userHandle": user_handle_b64,
+                                "key": key_b64,
+                                "signCount": 4
+                            },
+                            {
+                                "type": "custom-fields",
+                                "fields": [
+                                    { "label": "Recovery PIN", "fieldType": "concealed-string", "value": "9988" }
+                                ]
+                            },
+                            { "type": "note", "content": { "value": "Primary account" } },
+                            { "type": "ssh-key", "privateKey": "ignored-ssh-secret" }
+                        ]
+                    },
+                    {
+                        "id": "item-passkey-only",
+                        "title": "Passkey Portal",
+                        "credentials": [
+                            {
+                                "type": "passkey",
+                                "credentialId": Base64UrlUnpadded::encode_string(b"cxf-cred-id-0002"),
+                                "rpId": "portal.example",
+                                "userName": "alice@portal.example",
+                                "userDisplayName": "Alice",
+                                "userHandle": user_handle_b64,
+                                "key": key_b64
+                            },
+                            {
+                                "type": "passkey",
+                                "credentialId": Base64UrlUnpadded::encode_string(b"bad-cred"),
+                                "rpId": "github.io",
+                                "username": "bad",
+                                "userDisplayName": "Bad",
+                                "userHandle": user_handle_b64,
+                                "key": key_b64
+                            }
+                        ]
+                    },
+                    {
+                        "id": "item-card",
+                        "title": "Everyday Visa",
+                        "credentials": [
+                            {
+                                "type": "credit-card",
+                                "fullName": { "value": "Ada Lovelace" },
+                                "number": { "value": "4111 1111 1111 4242" },
+                                "cardType": { "value": "Visa" },
+                                "expiryDate": { "value": "2031-09" },
+                                "verificationNumber": { "value": "789" },
+                                "pin": { "value": "1357" }
+                            }
+                        ]
+                    },
+                    {
+                        "id": "item-id",
+                        "title": "Personal Profile",
+                        "credentials": [
+                            {
+                                "type": "person-name",
+                                "title": { "value": "Dr" },
+                                "givenName": { "value": "Ada" },
+                                "surname": { "value": "Lovelace" }
+                            },
+                            {
+                                "type": "address",
+                                "organization": { "value": "Analytical Engines" },
+                                "streetAddress": { "value": "12 Oak St" },
+                                "city": { "value": "London" },
+                                "postalCode": { "value": "SW1A 1AA" },
+                                "country": { "value": "GB" },
+                                "tel": { "value": "+44-1234" },
+                                "email": { "value": "ada@example.test" }
+                            },
+                            { "type": "passport", "documentNumber": { "value": "P-987654" } },
+                            { "type": "drivers-license", "documentNumber": { "value": "DL-444" } },
+                            { "type": "social-security-number", "number": { "value": "123-45-6789" } }
+                        ]
+                    },
+                    {
+                        "id": "item-note",
+                        "title": "Safe combination",
+                        "credentials": [
+                            { "type": "note", "content": "Left 12, Right 34" }
+                        ]
+                    },
+                    {
+                        "id": "item-unsupported-only",
+                        "title": "Wi-Fi",
+                        "credentials": [
+                            { "type": "wifi", "ssid": "HomeNet" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    let bytes = serde_json::to_vec(&export).unwrap();
+    let preview = preview_import(ImportFormat::FidoCxfJson, &bytes).unwrap();
+    assert_eq!(preview.valid_count(), 5);
+
+    // Verify Login + Passkey + SHA-256 TOTP + Custom fields + Tags.
+    let gh = &preview.items()[0];
+    assert_eq!(gh.kind, ItemKind::Login);
+    assert_eq!(gh.title, "GitHub");
+    assert_eq!(gh.username, "octocat");
+    assert_eq!(gh.password, "cxf-secret-pw");
+    assert_eq!(gh.url, "https://github.com/login");
+    assert!(gh.favorite);
+    assert_eq!(gh.tags, vec!["dev", "WORK"]);
+    assert_eq!(gh.notes, "Primary account");
+    assert_eq!(
+        gh.custom_fields.get("Recovery PIN").map(String::as_str),
+        Some("9988")
+    );
+    let totp = gh.totp_secret.as_deref().unwrap();
+    let live = crate::totp_code_with_ttl(totp, 115).unwrap();
+    assert_eq!(live.period, 60);
+    assert_eq!(live.code.len(), 8);
+    assert_eq!(gh.passkeys.len(), 1);
+    assert_eq!(gh.passkeys[0].rp_id, "github.com");
+    assert_eq!(gh.passkeys[0].sign_count, 4);
+    assert_eq!(gh.passkeys[0].created_at, 1700000000);
+    let assertion = gh.passkeys[0]
+        .assert(&[7_u8; 32], true, 1_800_000_000)
+        .unwrap();
+    assert!(!assertion.signature.is_empty());
+
+    // Passkey-only login uses passkey userName fallback and skips public-suffix passkey.
+    let portal = &preview.items()[1];
+    assert_eq!(portal.kind, ItemKind::Login);
+    assert_eq!(portal.username, "alice@portal.example");
+    assert_eq!(portal.passkeys.len(), 1);
+    assert_eq!(portal.passkeys[0].rp_id, "portal.example");
+
+    // Credit card maps CXF year-month and canonical card fields.
+    let card = &preview.items()[2];
+    assert_eq!(card.kind, ItemKind::Card);
+    assert_eq!(card.tags, vec!["Finance"]);
+    assert_eq!(
+        card.custom_fields
+            .get(crate::card::CARDHOLDER)
+            .map(String::as_str),
+        Some("Ada Lovelace")
+    );
+    assert_eq!(
+        card.custom_fields
+            .get(crate::card::EXPIRY_MONTH)
+            .map(String::as_str),
+        Some("09")
+    );
+    assert_eq!(
+        card.custom_fields
+            .get(crate::card::EXPIRY_YEAR)
+            .map(String::as_str),
+        Some("2031")
+    );
+    assert_eq!(
+        card.custom_fields
+            .get(crate::card::SECURITY_CODE)
+            .map(String::as_str),
+        Some("789")
+    );
+    assert_eq!(
+        card.custom_fields.get("PIN").map(String::as_str),
+        Some("1357")
+    );
+
+    // Identity maps person-name, address, passport, license, and SSN cleanly.
+    let ident = &preview.items()[3];
+    assert_eq!(ident.kind, ItemKind::Identity);
+    assert_eq!(
+        ident
+            .custom_fields
+            .get(crate::identity::FIRST_NAME)
+            .map(String::as_str),
+        Some("Ada")
+    );
+    assert_eq!(
+        ident
+            .custom_fields
+            .get(crate::identity::CITY)
+            .map(String::as_str),
+        Some("London")
+    );
+    assert_eq!(
+        ident
+            .custom_fields
+            .get(crate::identity::PASSPORT_NUMBER)
+            .map(String::as_str),
+        Some("P-987654")
+    );
+    assert_eq!(
+        ident
+            .custom_fields
+            .get(crate::identity::LICENSE_NUMBER)
+            .map(String::as_str),
+        Some("DL-444")
+    );
+    assert_eq!(
+        ident
+            .custom_fields
+            .get(crate::identity::SSN)
+            .map(String::as_str),
+        Some("123-45-6789")
+    );
+
+    // Secure note.
+    let note = &preview.items()[4];
+    assert_eq!(note.kind, ItemKind::SecureNote);
+    assert_eq!(note.notes, "Left 12, Right 34");
+
+    // Warnings contain no secrets.
+    let warning_text = format!("{:?}", preview.warnings());
+    assert!(warning_text.contains("ssh-key"));
+    assert!(warning_text.contains("1 passkey was not imported"));
+    assert!(warning_text.contains("no supported credentials"));
+    assert!(!warning_text.contains("ignored-ssh-secret"));
+    assert!(!warning_text.contains("cxf-secret-pw"));
+
+    // End-to-end confirm_import writes all 5 items into a vault cleanly.
+    let dir = tempdir().unwrap();
+    let (mut vault, _) = Vault::create(dir.path().join("vault.db"), "password").unwrap();
+    let written = vault.confirm_import(preview).unwrap();
+    assert_eq!(written.len(), 5);
+    assert_eq!(vault.list().unwrap().len(), 5);
+
+    // Unsupported version & malformed JSON reject cleanly without quoting secret values.
+    let future = br#"{"version":{"major":2,"minor":0},"accounts":[]}"#;
+    assert!(matches!(
+        preview_import(ImportFormat::FidoCxfJson, future),
+        Err(Error::InvalidImport(_))
+    ));
+    let secret_bad = br#"{"version":"TOP_SECRET_PASSWORD_DO_NOT_LEAK","accounts":[]}"#;
+    let err = preview_import(ImportFormat::FidoCxfJson, secret_bad).unwrap_err();
+    assert!(!err.to_string().contains("TOP_SECRET_PASSWORD_DO_NOT_LEAK"));
+}

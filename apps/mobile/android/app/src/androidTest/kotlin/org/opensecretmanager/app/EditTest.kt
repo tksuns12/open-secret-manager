@@ -386,7 +386,7 @@ class EditTest {
                 bank.revision,
                 org.opensecretmanager.vault.ItemDraft(
                     title = "Bank", kind = bank.kind, username = bank.username, url = bank.url,
-                    notes = "changed elsewhere", favorite = bank.favorite, password = null, oneTimeCodeSecret = null, card = null, identity = null, tags = bank.tags,
+                    notes = "changed elsewhere", favorite = bank.favorite, password = null, oneTimeCodeSecret = null, card = null, identity = null, tags = bank.tags, customFields = null,
                 ),
             )
         }

@@ -714,6 +714,31 @@ impl CardDetail {
     }
 }
 
+/// One extra custom field submitted from the form. `value: None` keeps the
+/// stored value for `name`; `Some(v)` sets or replaces it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CustomFieldInput {
+    name: String,
+    value: Option<String>,
+}
+
+impl Drop for CustomFieldInput {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.value.zeroize();
+    }
+}
+
+impl std::fmt::Debug for CustomFieldInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomFieldInput")
+            .field("name", &"[REDACTED]")
+            .field("has_value", &self.value.is_some())
+            .finish()
+    }
+}
+
 /// Form input for create and edit. `password` and `totp_secret` are `None`
 /// to keep the stored value; an empty `totp_secret` removes it.
 #[derive(Deserialize)]
@@ -735,6 +760,11 @@ struct EntryInput {
     /// An identity's fields, for an identity only.
     #[serde(default)]
     identity: Option<IdentityInput>,
+    /// Extra custom fields (excluding structured card/identity fields).
+    /// `None` keeps existing custom fields untouched; `Some` replaces the
+    /// extra field set while keeping values for entries with `value: None`.
+    #[serde(default)]
+    custom_fields: Option<Vec<CustomFieldInput>>,
 }
 
 impl Drop for EntryInput {
@@ -746,6 +776,7 @@ impl Drop for EntryInput {
         // A card's or identity's change wipes its fields when it goes.
         drop(self.card.take().map(card::CardChange::from));
         drop(self.identity.take().map(identity::IdentityChange::from));
+        drop(self.custom_fields.take());
     }
 }
 
@@ -873,6 +904,9 @@ impl From<CardInput> for card::CardChange {
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_USERNAME_CHARS: usize = 512;
 const MAX_URL_CHARS: usize = 2048;
+const MAX_CUSTOM_FIELDS: usize = 64;
+const MAX_CUSTOM_FIELD_NAME_CHARS: usize = 128;
+const MAX_CUSTOM_FIELD_VALUE_CHARS: usize = 8192;
 
 impl EntryInput {
     fn validate_bounds(&self) -> Result<(), CommandError> {
@@ -914,6 +948,76 @@ impl EntryInput {
                 });
             }
         }
+        if let Some(fields) = self.custom_fields.as_ref() {
+            if fields.len() > MAX_CUSTOM_FIELDS {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: format!("at most {MAX_CUSTOM_FIELDS} custom fields are allowed"),
+                });
+            }
+            let mut seen = std::collections::HashSet::with_capacity(fields.len());
+            for field in fields {
+                let name = field.name.trim();
+                if name.is_empty() {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "each custom field needs a name".into(),
+                    });
+                }
+                if name.chars().count() > MAX_CUSTOM_FIELD_NAME_CHARS {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: format!(
+                            "each custom field name must be at most {MAX_CUSTOM_FIELD_NAME_CHARS} characters"
+                        ),
+                    });
+                }
+                if !seen.insert(name) {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "custom field names must be unique".into(),
+                    });
+                }
+                if self.kind == ItemKind::Card && card::CARD_FIELDS.contains(&name) {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "use the card section for that field".into(),
+                    });
+                }
+                if self.kind == ItemKind::Identity && identity::IDENTITY_FIELDS.contains(&name) {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "use the identity section for that field".into(),
+                    });
+                }
+                if let Some(value) = field.value.as_ref() {
+                    if value.chars().count() > MAX_CUSTOM_FIELD_VALUE_CHARS {
+                        return Err(CommandError {
+                            code: "invalid_item",
+                            message: format!(
+                                "each custom field value must be at most {MAX_CUSTOM_FIELD_VALUE_CHARS} characters"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that every custom field left with `value: None` already exists
+    /// on `item` so a brand-new field cannot be saved without a value.
+    fn validate_for(&self, item: &Item) -> Result<(), CommandError> {
+        if let Some(fields) = self.custom_fields.as_ref() {
+            for field in fields {
+                if field.value.is_none() && !item.custom_fields.contains_key(field.name.trim()) {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "each new custom field needs a value".into(),
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -937,6 +1041,38 @@ impl EntryInput {
         if let Some(secret) = self.totp_secret.take() {
             let secret = Zeroizing::new(secret);
             item.totp_secret = (!secret.trim().is_empty()).then(|| secret.trim().to_owned());
+        }
+        if let Some(fields) = self.custom_fields.take() {
+            let is_canonical = |name: &str| {
+                (item.kind == ItemKind::Card && card::CARD_FIELDS.contains(&name))
+                    || (item.kind == ItemKind::Identity
+                        && identity::IDENTITY_FIELDS.contains(&name))
+            };
+            let mut canonical = std::collections::BTreeMap::new();
+            let mut previous = std::collections::BTreeMap::new();
+            for (name, value) in std::mem::take(&mut item.custom_fields) {
+                if is_canonical(&name) {
+                    canonical.insert(name, value);
+                } else {
+                    previous.insert(name, value);
+                }
+            }
+            item.custom_fields = canonical;
+            for mut field in fields {
+                let name = field.name.trim().to_owned();
+                if name.is_empty() || is_canonical(&name) {
+                    continue;
+                }
+                if let Some(value) = field.value.take() {
+                    item.custom_fields.insert(name, value);
+                } else if let Some(existing) = previous.remove(&name) {
+                    item.custom_fields.insert(name, existing);
+                }
+            }
+            for (mut name, mut value) in previous {
+                name.zeroize();
+                value.zeroize();
+            }
         }
         if let Some(change) = self.card.take().map(card::CardChange::from) {
             if item.kind == ItemKind::Card {
@@ -1007,6 +1143,7 @@ async fn create_entry(
         message: "vault is locked".into(),
     })?;
     let mut item = Item::default();
+    input.validate_for(&item)?;
     input.apply_to(&mut item);
     let id = item.id.clone();
     vault.put(item)?;
@@ -1031,6 +1168,7 @@ async fn update_entry<R: tauri::Runtime>(
     // Start from the stored item so fields the form does not show (custom
     // fields, tags) are preserved.
     let VaultItem { mut item, .. } = vault.get(&id)?;
+    input.validate_for(&item)?;
     input.apply_to(&mut item);
     vault.update(item, &expected_revision)?;
     network::schedule_sync(&app);
@@ -1639,6 +1777,8 @@ pub fn run() {
             history::item_history,
             history::deleted_entries,
             history::restore_entry,
+            history::dismiss_deleted_entry,
+            history::empty_trash,
             import::choose_import,
             import::confirm_import,
             import::cancel_import,
@@ -1683,6 +1823,7 @@ mod tests {
             totp_secret: totp_secret.map(Into::into),
             card: None,
             identity: None,
+            custom_fields: None,
         }
     }
 
@@ -2117,5 +2258,161 @@ mod tests {
         let mut too_long = input(None, None);
         too_long.tags = Some(vec!["x".repeat(osm_vault_core::MAX_TAG_CHARS + 1)]);
         assert!(too_long.validate_bounds().is_err());
+    }
+
+    #[test]
+    fn custom_fields_add_keep_replace_remove_and_protect_canonical_fields() {
+        let mut item = Item::new("Bank");
+        item.custom_fields
+            .insert("PIN".into(), "original-pin".into());
+        item.custom_fields
+            .insert("Support".into(), "1588-0000".into());
+
+        // Redacted Debug never prints field name or secret value.
+        let debug_field = CustomFieldInput {
+            name: "Recovery code".into(),
+            value: Some("super-secret-value".into()),
+        };
+        let debug = format!("{debug_field:?}");
+        assert!(!debug.contains("Recovery code") && !debug.contains("super-secret-value"));
+
+        // Omitting custom_fields preserves everything untouched.
+        let mut omitted = input(None, None);
+        omitted.validate_bounds().unwrap();
+        omitted.validate_for(&item).unwrap();
+        omitted.apply_to(&mut item);
+        assert_eq!(
+            item.custom_fields.get("PIN").map(String::as_str),
+            Some("original-pin")
+        );
+        assert_eq!(
+            item.custom_fields.get("Support").map(String::as_str),
+            Some("1588-0000")
+        );
+
+        // Keep PIN (None), replace Support (Some), add Account ID, and drop omitted fields.
+        let mut edit = input(None, None);
+        edit.custom_fields = Some(vec![
+            CustomFieldInput {
+                name: "PIN".into(),
+                value: None,
+            },
+            CustomFieldInput {
+                name: "Support".into(),
+                value: Some("1588-9999".into()),
+            },
+            CustomFieldInput {
+                name: " Account ID ".into(),
+                value: Some("ACC-42".into()),
+            },
+        ]);
+        edit.validate_bounds().unwrap();
+        edit.validate_for(&item).unwrap();
+        edit.apply_to(&mut item);
+        assert_eq!(item.custom_fields.len(), 3);
+        assert_eq!(
+            item.custom_fields.get("PIN").map(String::as_str),
+            Some("original-pin")
+        );
+        assert_eq!(
+            item.custom_fields.get("Support").map(String::as_str),
+            Some("1588-9999")
+        );
+        assert_eq!(
+            item.custom_fields.get("Account ID").map(String::as_str),
+            Some("ACC-42")
+        );
+
+        // Removing a field omits it from custom_fields.
+        let mut remove = input(None, None);
+        remove.custom_fields = Some(vec![CustomFieldInput {
+            name: "PIN".into(),
+            value: None,
+        }]);
+        remove.validate_bounds().unwrap();
+        remove.validate_for(&item).unwrap();
+        remove.apply_to(&mut item);
+        assert_eq!(item.custom_fields.len(), 1);
+        assert_eq!(
+            item.custom_fields.get("PIN").map(String::as_str),
+            Some("original-pin")
+        );
+
+        // Brand-new field without a value is rejected by validate_for.
+        let mut missing_val = input(None, None);
+        missing_val.custom_fields = Some(vec![CustomFieldInput {
+            name: "BrandNew".into(),
+            value: None,
+        }]);
+        missing_val.validate_bounds().unwrap();
+        assert!(missing_val.validate_for(&item).is_err());
+
+        // Blank, duplicate, and canonical Card/Identity collisions are rejected.
+        let mut blank = input(None, None);
+        blank.custom_fields = Some(vec![CustomFieldInput {
+            name: "   ".into(),
+            value: Some("x".into()),
+        }]);
+        assert!(blank.validate_bounds().is_err());
+
+        let mut dup = input(None, None);
+        dup.custom_fields = Some(vec![
+            CustomFieldInput {
+                name: "PIN".into(),
+                value: Some("1".into()),
+            },
+            CustomFieldInput {
+                name: " PIN ".into(),
+                value: Some("2".into()),
+            },
+        ]);
+        assert!(dup.validate_bounds().is_err());
+
+        let mut card_collision = input(None, None);
+        card_collision.kind = ItemKind::Card;
+        card_collision.custom_fields = Some(vec![CustomFieldInput {
+            name: card::NUMBER.into(),
+            value: Some("4111".into()),
+        }]);
+        assert!(card_collision.validate_bounds().is_err());
+
+        let mut id_collision = input(None, None);
+        id_collision.kind = ItemKind::Identity;
+        id_collision.custom_fields = Some(vec![CustomFieldInput {
+            name: identity::SSN.into(),
+            value: Some("000".into()),
+        }]);
+        assert!(id_collision.validate_bounds().is_err());
+
+        // Editing extra custom fields on a Card preserves canonical card fields.
+        let mut card_item = Item::new("Everyday card");
+        card_item.kind = ItemKind::Card;
+        card_item
+            .custom_fields
+            .insert(card::NUMBER.into(), "4111111111111111".into());
+        card_item
+            .custom_fields
+            .insert("Bank phone".into(), "1588-0000".into());
+        let mut card_edit = input(None, None);
+        card_edit.kind = ItemKind::Card;
+        card_edit.custom_fields = Some(vec![CustomFieldInput {
+            name: "PIN".into(),
+            value: Some("4321".into()),
+        }]);
+        card_edit.validate_bounds().unwrap();
+        card_edit.validate_for(&card_item).unwrap();
+        card_edit.apply_to(&mut card_item);
+        assert_eq!(
+            card_item
+                .custom_fields
+                .get(card::NUMBER)
+                .map(String::as_str),
+            Some("4111111111111111")
+        );
+        assert_eq!(
+            card_item.custom_fields.get("PIN").map(String::as_str),
+            Some("4321")
+        );
+        assert!(!card_item.custom_fields.contains_key("Bank phone"));
     }
 }

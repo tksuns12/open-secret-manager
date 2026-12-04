@@ -829,9 +829,38 @@ impl From<IdentityDraft> for osm_vault_core::identity::IdentityChange {
     }
 }
 
+/// One extra custom field on an item draft. `value: None` keeps the stored
+/// value for `name`; `Some(v)` sets or replaces it.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CustomFieldDraft {
+    pub name: String,
+    pub value: Option<String>,
+}
+
+impl std::fmt::Debug for CustomFieldDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomFieldDraft")
+            .field("name", &"[REDACTED]")
+            .field("has_value", &self.value.is_some())
+            .finish()
+    }
+}
+
+/// Bounds on extra custom fields submitted through [`ItemDraft`].
+const MAX_CUSTOM_FIELDS: usize = 64;
+const MAX_CUSTOM_FIELD_NAME_CHARS: usize = 128;
+const MAX_CUSTOM_FIELD_VALUE_CHARS: usize = 8192;
+
+fn is_canonical_field(kind: osm_vault_core::ItemKind, name: &str) -> bool {
+    (kind == osm_vault_core::ItemKind::Card && osm_vault_core::card::CARD_FIELDS.contains(&name))
+        || (kind == osm_vault_core::ItemKind::Identity
+            && osm_vault_core::identity::IDENTITY_FIELDS.contains(&name))
+}
+
 /// What the owner writes into a login, a secure note, a card, or an
-/// identity. A password, one-time code secret, or sensitive card/identity
-/// number of `None` keeps what the item has; an empty one removes it.
+/// identity. A password, one-time code secret, sensitive card/identity
+/// number, or custom field value of `None` keeps what the item has; an empty
+/// password/TOTP/card/identity secret removes it.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ItemDraft {
     pub title: String,
@@ -845,6 +874,9 @@ pub struct ItemDraft {
     pub one_time_code_secret: Option<String>,
     pub card: Option<CardDraft>,
     pub identity: Option<IdentityDraft>,
+    /// Extra custom fields beyond structured card/identity fields. `None`
+    /// keeps stored custom fields untouched; `Some` sets the extra field set.
+    pub custom_fields: Option<Vec<CustomFieldDraft>>,
 }
 
 impl std::fmt::Debug for ItemDraft {
@@ -889,6 +921,76 @@ impl ItemDraft {
         if let Some(identity) = self.identity.as_mut() {
             identity.wipe();
         }
+        if let Some(fields) = self.custom_fields.as_mut() {
+            for field in fields.iter_mut() {
+                field.name.zeroize();
+                if let Some(value) = field.value.as_mut() {
+                    value.zeroize();
+                }
+            }
+            fields.clear();
+        }
+    }
+
+    /// Validates extra custom field bounds, uniqueness, canonical collisions,
+    /// and that every `value: None` entry already exists on `item`.
+    fn validate_for(&self, item: &osm_vault_core::Item) -> Result<(), MobileError> {
+        let Some(fields) = self.custom_fields.as_ref() else {
+            return Ok(());
+        };
+        if fields.len() > MAX_CUSTOM_FIELDS {
+            return Err(MobileError::InvalidItem {
+                reason: format!("at most {MAX_CUSTOM_FIELDS} custom fields are allowed"),
+            });
+        }
+        let target_kind: osm_vault_core::ItemKind = self.kind.into();
+        let mut seen = std::collections::HashSet::with_capacity(fields.len());
+        for field in fields {
+            let name = field.name.trim();
+            if name.is_empty() {
+                return Err(MobileError::InvalidItem {
+                    reason: "each custom field needs a name".into(),
+                });
+            }
+            if name.chars().count() > MAX_CUSTOM_FIELD_NAME_CHARS {
+                return Err(MobileError::InvalidItem {
+                    reason: format!(
+                        "each custom field name must be at most {MAX_CUSTOM_FIELD_NAME_CHARS} characters"
+                    ),
+                });
+            }
+            if !seen.insert(name) {
+                return Err(MobileError::InvalidItem {
+                    reason: "custom field names must be unique".into(),
+                });
+            }
+            if is_canonical_field(target_kind, name) {
+                let section = if target_kind == osm_vault_core::ItemKind::Card {
+                    "card"
+                } else {
+                    "identity"
+                };
+                return Err(MobileError::InvalidItem {
+                    reason: format!("use the {section} section for that field"),
+                });
+            }
+            match field.value.as_ref() {
+                Some(value) if value.chars().count() > MAX_CUSTOM_FIELD_VALUE_CHARS => {
+                    return Err(MobileError::InvalidItem {
+                        reason: format!(
+                            "each custom field value must be at most {MAX_CUSTOM_FIELD_VALUE_CHARS} characters"
+                        ),
+                    });
+                }
+                None if !item.custom_fields.contains_key(name) => {
+                    return Err(MobileError::InvalidItem {
+                        reason: "each new custom field needs a value".into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Writes the draft over `item`, keeping what the draft leaves alone.
@@ -912,6 +1014,38 @@ impl ItemDraft {
         let url = pick(self.url.trim(), read.url.as_str(), now.url.as_str()).to_owned();
         let mine_tags = osm_vault_core::normalize_tags(self.tags);
         let tags = pick(&mine_tags, &read.tags, &now.tags).clone();
+        let custom_fields = self.custom_fields.map(|mine| {
+            fn extra_names(item: &osm_vault_core::Item) -> std::collections::BTreeSet<&str> {
+                item.custom_fields
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| !is_canonical_field(item.kind, name))
+                    .collect()
+            }
+            let read_names = extra_names(read);
+            let now_names = extra_names(now);
+            let mut merged = Vec::with_capacity(mine.len());
+            let mut seen = std::collections::BTreeSet::new();
+            for field in mine {
+                let trimmed = field.name.trim().to_owned();
+                if field.value.is_some() || now_names.contains(trimmed.as_str()) {
+                    seen.insert(trimmed.clone());
+                    merged.push(CustomFieldDraft {
+                        name: trimmed,
+                        value: field.value,
+                    });
+                }
+            }
+            for added in now_names.difference(&read_names) {
+                if !seen.contains(*added) {
+                    merged.push(CustomFieldDraft {
+                        name: (*added).to_owned(),
+                        value: None,
+                    });
+                }
+            }
+            merged
+        });
         ItemDraft {
             title,
             kind: pick(
@@ -928,10 +1062,13 @@ impl ItemDraft {
             one_time_code_secret: self.one_time_code_secret,
             card: self.card.map(|card| card.rebased(read, now)),
             identity: self.identity.map(|identity| identity.rebased(read, now)),
+            custom_fields,
         }
     }
 
     fn apply_to(self, item: &mut osm_vault_core::Item) {
+        use zeroize::Zeroize;
+
         let title = Zeroizing::new(self.title);
         let url = Zeroizing::new(self.url);
         item.title = title.trim().to_owned();
@@ -947,6 +1084,37 @@ impl ItemDraft {
         if let Some(secret) = self.one_time_code_secret {
             let secret = Zeroizing::new(secret);
             item.totp_secret = (!secret.trim().is_empty()).then(|| secret.trim().to_owned());
+        }
+        if let Some(fields) = self.custom_fields {
+            let mut canonical = std::collections::BTreeMap::new();
+            let mut previous = std::collections::BTreeMap::new();
+            for (name, value) in std::mem::take(&mut item.custom_fields) {
+                if is_canonical_field(item.kind, &name) {
+                    canonical.insert(name, value);
+                } else {
+                    previous.insert(name, value);
+                }
+            }
+            item.custom_fields = canonical;
+            for mut field in fields {
+                let name = field.name.trim().to_owned();
+                field.name.zeroize();
+                if name.is_empty() || is_canonical_field(item.kind, &name) {
+                    if let Some(mut v) = field.value.take() {
+                        v.zeroize();
+                    }
+                    continue;
+                }
+                if let Some(value) = field.value.take() {
+                    item.custom_fields.insert(name, value);
+                } else if let Some(existing) = previous.remove(&name) {
+                    item.custom_fields.insert(name, existing);
+                }
+            }
+            for (mut name, mut value) in previous {
+                name.zeroize();
+                value.zeroize();
+            }
         }
         if let Some(change) = self.card.map(osm_vault_core::card::CardChange::from) {
             if item.kind == osm_vault_core::ItemKind::Card {
@@ -1740,6 +1908,19 @@ impl Device {
     ) -> Result<(), MobileError> {
         self.tokio
             .block_on(self.inner.restore(&id, &revision, &heads))
+    }
+
+    /// Removes a deleted item from "Recently deleted" across devices by
+    /// writing a signed purge tombstone on top of `heads`. Signed history
+    /// stays encrypted in the vault log and backups for sync integrity.
+    pub fn dismiss_deleted(&self, id: String, heads: Vec<String>) -> Result<(), MobileError> {
+        self.tokio.block_on(self.inner.dismiss_deleted(&id, &heads))
+    }
+
+    /// Removes every item currently in "Recently deleted" across devices and
+    /// returns how many were dismissed.
+    pub fn empty_trash(&self) -> Result<u32, MobileError> {
+        self.tokio.block_on(self.inner.empty_trash())
     }
 
     /// Connects to the inviting device from an invitation and returns the

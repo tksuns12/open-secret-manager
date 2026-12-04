@@ -165,7 +165,7 @@ export type DeletedEntry = {
 };
 
 /** The exports the app imports. */
-export type ImportFormat = "bitwarden" | "chrome" | "firefox" | "keepassxc" | "1password";
+export type ImportFormat = "bitwarden" | "cxf" | "chrome" | "firefox" | "keepassxc" | "1password";
 
 /** What an import would add, shown before the owner confirms. No secret. */
 export type ImportSummary = {
@@ -237,6 +237,12 @@ export type GeneratorChoice = {
   includeNumber: boolean;
 };
 
+/** One extra custom field from the form. Omitting `value` keeps the stored value for `name`. */
+export type CustomFieldInput = {
+  name: string;
+  value?: string;
+};
+
 /** `password` and `totpSecret` are omitted to keep the stored value; an empty `totpSecret` removes it. */
 export type EntryInput = {
   title: string;
@@ -253,6 +259,8 @@ export type EntryInput = {
   identity?: IdentityInput;
   /** Owner-assigned tags; omitted keeps the stored tags. */
   tags?: string[];
+  /** Extra custom fields (excluding structured card/identity fields); omitted keeps stored fields. */
+  customFields?: CustomFieldInput[];
 };
 
 /** One side of a conflict. Secrets are never included. */
@@ -668,6 +676,10 @@ export type DesktopBridge = {
   deletedEntries: () => Promise<DeletedEntry[]>;
   /** Brings back what version `revision` of an item held, following its current versions `heads`; resolves to the item. */
   restoreEntry: (id: string, revision: string, heads: string[]) => Promise<VaultEntry>;
+  /** Removes a deleted item from Recently deleted across devices; signed history remains encrypted in the vault log and backups. */
+  dismissDeletedEntry: (id: string, heads: string[]) => Promise<void>;
+  /** Removes every item currently in Recently deleted across devices; resolves to how many were removed. */
+  emptyTrash: () => Promise<number>;
   /** Asks for an export of `format` and reads it; resolves to what it would add, or `null` if the owner closed the dialog. The file stays with the shell. */
   chooseImport: (format: ImportFormat) => Promise<ImportSummary | null>;
   /** Adds what the chosen export holds as new items; resolves to how many. */

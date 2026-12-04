@@ -10,7 +10,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&which, bytes)) = data.split_first() else {
         return;
     };
-    match which % 6 {
+    match which % 7 {
         0 => {
             let _ = preview_import(ImportFormat::BitwardenJson, bytes);
         }
@@ -25,6 +25,9 @@ fuzz_target!(|data: &[u8]| {
         }
         4 => {
             let _ = preview_import(ImportFormat::OnePasswordCsv, bytes);
+        }
+        5 => {
+            let _ = preview_import(ImportFormat::FidoCxfJson, bytes);
         }
         _ => {
             if let Ok(text) = std::str::from_utf8(bytes) {

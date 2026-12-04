@@ -297,12 +297,16 @@ function recordPreviewVersion(entry: VaultEntry, input: EntryInput, previous?: E
   const before = previewEntries.find((existing) => existing.id === entry.id);
   const versions = before ? previewVersions(before) : [];
   const nextTags = input.tags !== undefined ? normalizePreviewTags(input.tags) : previous?.tags ?? [];
+  const nextFields = input.customFields !== undefined
+    ? [...new Set(input.customFields.map((field) => field.name.trim()).filter(Boolean))].sort()
+    : previous?.fields ?? [];
   const changed = previous ? [
     previous.title !== input.title ? "title" : "",
     previous.username !== input.username ? "username" : "",
     input.password !== undefined ? "password" : "",
     previous.url !== input.url ? "website" : "",
     previous.notes !== input.notes ? "notes" : "",
+    JSON.stringify(previous.fields) !== JSON.stringify(nextFields) || input.customFields?.some((field) => field.value !== undefined) ? "other fields" : "",
     JSON.stringify(previous.tags) !== JSON.stringify(nextTags) ? "tags" : "",
   ].filter(Boolean) : [];
   const version: HistoryEntry = { revision: entry.revision ?? crypto.randomUUID(), deleted: false, current: true, first: !previous, merged: false, title: entry.title, username: entry.username ?? "", url: entry.url ?? "", changed, device: "preview", thisDevice: true, savedAt: Math.floor(Date.now() / 1000) };
@@ -372,11 +376,14 @@ function previewIdentity(input: NonNullable<EntryInput["identity"]>, previous?: 
 function savePreview(id: string, input: EntryInput, previous?: EntryDetail): VaultEntry {
   const revision = crypto.randomUUID();
   const tags = input.tags !== undefined ? normalizePreviewTags(input.tags) : [...(previous?.tags ?? [])];
+  const fields = input.customFields !== undefined
+    ? [...new Set(input.customFields.map((field) => field.name.trim()).filter(Boolean))].sort()
+    : previous?.fields ?? [];
   const detail: EntryDetail = {
     id, title: input.title, kind: input.kind, username: input.username, url: input.url, notes: input.notes, favorite: input.favorite,
     hasPassword: input.password !== undefined ? input.password.length > 0 : Boolean(previous?.hasPassword),
     hasTotp: input.totpSecret !== undefined ? input.totpSecret.trim().length > 0 : Boolean(previous?.hasTotp),
-    fields: previous?.fields ?? [],
+    fields,
     card: input.kind === "card" && input.card ? previewCard(input.card, previous?.card) : input.kind === "card" ? previous?.card ?? null : null,
     identity: input.kind === "identity" && input.identity ? previewIdentity(input.identity, previous?.identity) : input.kind === "identity" ? previous?.identity ?? null : null,
     passkeys: previous?.passkeys ?? [],
@@ -783,6 +790,21 @@ export const bridge: DesktopBridge = {
     previewDeleted = previewDeleted.filter((gone) => gone.id !== id);
     previewEntries = [restored, ...previewEntries.filter((existing) => existing.id !== id)];
     return restored;
+  },
+  async dismissDeletedEntry(id, heads) {
+    const invoke = native();
+    if (invoke) { await invoke("dismiss_deleted_entry", { id, heads }); return; }
+    if (!previewDeleted.some((gone) => gone.id === id)) throw new Error("not_found");
+    previewDeleted = previewDeleted.filter((gone) => gone.id !== id);
+    previewDeletedAt.delete(id);
+  },
+  async emptyTrash() {
+    const invoke = native();
+    if (invoke) return (await invoke("empty_trash")) as number;
+    const count = previewDeleted.length;
+    previewDeleted = [];
+    previewDeletedAt.clear();
+    return count;
   },
   // The preview's import is sample data: no file is read.
   async chooseImport(format) {

@@ -479,6 +479,33 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    /// Removes a deleted item from Recently deleted across devices.
+    func dismissDeleted(_ entry: DeletedEntry) {
+        Task {
+            guard let remaining = await call("Removing…", { device -> [DeletedEntry] in
+                try device.dismissDeleted(id: entry.id, heads: entry.heads)
+                return try device.deletedItems()
+            }) else { return }
+            deleted = remaining
+            notice = "\(entry.title) removed from Recently deleted"
+        }
+    }
+
+    /// Removes every item currently shown in Recently deleted across devices.
+    func emptyTrash() {
+        Task {
+            guard let result = await call("Emptying trash…", { device -> (UInt32, [DeletedEntry]) in
+                let removed = try device.emptyTrash()
+                let remaining = try device.deletedItems()
+                return (removed, remaining)
+            }) else { return }
+            deleted = result.1
+            notice = result.0 == 0
+                ? "Recently deleted is already empty"
+                : "\(result.0) \(result.0 == 1 ? "item" : "items") removed from Recently deleted"
+        }
+    }
+
     /// A new password or passphrase from the shared generator, as the owner chose (`Generator`).
     func generatePassword() -> String {
         Generator.generate()

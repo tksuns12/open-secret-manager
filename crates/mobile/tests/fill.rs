@@ -43,6 +43,7 @@ fn login(device: &Device, title: &str, url: &str, username: &str) -> String {
             one_time_code_secret: None,
             card: None,
             identity: None,
+            custom_fields: None,
         })
         .unwrap()
 }
@@ -254,6 +255,7 @@ fn an_app_is_filled_only_a_login_the_owner_chose_for_it_and_this_phone_remembers
         one_time_code_secret: None,
         card: None,
         identity: None,
+        custom_fields: None,
     };
     let note = device.create_item(note).unwrap();
     assert!(matches!(
@@ -462,6 +464,7 @@ fn a_form_is_filled_only_what_it_asks_for_and_a_code_only_where_its_login_would_
         one_time_code_secret: Some(TOTP.into()),
         card: None,
         identity: None,
+        custom_fields: None,
     };
     let id = device.create_item(with_code).unwrap();
     assert!(matches!(
@@ -506,6 +509,7 @@ fn any_requester_is_offered_and_filled_the_cards_not_in_conflict() {
                 security_code: Some("123".into()),
             }),
             identity: None,
+            custom_fields: None,
         })
         .unwrap();
     let cards = device.offer_cards().unwrap();
@@ -685,6 +689,7 @@ fn a_save_goes_only_into_a_login_the_same_form_could_be_filled_with() {
             one_time_code_secret: None,
             card: None,
             identity: None,
+            custom_fields: None,
         })
         .unwrap();
     let note = device.item(note).unwrap();
@@ -860,6 +865,7 @@ fn any_requester_is_offered_and_filled_the_identities_not_in_conflict_without_go
                 passport_number: Some("P-987654".into()),
                 license_number: Some("DL-55555".into()),
             }),
+            custom_fields: None,
         })
         .unwrap();
 

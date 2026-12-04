@@ -535,6 +535,7 @@ pub(crate) fn save_new(
         one_time_code_secret: None,
         card: None,
         identity: None,
+        custom_fields: None,
     };
     let mut item = Item::default();
     draft.apply_to(&mut item);

@@ -430,6 +430,7 @@ impl Runtime {
             let mut vault = self.vault.lock().await;
             let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
             let mut item = Item::default();
+            draft.as_ref().validate_for(&item)?;
             draft.take().apply_to(&mut item);
             let id = item.id.clone();
             vault.put(item)?;
@@ -463,6 +464,7 @@ impl Runtime {
             if !crate::ItemKind::from(item.kind).editable_here() {
                 return Err(MobileError::NotEditableHere);
             }
+            draft.as_ref().validate_for(&item)?;
             draft.take().apply_to(&mut item);
             vault.update(item, revision)?;
         }
@@ -637,6 +639,32 @@ impl Runtime {
         }
         self.sync_soon().await;
         Ok(())
+    }
+
+    pub(crate) async fn dismiss_deleted(
+        self: &Arc<Self>,
+        id: &str,
+        heads: &[String],
+    ) -> Result<(), MobileError> {
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            vault.dismiss_deleted(id, heads)?;
+        }
+        self.sync_soon().await;
+        Ok(())
+    }
+
+    pub(crate) async fn empty_trash(self: &Arc<Self>) -> Result<u32, MobileError> {
+        let dismissed = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            vault.empty_trash()?
+        };
+        if dismissed > 0 {
+            self.sync_soon().await;
+        }
+        Ok(u32::try_from(dismissed).unwrap_or(u32::MAX))
     }
 
     /// After a change here, online: syncs at once rather than at the next

@@ -1290,6 +1290,7 @@ class AutofillTest {
                         card = null,
                         identity = null,
                         tags = emptyList(),
+                        customFields = null,
                     ),
                 )
             }
@@ -1410,6 +1411,7 @@ class AutofillTest {
                             passportNumber = "P-987654",
                             licenseNumber = "DL-55555",
                         ),
+                        customFields = null,
                     ),
                 )
             }

@@ -746,6 +746,27 @@ class VaultSession(private val context: Context, private val folder: File) {
         refresh()
     }
 
+    /** Removes a deleted item from Recently deleted across devices. */
+    fun dismissDeleted(entry: DeletedEntry) = run("Removing…") {
+        val device = device!!
+        device.dismissDeleted(entry.id, entry.heads)
+        val remaining = device.deletedItems()
+        _state.update { it.copy(deleted = remaining, notice = "${entry.title} removed from Recently deleted") }
+    }
+
+    /** Removes every item currently shown in Recently deleted across devices. */
+    fun emptyTrash() = run("Emptying trash…") {
+        val device = device!!
+        val removed = device.emptyTrash()
+        val remaining = device.deletedItems()
+        val message = if (removed == 0u) {
+            "Recently deleted is already empty"
+        } else {
+            "$removed ${if (removed == 1u) "item" else "items"} removed from Recently deleted"
+        }
+        _state.update { it.copy(deleted = remaining, notice = message) }
+    }
+
     /** A new password or passphrase from the shared generator, as the owner chose ([Generator]). */
     fun generatePassword(): String = Generator.generate(context)
 

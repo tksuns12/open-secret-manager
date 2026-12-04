@@ -463,6 +463,7 @@ fn draft(title: &str, username: &str, password: Option<&str>) -> ItemDraft {
         one_time_code_secret: None,
         card: None,
         identity: None,
+        custom_fields: None,
     }
 }
 

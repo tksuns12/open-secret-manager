@@ -65,6 +65,14 @@ fn to_zeroizing_json_vec<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>> 
     Ok(bytes)
 }
 
+pub(crate) fn tombstone_plaintext(saved_at: u64, purged: bool) -> Zeroizing<Vec<u8>> {
+    if purged {
+        Zeroizing::new(format!("{{\"saved_at\":{saved_at},\"purged\":true}}").into_bytes())
+    } else {
+        Zeroizing::new(format!("{{\"saved_at\":{saved_at}}}").into_bytes())
+    }
+}
+
 pub(crate) fn version_plaintext(
     item: Option<&Item>,
     saved_at: Option<u64>,
@@ -72,9 +80,7 @@ pub(crate) fn version_plaintext(
     match (item, saved_at) {
         (Some(item), Some(saved_at)) => to_zeroizing_json_vec(&Saved { item, saved_at }),
         (Some(item), None) => to_zeroizing_json_vec(item),
-        (None, Some(saved_at)) => Ok(Zeroizing::new(
-            format!("{{\"saved_at\":{saved_at}}}").into_bytes(),
-        )),
+        (None, Some(saved_at)) => Ok(tombstone_plaintext(saved_at, false)),
         (None, None) => Ok(Zeroizing::new(Vec::new())),
     }
 }
@@ -87,6 +93,19 @@ pub(crate) fn saved_at(plaintext: &[u8]) -> Option<u64> {
         saved_at: Option<u64>,
     }
     serde_json::from_slice::<Time>(plaintext).ok()?.saved_at
+}
+
+/// Whether a tombstone revision was written to dismiss an item from
+/// "Recently deleted" across devices without removing immutable history rows.
+pub(crate) fn is_purged(plaintext: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Purged {
+        #[serde(default)]
+        purged: bool,
+    }
+    serde_json::from_slice::<Purged>(plaintext)
+        .ok()
+        .is_some_and(|flag| flag.purged)
 }
 
 /// This device's clock, in seconds since 1970.
@@ -1767,6 +1786,18 @@ impl Vault {
         let mut deleted = Vec::with_capacity(ids.len());
         for item_id in ids {
             let heads = item_heads(&self.connection, &item_id)?;
+            // Once any current tombstone head marks the item purged, omit it
+            // from Recently deleted deterministically across all devices.
+            let mut purged = false;
+            for head in &heads {
+                if is_purged(&self.open_revision(head)?) {
+                    purged = true;
+                    break;
+                }
+            }
+            if purged {
+                continue;
+            }
             // The deletion stored last, then back through the versions the
             // deletions followed to the nearest that held the item.
             let newest = self.connection.query_row(
@@ -1841,6 +1872,70 @@ impl Vault {
         // What it held is taken as read, as the versions it follows are.
         let read = item.clone();
         self.resolve_from(item_id, Some(item), heads, vec![read])
+    }
+
+    /// Removes a deleted item from "Recently deleted" across devices by
+    /// writing a signed purge tombstone on top of `heads`.
+    ///
+    /// Signed revision rows stay encrypted in the vault log and backups so
+    /// sync convergence and rollback detection remain intact. Refuses if the
+    /// item has any live head (including a concurrent restore) or if any named
+    /// head is stale.
+    pub fn dismiss_deleted(&mut self, item_id: &str, heads: &[String]) -> Result<RevisionInfo> {
+        self.key()?;
+        if item_id.is_empty() {
+            return Err(Error::InvalidItem("id must not be empty".into()));
+        }
+        if RESERVED_IDS.contains(&item_id) {
+            return Err(Error::InvalidItem("that item id is reserved".into()));
+        }
+        let mut parents = heads.to_vec();
+        parents.sort();
+        parents.dedup();
+        if parents.is_empty() || parents.len() > MAX_PARENTS {
+            return Err(Error::InvalidItem(format!(
+                "dismissing a deleted item must name between 1 and {MAX_PARENTS} heads"
+            )));
+        }
+        let current = item_heads(&self.connection, item_id)?;
+        if current.is_empty() {
+            return Err(Error::NotFound);
+        }
+        if current.iter().any(|head| !head.tombstone) {
+            let actual = current
+                .iter()
+                .map(EncryptedRevision::revision_id)
+                .collect::<Vec<_>>()
+                .join(",");
+            return Err(Error::Conflict {
+                expected: parents.join(","),
+                actual,
+            });
+        }
+        let plaintext = tombstone_plaintext(now(), true);
+        let revision = self.signer()?.seal(item_id, parents, true, &plaintext)?;
+        self.commit_revision(revision, Some(LocalWrite::Resolve), None)
+    }
+
+    /// Removes every item currently listed in "Recently deleted" across
+    /// devices and returns how many items were dismissed.
+    pub fn empty_trash(&mut self) -> Result<usize> {
+        self.key()?;
+        let deleted = self.deleted_items()?;
+        let mut dismissed = 0;
+        for entry in deleted {
+            let mut pending = entry.heads;
+            while pending.len() > MAX_PARENTS {
+                let chunk: Vec<String> = pending.drain(..MAX_PARENTS).collect();
+                let rev = self.dismiss_deleted(&entry.item_id, &chunk)?;
+                pending.push(rev.revision);
+            }
+            if !pending.is_empty() {
+                self.dismiss_deleted(&entry.item_id, &pending)?;
+                dismissed += 1;
+            }
+        }
+        Ok(dismissed)
     }
 
     pub fn list(&self) -> Result<Vec<ItemSummary>> {

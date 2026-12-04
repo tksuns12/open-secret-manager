@@ -157,8 +157,51 @@ pub async fn restore_entry<R: Runtime>(
         let mut vault = state.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         vault.restore(&id, &revision, &heads)?;
+        state.rows_seen.keep_up(vault);
         vault.get(&id)?.into()
     };
     network::schedule_sync(&app);
     Ok(summary)
+}
+
+/// Removes a deleted item from "Recently deleted" across devices by writing a
+/// signed purge tombstone on top of `heads`. Signed history stays encrypted in
+/// the vault log and backups for sync integrity.
+#[tauri::command]
+pub async fn dismiss_deleted_entry<R: Runtime>(
+    id: String,
+    heads: Vec<String>,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        vault.dismiss_deleted(&id, &heads)?;
+        state.rows_seen.keep_up(vault);
+    }
+    network::schedule_sync(&app);
+    Ok(())
+}
+
+/// Removes every item currently shown in "Recently deleted" across devices and
+/// returns how many items were dismissed.
+#[tauri::command]
+pub async fn empty_trash<R: Runtime>(
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<usize, CommandError> {
+    let dismissed = {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        let count = vault.empty_trash()?;
+        if count > 0 {
+            state.rows_seen.keep_up(vault);
+        }
+        count
+    };
+    if dismissed > 0 {
+        network::schedule_sync(&app);
+    }
+    Ok(dismissed)
 }

@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use osm_mobile::{
-    Asks, CardDraft, Device, DeviceState, IdentityDraft, ItemDraft, ItemKind, MobileError,
-    Requester, SyncState, Weakness,
+    Asks, CardDraft, CustomFieldDraft, Device, DeviceState, IdentityDraft, ItemDraft, ItemKind,
+    MobileError, Requester, SyncState, Weakness,
 };
 
 const PASSWORD: &str = "fixture password, not a secret";
@@ -27,6 +27,7 @@ fn draft(title: &str, kind: ItemKind) -> ItemDraft {
         one_time_code_secret: None,
         card: None,
         identity: None,
+        custom_fields: None,
     }
 }
 
@@ -484,6 +485,7 @@ fn an_edit_that_met_a_change_made_elsewhere_is_put_on_top_of_it_keeping_what_was
         one_time_code_secret: None,
         card: None,
         identity: None,
+        custom_fields: None,
     };
     // Meanwhile another device changes its notes and its password.
     device
@@ -798,6 +800,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
                 one_time_code_secret: None,
                 card: None,
                 identity: None,
+                custom_fields: None,
             },
         )
         .unwrap();
@@ -823,6 +826,7 @@ fn an_items_other_fields_are_named_and_given_one_at_a_time() {
         one_time_code_secret: None,
         card,
         identity: None,
+        custom_fields: None,
     };
     device
         .update_item(
@@ -1346,6 +1350,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
             one_time_code_secret: None,
             card: None,
             identity: None,
+            custom_fields: None,
         })
         .unwrap();
     assert!(matches!(
@@ -1376,6 +1381,7 @@ fn a_passkey_is_made_and_signed_with_for_an_app_and_for_a_page_of_a_trusted_brow
                 one_time_code_secret: None,
                 card: None,
                 identity: None,
+                custom_fields: None,
             })
             .unwrap()
     };
@@ -1604,6 +1610,7 @@ fn ios_passkey_creation_and_assertion_verify_end_to_end() {
             one_time_code_secret: None,
             card: None,
             identity: None,
+            custom_fields: None,
         })
         .unwrap();
     assert!(matches!(
@@ -1878,4 +1885,124 @@ fn mobile_one_time_code_with_ttl_and_totp_uri_validation() {
         "otpauth://hotp/Example:me?secret={TOTP}"
     )));
     assert!(!osm_mobile::is_valid_totp_uri("OSM-PAIR1-something".into()));
+}
+
+#[test]
+fn mobile_custom_fields_edit_rebase_and_trash_purge() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    device.unlock(PASSWORD.into()).unwrap();
+
+    // Redacted Debug never prints custom field names or secret values.
+    let redacted = CustomFieldDraft {
+        name: "PIN".into(),
+        value: Some("987654".into()),
+    };
+    let shown = format!("{redacted:?}");
+    assert!(!shown.contains("PIN") && !shown.contains("987654"));
+
+    // Create item with custom fields, keep untouched via None, add/replace/remove.
+    let mut created_draft = draft("Broker", ItemKind::Login);
+    created_draft.custom_fields = Some(vec![
+        CustomFieldDraft {
+            name: "PIN".into(),
+            value: Some("1234".into()),
+        },
+        CustomFieldDraft {
+            name: "Support".into(),
+            value: Some("1588-0000".into()),
+        },
+    ]);
+    let id = device.create_item(created_draft.clone()).unwrap();
+    let read = device.item(id.clone()).unwrap();
+    assert_eq!(read.fields, vec!["PIN", "Support"]);
+    assert_eq!(device.field(id.clone(), "PIN".into()).unwrap(), "1234");
+
+    // Another device adds "Branch" and deletes "Support" concurrently.
+    let mut elsewhere = created_draft.clone();
+    elsewhere.password = None;
+    elsewhere.custom_fields = Some(vec![
+        CustomFieldDraft {
+            name: "PIN".into(),
+            value: None,
+        },
+        CustomFieldDraft {
+            name: "Branch".into(),
+            value: Some("Seoul".into()),
+        },
+    ]);
+    device
+        .update_item(id.clone(), read.revision.clone(), elsewhere)
+        .unwrap();
+
+    // Local edit kept PIN & Support (value: None) and added "Account".
+    let mut local = created_draft.clone();
+    local.password = None;
+    local.custom_fields = Some(vec![
+        CustomFieldDraft {
+            name: "PIN".into(),
+            value: None,
+        },
+        CustomFieldDraft {
+            name: "Support".into(),
+            value: None,
+        },
+        CustomFieldDraft {
+            name: "Account".into(),
+            value: Some("A-100".into()),
+        },
+    ]);
+    let rebased = device
+        .rebase_edit(id.clone(), read.revision, local)
+        .unwrap();
+    // Rebased draft keeps PIN, drops Support (removed elsewhere), keeps Account, and carries Branch.
+    let names: Vec<&str> = rebased
+        .draft
+        .custom_fields
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["PIN", "Account", "Branch"]);
+    device
+        .update_item(id.clone(), rebased.revision, rebased.draft)
+        .unwrap();
+    assert_eq!(
+        device.item(id.clone()).unwrap().fields,
+        vec!["Account", "Branch", "PIN"]
+    );
+    assert_eq!(device.field(id.clone(), "PIN".into()).unwrap(), "1234");
+    assert_eq!(device.field(id.clone(), "Branch".into()).unwrap(), "Seoul");
+    assert_eq!(device.field(id.clone(), "Account".into()).unwrap(), "A-100");
+
+    // Brand-new custom field with None value is rejected.
+    let mut bad = created_draft.clone();
+    bad.custom_fields = Some(vec![CustomFieldDraft {
+        name: "Missing".into(),
+        value: None,
+    }]);
+    assert!(matches!(
+        device.create_item(bad),
+        Err(MobileError::InvalidItem { .. })
+    ));
+
+    // Delete item, then dismiss it and empty the remaining trash.
+    let latest_rev = device.item(id.clone()).unwrap().revision;
+    device.delete_item(id.clone(), latest_rev).unwrap();
+    let trashed = device.deleted_items().unwrap();
+    let broker_deleted = trashed.iter().find(|entry| entry.id == id).unwrap();
+    device
+        .dismiss_deleted(broker_deleted.id.clone(), broker_deleted.heads.clone())
+        .unwrap();
+    assert!(device
+        .deleted_items()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.id != id));
+
+    let remaining = device.deleted_items().unwrap().len() as u32;
+    assert_eq!(device.empty_trash().unwrap(), remaining);
+    assert!(device.deleted_items().unwrap().is_empty());
+    assert_eq!(device.empty_trash().unwrap(), 0);
 }

@@ -119,16 +119,30 @@ class DeviceTest {
                 notes = "", favorite = false, password = "新しい 🔑 \"pass\"", oneTimeCodeSecret = null, card = null,
                 identity = null,
                 tags = listOf("dev", "work", "DEV"),
+                customFields = listOf(CustomFieldDraft(name = "PIN", value = "2468")),
             )
             val created = device.createItem(draft)
             assertEquals("新しい 🔑 \"pass\"", device.password(created))
             val read = device.item(created)
             assertEquals(listOf("dev", "work"), read.tags)
+            assertEquals(listOf("PIN"), read.fields)
+            assertEquals("2468", device.field(created, "PIN"))
             assertEquals(listOf("dev", "work"), device.items().first { it.id == created }.tags)
-            val renamed = draft.copy(username = "someone else", password = null, tags = listOf("ops"))
+            val renamed = draft.copy(
+                username = "someone else",
+                password = null,
+                tags = listOf("ops"),
+                customFields = listOf(
+                    CustomFieldDraft(name = "PIN", value = null),
+                    CustomFieldDraft(name = "Support", value = "1588-0000"),
+                ),
+            )
             device.updateItem(created, read.revision, renamed)
             assertEquals("someone else", device.item(created).username)
             assertEquals(listOf("ops"), device.item(created).tags)
+            assertEquals(listOf("PIN", "Support"), device.item(created).fields)
+            assertEquals("2468", device.field(created, "PIN"))
+            assertEquals("1588-0000", device.field(created, "Support"))
             assertEquals("新しい 🔑 \"pass\"", device.password(created))
             fails<MobileException.ChangedElsewhere> { device.updateItem(created, read.revision, renamed) }
             // Identities are created, edited, copied by field, and deleted here too.
@@ -149,6 +163,7 @@ class DeviceTest {
                     address1 = "", address2 = "", address3 = "", city = "London", state = "", postalCode = "", country = "",
                     ssn = null, passportNumber = "P-987654", licenseNumber = null,
                 ),
+                customFields = null,
             )
             val passportId = device.createItem(identityDraft)
             val passportDetail = device.item(passportId)
@@ -176,6 +191,12 @@ class DeviceTest {
             val saved = device.saveNew(forum, "Forum again", "me", "x")
             assertEquals("https://forum.example.test", device.item(saved).url)
             device.deleteItem(saved, device.item(saved).revision)
+            val trashedSaved = device.deletedItems().first { it.id == saved }
+            device.dismissDeleted(trashedSaved.id, trashedSaved.heads)
+            assertTrue(device.deletedItems().none { it.id == saved })
+            val remainingTrash = device.deletedItems().size.toUInt()
+            assertEquals(remainingTrash, device.emptyTrash())
+            assertTrue(device.deletedItems().isEmpty())
             assertEquals(24, generatePassword(defaultPasswordOptions().copy(length = 24u)).length)
             assertEquals(5, generatePassphrase(defaultPassphraseOptions()).split("-").size)
 

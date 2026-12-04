@@ -77,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,6 +104,7 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.SaveActivity
 import org.opensecretmanager.vault.CardDraft
+import org.opensecretmanager.vault.CustomFieldDraft
 import org.opensecretmanager.vault.DeletedEntry
 import org.opensecretmanager.vault.HistoryEntry
 import org.opensecretmanager.vault.IdentityDraft
@@ -1177,9 +1179,11 @@ private fun HistoryList(history: History, session: VaultSession) {
     }
 }
 
-/** The items deleted on any device, which can be brought back as they were. */
+/** The items deleted on any device, which can be brought back or dismissed from Recently deleted. */
 @Composable
 private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
+    var confirmingDismiss by remember { mutableStateOf<DeletedEntry?>(null) }
+    var confirmingEmpty by remember { mutableStateOf(false) }
     BackHandler(onBack = session::closeDeleted)
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1198,6 +1202,12 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp).testTag("deleted-hint"),
             )
+            if (deleted.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { confirmingEmpty = true },
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).testTag("empty-trash"),
+                ) { Text("Empty trash…") }
+            }
         }
         items(deleted, key = { it.id }) { entry ->
             Card(Modifier.testTag("deleted:${entry.title}")) {
@@ -1214,20 +1224,75 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (restoresHere(entry.kind)) {
-                            OutlinedButton(
-                                onClick = { session.restoreDeleted(entry) },
-                                modifier = Modifier.padding(top = 8.dp).testTag("restore:${entry.title}"),
-                            ) { Text("Restore") }
-                        } else {
-                            Text("Identities are restored on your computer.", style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            if (restoresHere(entry.kind)) {
+                                OutlinedButton(
+                                    onClick = { session.restoreDeleted(entry) },
+                                    modifier = Modifier.testTag("restore:${entry.title}"),
+                                ) { Text("Restore") }
+                            } else {
+                                Text("Identities are restored on your computer.", style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(
+                                onClick = { confirmingDismiss = entry },
+                                modifier = Modifier.testTag("dismiss-deleted:${entry.title}"),
+                            ) { Text("Remove") }
                         }
                     }
                 }
             }
         }
     }
+    confirmingDismiss?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { confirmingDismiss = null },
+            title = { Text("Remove from Recently deleted?") },
+            text = { Text("Remove ${entry.title} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDismiss = null
+                        session.dismissDeleted(entry)
+                    },
+                    modifier = Modifier.testTag("confirm-dismiss-deleted"),
+                ) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDismiss = null }) { Text("Keep") }
+            },
+        )
+    }
+    if (confirmingEmpty) {
+        AlertDialog(
+            onDismissRequest = { confirmingEmpty = false },
+            title = { Text("Empty Recently deleted?") },
+            text = { Text("Remove all ${deleted.size} ${if (deleted.size == 1) "item" else "items"} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingEmpty = false
+                        session.emptyTrash()
+                    },
+                    modifier = Modifier.testTag("confirm-empty-trash"),
+                ) { Text("Empty trash") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingEmpty = false }) { Text("Keep") }
+            },
+        )
+    }
 }
+
+data class EditableCustomField(
+    val id: Int,
+    val name: String,
+    val existing: Boolean,
+    val value: String = "",
+    val showValue: Boolean = false,
+)
 
 /**
  * What the editor holds while it is open: a new item, or [detail] as it was
@@ -1250,6 +1315,40 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
     var notes by mutableStateOf(draft?.notes ?: detail?.notes ?: "")
     var tagsText by mutableStateOf((draft?.tags ?: detail?.tags ?: emptyList()).joinToString(", "))
     var favorite by mutableStateOf(draft?.favorite ?: detail?.favorite ?: false)
+    private var nextCustomFieldId = 0
+    val customFields = mutableStateListOf<EditableCustomField>().apply {
+        val existingNames = detail?.fields?.toSet().orEmpty()
+        val draftFields = draft?.customFields
+        if (draftFields != null) {
+            for (field in draftFields) {
+                add(
+                    EditableCustomField(
+                        id = nextCustomFieldId++,
+                        name = field.name,
+                        existing = existingNames.contains(field.name) || field.value == null,
+                        value = field.value ?: "",
+                    ),
+                )
+            }
+        } else {
+            for (name in detail?.fields ?: emptyList()) {
+                add(EditableCustomField(id = nextCustomFieldId++, name = name, existing = true))
+            }
+        }
+    }
+
+    fun addCustomField() {
+        customFields.add(EditableCustomField(id = nextCustomFieldId++, name = "", existing = false))
+    }
+
+    fun updateCustomField(id: Int, update: (EditableCustomField) -> EditableCustomField) {
+        val index = customFields.indexOfFirst { it.id == id }
+        if (index >= 0) customFields[index] = update(customFields[index])
+    }
+
+    fun removeCustomField(id: Int) {
+        customFields.removeAll { it.id == id }
+    }
     var cardholder by mutableStateOf(draft?.card?.cardholder ?: detail?.card?.cardholder ?: "")
     var number by mutableStateOf(draft?.card?.number ?: "")
     var showNumber by mutableStateOf(false)
@@ -1349,6 +1448,14 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
             } else {
                 null
             },
+            customFields = customFields
+                .filter { it.existing || it.name.isNotBlank() || it.value.isNotEmpty() }
+                .map { row ->
+                    CustomFieldDraft(
+                        name = row.name.trim(),
+                        value = row.value.ifEmpty { null },
+                    )
+                },
         )
     }
 }
@@ -1520,6 +1627,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
         }
         if (fields.kind == ItemKind.CARD) CardEditor(fields, detail)
         if (fields.kind == ItemKind.IDENTITY) IdentityEditor(fields, detail)
+        CustomFieldsEditor(fields)
         EditField(fields.tagsText, { fields.tagsText = it }, "Tags (comma-separated)", "edit-tags")
         OutlinedTextField(
             value = fields.notes,
@@ -1535,6 +1643,57 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** Extra write-only custom fields editor shared across item kinds. */
+@Composable
+private fun CustomFieldsEditor(fields: EditorFields) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Custom fields", style = MaterialTheme.typography.titleSmall)
+        TextButton(
+            onClick = { fields.addCustomField() },
+            modifier = Modifier.testTag("add-custom-field"),
+        ) { Text("+ Add field") }
+    }
+    fields.customFields.forEachIndexed { index, row ->
+        Card {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.existing) {
+                    Text(row.name, style = MaterialTheme.typography.titleSmall)
+                } else {
+                    OutlinedTextField(
+                        value = row.name,
+                        onValueChange = { next -> fields.updateCustomField(row.id) { it.copy(name = next) } },
+                        label = { Text("Field name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit-custom-field-name-$index"),
+                    )
+                }
+                OutlinedTextField(
+                    value = row.value,
+                    onValueChange = { next -> fields.updateCustomField(row.id) { it.copy(value = next) } },
+                    label = { Text(if (row.existing) "Value (unchanged if blank)" else "Value") },
+                    placeholder = { Text(if (row.existing) "Unchanged" else "Value") },
+                    singleLine = true,
+                    visualTransformation = if (row.showValue) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().testTag("edit-custom-field-value-$index"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { fields.updateCustomField(row.id) { it.copy(showValue = !it.showValue) } }) {
+                        Text(if (row.showValue) "Hide" else "Show")
+                    }
+                    TextButton(
+                        onClick = { fields.removeCustomField(row.id) },
+                        modifier = Modifier.testTag("remove-custom-field-$index"),
+                    ) { Text("Remove") }
+                }
+            }
+        }
     }
 }
 
