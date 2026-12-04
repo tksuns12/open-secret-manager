@@ -448,17 +448,17 @@ test("the settings change this device's password, given the current one", async 
 test("the settings check for a newer desktop release only when asked", async () => {
   const { page, errors } = await window.open();
   await page.getByRole("button", { name: /Settings/ }).click();
-  await page.getByText("Updates · version 0.1.9").waitFor();
+  await page.getByText("Updates · version 0.2.0").waitFor();
   assert.equal(await page.getByText("Up to date").count(), 0);
   await page.getByRole("button", { name: "Check for updates" }).click();
-  await page.getByText("Up to date (0.1.9).").waitFor();
+  await page.getByText("Up to date (0.2.0).").waitFor();
   assert.equal(await page.getByRole("button", { name: "Copy release link" }).count(), 0);
   assert.deepEqual(errors, []);
 
   const newer = await window.open("?update-available");
   await newer.page.getByRole("button", { name: /Settings/ }).click();
   await newer.page.getByRole("button", { name: "Check for updates" }).click();
-  await newer.page.getByText("Desktop 0.1.10 is available (2026-12-04):").waitFor();
+  await newer.page.getByText("Desktop 0.2.1 is available (2026-12-05):").waitFor();
   await newer.page.getByRole("button", { name: "Copy release link" }).waitFor();
   assert.deepEqual(newer.errors, []);
 });

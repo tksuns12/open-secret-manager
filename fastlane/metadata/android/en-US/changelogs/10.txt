@@ -1,0 +1,1 @@
+Adds Recently deleted trash dismissal and Empty trash (synced across devices without breaking signed history or rollback checks) and a write-only Custom fields editor for adding, replacing, or removing extra item fields.
