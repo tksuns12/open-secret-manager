@@ -5,15 +5,28 @@ most bugs. Please report one privately first, not in a public issue.
 
 ## Reporting a weakness
 
-Use GitHub's private reporting: the repository's **Security** tab, then
-**Report a vulnerability**. Only the maintainer sees the report. Say what
-an attacker can do, what they need for it (a stolen file, a place on the
-network, a web page the owner visits, an app on the phone), and how to see
-it happen, with the version or commit.
+Use GitHub's private vulnerability reporting form:
+[Report a vulnerability](https://github.com/tksuns12/open-secret-manager/security/advisories/new)
+(under the repository's **Security** tab). Only the maintainer sees the
+report. Say what an attacker can do, what they need for it (a stolen file,
+a place on the network, a web page the owner visits, an app on the phone),
+and how to reproduce it, with the version or commit.
 
-The project is run by one person, in their own time. A report is answered
-as soon as it can be, and a fix is made in public once it is ready, with
-credit to the reporter unless they would rather not.
+## Response and disclosure timeline
+
+The project is maintained by one person in their own time. Our target
+disclosure and remediation timeline is:
+
+- **Acknowledgement:** initial response within **7 days** of receiving a
+  private report.
+- **Triage & remediation:** confirmation of impact and a fix plan within
+  **14 days** for confirmed vulnerabilities, prioritizing critical vault,
+  cryptographic, sync, and autofill boundary bugs.
+- **Coordinated disclosure:** once a fix is released on `main` and in a
+  patched release, a public GitHub Security Advisory is published with
+  credit to the reporter unless they prefer to remain anonymous (target
+  coordinated disclosure window: up to **90 days** from initial report, or
+  sooner once the fix ships).
 
 ## What counts
 
