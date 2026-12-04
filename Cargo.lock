@@ -1683,7 +1683,7 @@ dependencies = [
  "p256",
  "proptest",
  "psl",
- "rand 0.8.8",
+ "rand 0.9.5",
  "rusqlite",
  "serde",
  "serde_json",
