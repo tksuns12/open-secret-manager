@@ -159,8 +159,16 @@ Each release folder has `SHA256SUMS`, `app-contents.sha256`, and
    `(Get-FileHash .\Open-Secret-Manager-<version>-windows-x64-setup.exe).Hash.ToLower()`
    must equal the one in `SHA256SUMS`. The installer is built by GitHub's
    machine, from the tag, by the workflow named in `build-info-windows.txt`
-   (which also gives the run's address, to read its log); it is not signed and
-   not compared with a second build.
+   (which also gives the run's address, to read its log); it is not signed by a
+   paid Authenticode certificate and not compared with a second build.
+5. For desktop releases built after `0.2.0` via `.github/workflows/release-desktop.yml`,
+   verify the Sigstore SLSA build provenance attestation of any installer
+   (macOS `.dmg`, Linux `.deb`, or Windows `.exe`):
+   `gh attestation verify <installer-file> --repo tksuns12/open-secret-manager`
+   (or offline with the matching `.sigstore.json` bundle attached to the
+   release: `gh attestation verify <installer-file> --bundle <installer-file>.sigstore.json --repo tksuns12/open-secret-manager`).
+   GitHub Immutable Releases is also enabled on the repository so published
+   release tags and assets cannot be altered after publication.
 
 ## How a phone release is built
 
@@ -272,12 +280,17 @@ From a commit with nothing uncommitted:
    the run that made it). It is built by GitHub's machine, not the
    maintainer's, and the two builds are not compared.
 6. Multi-platform CI release builds (since 2026-12-02): `.github/workflows/release-desktop.yml`
-   builds unsigned macOS (arm64 DMG via `scripts/release-macos.sh`, including
+   builds macOS (arm64 DMG via `scripts/release-macos.sh`, including
    `app-contents.sha256`), Linux (amd64 `.deb` on `ubuntu-22.04`), and Windows
    (x64 NSIS on `windows-latest`) in parallel on request (`gh workflow run
    release-desktop.yml --ref desktop-v<version>`), each with pinned Node
-   `24.21.0`, Rust `1.95.0`, `--locked`, SHA-256 sums, and `build-info-*.txt`
-   artifacts (keeping `permissions: contents: read` and zero signing keys in CI).
+   `24.21.0`, Rust `1.95.0`, `--locked`, SHA-256 sums, `build-info-*.txt`, and
+   GitHub OIDC SLSA build provenance attestations via
+   `actions/attest-build-provenance` (including `.sigstore.json` bundles for
+   offline verification, with zero static signing keys in CI). Because GitHub
+   Immutable Releases is enabled on the repository, publish each release in two
+   steps: create a draft with all assets (`gh release create <tag> --draft ...`)
+   and then finalize it (`gh release edit <tag> --draft=false`).
 
 The builds pin what they can: the lockfiles (`--locked`, `npm ci`), the
 Rust and Node versions in the Linux image, and `SOURCE_DATE_EPOCH` from the
