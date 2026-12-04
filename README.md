@@ -2,6 +2,8 @@
 
 # Open Secret Manager
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/tksuns12/open-secret-manager/badge)](https://scorecard.dev/viewer/?uri=github.com/tksuns12/open-secret-manager)
+
 Open Secret Manager is an owner-controlled, peer-to-peer password manager for
 computers and phones. Every device keeps its own encrypted vault. There is no
 account, hosted synchronisation service, or telemetry. Devices that cannot
