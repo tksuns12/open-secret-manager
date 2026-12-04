@@ -31,7 +31,7 @@ arboard = "3.4"
 # A phone's invitation is shown as a QR code too.
 qrcodegen = "1.8.0"
 # Held below 2.8, which needs a newer Tauri than the one locked here.
-tauri-plugin-dialog = "~2.7.1"
+tauri-plugin-dialog = "~2.9.0"
 osm-desktop-session = { path = "session" }
 # The TLS key is sealed under a key the system's keystore keeps.
 chacha20poly1305 = { version = "0.10.1", features = ["std"] }
