@@ -1,0 +1,3 @@
+# Default owner for all files; enables CODEOWNERS review enforcement in
+# GitHub branch protection rulesets.
+* @tksuns12
