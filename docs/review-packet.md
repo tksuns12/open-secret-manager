@@ -244,10 +244,10 @@ Hello prompts are implemented and built/tested in CI
 Windows desktop; live interactive Touch ID prompts on a packaged macOS
 `.app` (for vault unlock and passkeys) were not driven by an automated
 test; the backup screens and the system's file dialogs were driven in the
-real app only on Linux; the desktop app (`desktop-v0.1.9`,
+real app only on Linux; the desktop app (`desktop-v0.2.0`,
 macOS/Linux/Windows), browser extension (`0.1.3` live on Chrome Web Store and
 Firefox Add-ons; `0.1.4` submitted for review on both stores), and signed Android APK
-(`android-v0.1.8`, GitHub and F-Droid) are released, while the iOS app has no release and has run only
+(`android-v0.2.0`, GitHub and F-Droid) are released, while the iOS app has no release and has run only
 in a simulator (live Safari/app WebAuthn passkeys and physical-camera QR
 scans on iPhone and Android remain untested on real phones); passkeys and
 vault items cannot yet be exported in standard plaintext/portable formats
