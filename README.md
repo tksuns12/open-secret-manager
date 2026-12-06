@@ -4,6 +4,17 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/tksuns12/open-secret-manager/badge)](https://scorecard.dev/viewer/?uri=github.com/tksuns12/open-secret-manager)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17545/badge)](https://www.bestpractices.dev/projects/17545)
+[![CodeQL](https://github.com/tksuns12/open-secret-manager/actions/workflows/codeql.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/codeql.yml)
+[![Security audits & fuzzing](https://github.com/tksuns12/open-secret-manager/actions/workflows/fuzz.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/fuzz.yml)
+
+[![CI (Linux & macOS)](https://github.com/tksuns12/open-secret-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/ci.yml)
+[![Windows CI](https://github.com/tksuns12/open-secret-manager/actions/workflows/windows.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/windows.yml)
+[![License: GPL-3.0](https://img.shields.io/github/license/tksuns12/open-secret-manager?color=blue)](LICENSE)
+
+[![Desktop release](https://img.shields.io/github/v/release/tksuns12/open-secret-manager?label=Desktop&logo=github)](https://github.com/tksuns12/open-secret-manager/releases/latest)
+[![Android release](https://img.shields.io/github/v/tag/tksuns12/open-secret-manager?filter=android-v*&label=Android&sort=semver&logo=android)](https://github.com/tksuns12/open-secret-manager/releases)
+[![Chrome Web Store](https://img.shields.io/chrome-web-store/v/pnjdoenkfffomcidikbkcegcpgipdjog?label=Chrome%20Web%20Store&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/pnjdoenkfffomcidikbkcegcpgipdjog)
+[![Firefox Add-ons](https://img.shields.io/amo/v/open-secret-manager?label=Firefox%20Add-ons&logo=firefoxbrowser&logoColor=white)](https://addons.mozilla.org/addon/open-secret-manager/)
 
 Open Secret Manager is an owner-controlled, peer-to-peer password manager for
 computers and phones. Every device keeps its own encrypted vault. There is no
