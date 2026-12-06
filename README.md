@@ -219,6 +219,12 @@ already displayed or copied. Raft-style membership control handles crashes and
 partitions; it is not Byzantine fault tolerance. A public stable release must
 complete an independent security review.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, run checks,
+and submit pull requests (including the automated testing policy), and
+[SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
+
 ## License
 
 GNU General Public License, version 3 only (`GPL-3.0-only`); the text is in
