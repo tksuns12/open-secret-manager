@@ -29,7 +29,7 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 dbus = "0.9.12"
 getrandom = "0.4.3"
-sha2 = "0.10.9"
+sha2 = "0.11.0"
 zeroize = "1.8.2"
 
 # On Windows, exclude copied secrets from clipboard monitoring, local history,
@@ -38,7 +38,7 @@ zeroize = "1.8.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = "3.6.1"
 getrandom = "0.4.3"
-sha2 = "0.10.9"
+sha2 = "0.11.0"
 windows = { version = "0.61", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
 windows-future = "0.2.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
