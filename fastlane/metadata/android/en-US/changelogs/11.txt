@@ -1,0 +1,1 @@
+Adds FIDO Credential Exchange Format (CXF) 1.0 portable import and password-confirmed export directly in Settings via Android's system document picker, including optional passkey private key export and immediate zero-overwritten cleanup of temporary files.
