@@ -158,6 +158,9 @@ pub fn app_version() -> String {
 /// `desktop-vX.Y.Z` tag against this build's version.
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateCheck, CommandError> {
+    // rustls 0.23.48+ deprecated `ring::default_provider()` (no PQ support);
+    // intentionally kept on `ring` to avoid CMake/C++ `aws-lc-rs` build deps.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .https_only(true)

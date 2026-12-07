@@ -1149,6 +1149,11 @@ pub(crate) fn server_name() -> ServerName<'static> {
 }
 
 fn provider() -> Arc<CryptoProvider> {
+    // rustls 0.23.48+ deprecated `ring::default_provider()` because `ring` lacks
+    // PQ key exchange; we intentionally stay on `ring` (avoiding `aws-lc-rs`
+    // CMake/C++ dependencies in reproducible/F-Droid builds) until a pure-Rust
+    // PQ provider is adopted.
+    #[allow(deprecated)]
     Arc::new(ring::default_provider())
 }
 
