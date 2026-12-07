@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import org.opensecretmanager.app.BiometricUnlock
+import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.Busy
 import org.opensecretmanager.app.FingerprintPrompts
 import org.opensecretmanager.app.Message
@@ -237,8 +238,8 @@ private fun FillScreen(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
-                title = { Text(if (codeOnly) "Fill a one-time code" else "Fill a login") },
-                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                title = { Text(if (codeOnly) tr("Fill a one-time code") else tr("Fill a login")) },
+                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -246,10 +247,10 @@ private fun FillScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 requester == null -> Message(
-                    "Nothing to fill",
-                    "Open Secret Manager cannot tell which app asks, so it fills nothing.",
+                    tr("Nothing to fill"),
+                    tr("Open Secret Manager cannot tell which app asks, so it fills nothing."),
                 )
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
@@ -261,9 +262,9 @@ private fun FillScreen(
                         is Requester.App -> AppLoginsList(requester, state.items, asks, session, fill)
                     }
                 }
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -277,18 +278,18 @@ internal fun Asker(requester: Requester) {
         when (requester) {
             is Requester.Web -> {
                 Text(
-                    "For ${requester.origin.removePrefix("https://")}",
+                    tr("For {target}", "target" to requester.origin.removePrefix("https://")),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.testTag("asker"),
                 )
-                Text("A page in ${requester.browserLabel}", style = MaterialTheme.typography.bodySmall)
+                Text(tr("A page in {browser}", "browser" to requester.browserLabel), style = MaterialTheme.typography.bodySmall)
             }
             is Requester.App -> {
-                Text("For the app ${requester.label}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("asker"))
+                Text(tr("For the app {app}", "app" to requester.label), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("asker"))
                 Text(requester.packageName, style = MaterialTheme.typography.bodySmall)
                 requester.claimedDomain?.let {
                     Text(
-                        "It says it shows $it, but it is not a browser Open Secret Manager trusts to say so.",
+                        tr("It says it shows {domain}, but it is not a browser Open Secret Manager trusts to say so.", "domain" to it),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.testTag("claimed"),
                     )
@@ -309,13 +310,15 @@ private fun WebLogins(requester: Requester.Web, asks: Asks, session: VaultSessio
     if (shown.isEmpty()) {
         Column(Modifier.padding(24.dp)) {
             Text(
-                if (asks == Asks.ONE_TIME_CODE) "No login with a one-time code for this site" else "No login for this site",
+                if (asks == Asks.ONE_TIME_CODE) tr("No login with a one-time code for this site") else tr("No login for this site"),
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("no-logins"),
             )
             Text(
-                "A login is offered only on the site it was saved for: over https, on the same host and port. " +
-                    "Browsers on Android do not say which port a page uses, so a login saved for an unusual port is not offered here.",
+                tr(
+                    "A login is offered only on the site it was saved for: over https, on the same host and port. " +
+                        "Browsers on Android do not say which port a page uses, so a login saved for an unusual port is not offered here.",
+                ),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -351,12 +354,12 @@ private fun AppLoginsList(
             if (linked.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
                     Text(
-                        "For a site that names ${requester.label} as its app",
+                        tr("For a site that names {app} as its app", "app" to requester.label),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.testTag("linked"),
                     )
                     Text(
-                        "Android checked with the site that this app is its own. A login you choose here is offered in this app from now on.",
+                        tr("Android checked with the site that this app is its own. A login you choose here is offered in this app from now on."),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -365,7 +368,7 @@ private fun AppLoginsList(
             TextButton(
                 onClick = { choosing = true },
                 modifier = Modifier.padding(horizontal = 12.dp).testTag("choose-another"),
-            ) { Text(if (remembered.isEmpty() && linked.isEmpty()) "Choose a login for this app…" else "Choose another login…") }
+            ) { Text(if (remembered.isEmpty() && linked.isEmpty()) tr("Choose a login for this app…") else tr("Choose another login…")) }
         }
         return
     }
@@ -376,8 +379,10 @@ private fun AppLoginsList(
     }
     Column {
         Text(
-            "An app cannot be checked against a login's address. Choose only a login meant for ${requester.label}: " +
-                "it is offered to this app again, and to no other.",
+            tr(
+                "An app cannot be checked against a login's address. Choose only a login meant for {app}: it is offered to this app again, and to no other.",
+                "app" to requester.label,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).testTag("warning"),
@@ -385,7 +390,7 @@ private fun AppLoginsList(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text("Search") },
+            label = { Text(tr("Search")) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).testTag("fill-search"),
         )

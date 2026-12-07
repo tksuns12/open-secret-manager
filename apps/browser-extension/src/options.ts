@@ -3,6 +3,8 @@
 // the owner when it is turned on; the background follows what was granted
 // (see followAccess in background.ts).
 
+import { applyDocumentI18n, msg } from "./i18n.ts";
+
 // Only https sites, all the extension serves: `<all_urls>` would also take
 // plain http pages and the computer's own files, which Firefox lists as a
 // second switch.
@@ -10,9 +12,13 @@ const ALL_SITES = { origins: ["https://*/*"] };
 const box = document.getElementById("all-sites") as HTMLInputElement;
 const state = document.getElementById("state") as HTMLElement;
 
+applyDocumentI18n();
+
 async function shown() {
   box.checked = await chrome.permissions.contains(ALL_SITES);
-  state.textContent = box.checked ? "On: the extension has access to all sites." : "Off: the extension has access only to the page you press its button on.";
+  state.textContent = box.checked
+    ? msg("optionsStateOn", "On: the extension has access to all sites.")
+    : msg("optionsStateOff", "Off: the extension has access only to the page you press its button on.");
 }
 
 box.addEventListener("change", () => {

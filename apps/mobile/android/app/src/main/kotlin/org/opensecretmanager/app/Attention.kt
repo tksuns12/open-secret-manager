@@ -5,10 +5,10 @@ import org.opensecretmanager.vault.Weakness
 
 /** What a weak password is told as. */
 private fun weakText(reason: Weakness): String = when (reason) {
-    Weakness.TOO_SHORT -> "is short"
-    Weakness.ONE_KIND -> "uses one kind of character"
-    Weakness.COMMON -> "is a common one"
-    Weakness.HOLDS_OWN_NAME -> "holds this item's own name"
+    Weakness.TOO_SHORT -> trText("is short")
+    Weakness.ONE_KIND -> trText("uses one kind of character")
+    Weakness.COMMON -> trText("is a common one")
+    Weakness.HOLDS_OWN_NAME -> trText("holds this item's own name")
 }
 
 /**
@@ -18,11 +18,14 @@ private fun weakText(reason: Weakness): String = when (reason) {
  */
 internal fun attentionOf(health: PasswordHealth): Map<String, List<String>> {
     val told = LinkedHashMap<String, MutableList<String>>()
+    val joiner = if (I18n.activeLanguage() == "ko") ", " else " and "
     for (weak in health.weak) {
-        told.getOrPut(weak.id) { mutableListOf() }.add("The password ${weak.reasons.joinToString(" and ") { weakText(it) }}.")
+        told.getOrPut(weak.id) { mutableListOf() }.add(
+            trText("The password {reasons}.", "reasons" to weak.reasons.joinToString(joiner) { weakText(it) }),
+        )
     }
     for (set in health.reused) {
-        for (id in set.ids) told.getOrPut(id) { mutableListOf() }.add("The password is also used by another login.")
+        for (id in set.ids) told.getOrPut(id) { mutableListOf() }.add(trText("The password is also used by another login."))
     }
     return told
 }

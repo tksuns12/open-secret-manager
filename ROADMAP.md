@@ -53,9 +53,10 @@ surface. The project explicitly does **not** intend to:
    portable JSON import/export across Desktop, Android, and iOS to support
    encrypted Credential Exchange Protocol (CXP) migration with compatible
    password managers when OS platform APIs stabilize across targets.
-2. **Internationalization (i18n) and accessibility:** Introduce a clean
-   localization framework across Desktop, Android, iOS, and browser extension
-   UI strings, and perform structured keyboard-only and screen-reader
+2. **Internationalization (i18n) and accessibility:** Expand zero-dependency
+   localization beyond the initial English (`en`) and Korean (`ko`) catalogs
+   shipped across Desktop, Browser Extension, Android, and iOS to additional
+   languages, and perform structured keyboard-only and screen-reader
    (VoiceOver, TalkBack, NVDA/Orca) accessibility checks.
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
    independent co-maintainer/reviewer so pull requests have two-person review

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import org.opensecretmanager.app.BiometricUnlock
 import org.opensecretmanager.app.Busy
 import org.opensecretmanager.app.FingerprintPrompts
+import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.Generator
 import org.opensecretmanager.app.GeneratorOptions
 import org.opensecretmanager.app.Message
@@ -147,8 +148,8 @@ private fun GenerateScreen(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
-                title = { Text("Make a strong password") },
-                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                title = { Text(tr("Make a strong password")) },
+                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -156,10 +157,10 @@ private fun GenerateScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 requester == null -> Message(
-                    "Nothing to make",
-                    "Open Secret Manager cannot tell which app asks, so it makes nothing for it.",
+                    tr("Nothing to make"),
+                    tr("Open Secret Manager cannot tell which app asks, so it makes nothing for it."),
                 )
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
@@ -168,9 +169,9 @@ private fun GenerateScreen(
                     Asker(requester)
                     Made(form, requester, typed, session, state.busy == null, onSaved)
                 }
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -205,12 +206,12 @@ private fun Made(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "This field takes at most $cap characters",
+                tr("This field takes at most {cap} characters", "cap" to cap),
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("generated-too-short"),
             )
             Text(
-                "Open Secret Manager will not generate a password shorter than $MIN_GENERATED_LENGTH characters because it would be too weak to protect this account.",
+                tr("Open Secret Manager will not generate a password shorter than {min} characters because it would be too weak to protect this account.", "min" to MIN_GENERATED_LENGTH),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -242,13 +243,13 @@ private fun Made(
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
-                label = { Text("Username") },
+                label = { Text(tr("Username")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("generate-username"),
             )
             if (typed.isEmpty()) {
                 Text(
-                    "Android shows this screen nothing typed in the form: type the username here to save it with the password.",
+                    tr("Android shows this screen nothing typed in the form: type the username here to save it with the password."),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 // Or choose one of the accounts saved for here, for a change
@@ -269,20 +270,20 @@ private fun Made(
             }
         }
         Column {
-            Text("Password", style = MaterialTheme.typography.labelMedium)
+            Text(tr("Password"), style = MaterialTheme.typography.labelMedium)
             Text(password, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("generated-password"))
             if (capped(options).length != options.length) {
                 Text(
-                    "This field takes at most $cap characters, so the password has ${capped(options).length}.",
+                    tr("This field takes at most {cap} characters, so the password has {length}.", "cap" to cap, "length" to capped(options).length),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("generated-capped"),
                 )
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { password = make(options) }, modifier = Modifier.testTag("regenerate")) { Text("Make another") }
+            TextButton(onClick = { password = make(options) }, modifier = Modifier.testTag("regenerate")) { Text(tr("Make another")) }
             TextButton(onClick = { optionsOpen = !optionsOpen }, modifier = Modifier.testTag("generator-open")) {
-                Text(if (optionsOpen) "Close options" else "Options")
+                Text(if (optionsOpen) tr("Close options") else tr("Options"))
             }
         }
         if (optionsOpen) {

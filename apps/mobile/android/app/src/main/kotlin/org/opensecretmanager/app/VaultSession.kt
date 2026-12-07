@@ -393,7 +393,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         when (error) {
             is MobileException.UnreadableVault -> _state.update { it.copy(screen = Screen.UNREADABLE, unreadable = error.reason) }
             is MobileException -> _state.update { it.copy(notice = describe(error)) }
-            else -> _state.update { it.copy(notice = "Something went wrong on this phone · ${error.message}") }
+            else -> _state.update { it.copy(notice = trText("Something went wrong on this phone · {detail}", "detail" to (error.message ?: ""))) }
         }
     }
 
@@ -491,7 +491,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             withContext(Dispatchers.Main) { done(false) }
             return@enqueueCall
         }
-        _state.update { it.copy(busy = "Verifying…", notice = null) }
+        _state.update { it.copy(busy = trText("Verifying…"), notice = null) }
         val verified = try {
             if (dev.state() == DeviceState.UNLOCKED) dev.lock()
             dev.unlock(password)
@@ -619,9 +619,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(joinCode = code) }
     }
 
-    fun joinFinish(password: String) = online("Waiting for your other devices to add this phone…", invalidatesHealth = true) { device ->
+    fun joinFinish(password: String) = online(trText("Waiting for your other devices to add this phone…"), invalidatesHealth = true) { device ->
         device.joinFinish(password)
-        _state.update { it.copy(joinCode = null, notice = "Joined · the vault arrives as it syncs") }
+        _state.update { it.copy(joinCode = null, notice = trText("Joined · the vault arrives as it syncs")) }
     }
 
     fun cancelJoin() = online { device ->
@@ -629,7 +629,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(joinCode = null) }
     }
 
-    fun syncNow(): Job = online("Syncing…", invalidatesHealth = true) { it.syncNow() }
+    fun syncNow(): Job = online(trText("Syncing…"), invalidatesHealth = true) { it.syncNow() }
 
     fun open(id: String) = run(null) {
         val detail = device!!.item(id)
@@ -653,7 +653,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /** Saves the editor's draft: a new item, or an edit of the item as it was read. */
-    fun save(draft: ItemDraft) = run("Saving…", invalidatesHealth = true) {
+    fun save(draft: ItemDraft) = run(trText("Saving…"), invalidatesHealth = true) {
         val device = device!!
         val editing = _state.value.editor?.detail
         try {
@@ -665,7 +665,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             }
             val saved = device.item(id)
             _state.update {
-                it.copy(editor = null, detail = saved, notice = if (editing == null) "Item created" else "Changes saved")
+                it.copy(editor = null, detail = saved, notice = if (editing == null) trText("Item created") else trText("Changes saved"))
             }
         } catch (error: MobileException.ChangedElsewhere) {
             // What was read is out of date. What the owner typed is kept, put
@@ -681,7 +681,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                 }.getOrNull()
             }
             if (rebased != null) {
-                _state.update { it.copy(editor = rebased, notice = "Changed on another device meanwhile · your changes are kept") }
+                _state.update { it.copy(editor = rebased, notice = trText("Changed on another device meanwhile · your changes are kept")) }
             } else {
                 val current = editing?.let { runCatching { device.item(it.id) }.getOrNull() }
                 _state.update { it.copy(editor = null, detail = current, notice = describe(error)) }
@@ -693,7 +693,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     /** Deletes the item as it was read, on every device. */
     fun delete(detail: ItemDetail) = run(null, invalidatesHealth = true) {
         device!!.deleteItem(detail.id, detail.revision)
-        _state.update { it.copy(detail = null, notice = "Item deleted") }
+        _state.update { it.copy(detail = null, notice = trText("Item deleted")) }
         refresh()
     }
 
@@ -701,7 +701,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     fun removePasskey(detail: ItemDetail, passkey: PasskeyDetail) = run(null) {
         val device = device!!
         device.removePasskey(detail.id, detail.revision, passkey.credentialId)
-        _state.update { it.copy(detail = device.item(detail.id), notice = "Passkey removed") }
+        _state.update { it.copy(detail = device.item(detail.id), notice = trText("Passkey removed")) }
         refresh()
     }
 
@@ -719,14 +719,14 @@ class VaultSession(private val context: Context, private val folder: File) {
      * current versions the history showed. If the item changed since, the
      * history is read again.
      */
-    fun restoreVersion(version: HistoryEntry) = run("Restoring…", invalidatesHealth = true) {
+    fun restoreVersion(version: HistoryEntry) = run(trText("Restoring…"), invalidatesHealth = true) {
         val device = device!!
         val history = _state.value.history ?: return@run
         val heads = history.versions.filter { it.current }.map { it.revision }
         try {
             device.restore(history.detail.id, version.revision, heads)
             val now = device.item(history.detail.id)
-            _state.update { it.copy(history = null, detail = now, notice = "Version restored") }
+            _state.update { it.copy(history = null, detail = now, notice = trText("Version restored")) }
         } catch (error: MobileException.ChangedElsewhere) {
             val versions = device.history(history.detail.id)
             _state.update { it.copy(history = history.copy(versions = versions), notice = describe(error)) }
@@ -757,11 +757,11 @@ class VaultSession(private val context: Context, private val folder: File) {
      * is turned off, to be turned on again at an unlock. A wrong current
      * password changes nothing, and the screen stays open.
      */
-    fun changePassword(current: String, new: String) = run("Changing the password…") {
+    fun changePassword(current: String, new: String) = run(trText("Changing the password…")) {
         try {
             device!!.changePassword(current, new)
         } catch (error: MobileException.InvalidCredentials) {
-            _state.update { it.copy(notice = "That is not this phone's current password · nothing was changed") }
+            _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was changed")) }
             return@run
         }
         val biometric = BiometricUnlock(context)
@@ -770,37 +770,38 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             it.copy(
                 passwordChange = false,
-                notice = if (hadFingerprint) "Password changed · turn on the fingerprint again at the next unlock" else "Password changed",
+                notice = if (hadFingerprint) trText("Password changed · turn on the fingerprint again at the next unlock") else trText("Password changed"),
             )
         }
     }
 
     /** Brings back a deleted item as it was before it was deleted. */
-    fun restoreDeleted(entry: DeletedEntry) = run("Restoring…", invalidatesHealth = true) {
+    fun restoreDeleted(entry: DeletedEntry) = run(trText("Restoring…"), invalidatesHealth = true) {
         val device = device!!
         device.restore(entry.id, entry.last, entry.heads)
         val now = device.item(entry.id)
-        _state.update { it.copy(deleted = null, detail = now, notice = "${entry.title} restored") }
+        _state.update { it.copy(deleted = null, detail = now, notice = trText("{title} restored", "title" to entry.title)) }
         refresh()
     }
 
     /** Removes a deleted item from Recently deleted across devices. */
-    fun dismissDeleted(entry: DeletedEntry) = run("Removing…") {
+    fun dismissDeleted(entry: DeletedEntry) = run(trText("Removing…")) {
         val device = device!!
         device.dismissDeleted(entry.id, entry.heads)
         val remaining = device.deletedItems()
-        _state.update { it.copy(deleted = remaining, notice = "${entry.title} removed from Recently deleted") }
+        _state.update { it.copy(deleted = remaining, notice = trText("{title} removed from Recently deleted", "title" to entry.title)) }
     }
 
     /** Removes every item currently shown in Recently deleted across devices. */
-    fun emptyTrash() = run("Emptying trash…") {
+    fun emptyTrash() = run(trText("Emptying trash…")) {
         val device = device!!
         val removed = device.emptyTrash()
         val remaining = device.deletedItems()
         val message = if (removed == 0u) {
-            "Recently deleted is already empty"
+            trText("Recently deleted is already empty")
         } else {
-            "$removed ${if (removed == 1u) "item" else "items"} removed from Recently deleted"
+            val items = if (removed == 1u) trText("{count} item", "count" to removed) else trText("{count} items", "count" to removed)
+            trText("{items} removed from Recently deleted", "items" to items)
         }
         _state.update { it.copy(deleted = remaining, notice = message) }
     }
@@ -834,7 +835,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         try {
             val copied = copyBoundedFromUri(uri, temp, MAX_IMPORT_BYTES)
             if (!copied) {
-                _state.update { it.copy(notice = "That file is too large to import (maximum 128 MiB)") }
+                _state.update { it.copy(notice = trText("That file is too large to import (maximum 128 MiB)")) }
                 return@run
             }
             val summary = dev.previewFidoCxfFile(temp.path, displayName)
@@ -849,14 +850,15 @@ class VaultSession(private val context: Context, private val folder: File) {
         run(null) { device?.cancelImport() }
     }
 
-    fun confirmCxfImport() = run("Importing…", invalidatesHealth = true) {
+    fun confirmCxfImport() = run(trText("Importing…"), invalidatesHealth = true) {
         val dev = device ?: throw MobileException.NoVault()
         val added = dev.confirmImport()
+        val items = if (added == 1u) trText("{count} item", "count" to added) else trText("{count} items", "count" to added)
         _state.update {
             it.copy(
                 cxfImport = false,
                 importPreview = null,
-                notice = "Imported $added ${if (added == 1u) "item" else "items"}",
+                notice = trText("Imported {items}", "items" to items),
             )
         }
         refresh()
@@ -879,7 +881,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         currentPassword: String,
         includePasskeys: Boolean,
         onReady: (String) -> Unit,
-    ) = run("Preparing export…") {
+    ) = run(trText("Preparing export…")) {
         val dev = device ?: throw MobileException.NoVault()
         clearPendingExport()
         val temp = File(context.cacheDir, "cxf-export-${UUID.randomUUID()}.json")
@@ -894,7 +896,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             withContext(Dispatchers.Main) { onReady(suggestedName) }
         } catch (error: MobileException.InvalidCredentials) {
             wipeAndDelete(temp)
-            _state.update { it.copy(notice = "That is not this phone's current password · nothing was exported") }
+            _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was exported")) }
         } catch (error: Exception) {
             wipeAndDelete(temp)
             throw error
@@ -918,7 +920,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             scope.launch { wipeAndDelete(temp) }
             return
         }
-        run("Writing export…") {
+        run(trText("Writing export…")) {
             val buffer = ByteArray(8192)
             try {
                 val out = context.contentResolver.openOutputStream(uri, "wt")
@@ -933,10 +935,11 @@ class VaultSession(private val context: Context, private val folder: File) {
                         output.flush()
                     }
                 }
+                val items = if (summary.items == 1u) trText("{count} item", "count" to summary.items) else trText("{count} items", "count" to summary.items)
                 _state.update {
                     it.copy(
                         lastExport = summary,
-                        notice = "Exported ${summary.items} ${if (summary.items == 1u) "item" else "items"} as FIDO CXF",
+                        notice = trText("Exported {items} as FIDO CXF", "items" to items),
                     )
                 }
             } finally {
@@ -1030,18 +1033,18 @@ class VaultSession(private val context: Context, private val folder: File) {
     fun generatePassword(): String = Generator.generate(context)
 
     fun copyUsername(detail: ItemDetail) {
-        SecretClipboard.copy(context, "Username", detail.username, secret = false)
-        _state.update { it.copy(notice = "Username copied") }
+        SecretClipboard.copy(context, trText("Username"), detail.username, secret = false)
+        _state.update { it.copy(notice = trText("Username copied")) }
     }
 
     fun copyPassword(id: String) = run(null) {
-        SecretClipboard.copy(context, "Password", device!!.password(id), secret = true)
-        _state.update { it.copy(notice = "Password copied · cleared in 30 seconds") }
+        SecretClipboard.copy(context, trText("Password"), device!!.password(id), secret = true)
+        _state.update { it.copy(notice = trText("Password copied · cleared in 30 seconds")) }
     }
 
     fun copyOneTimeCode(id: String) = run(null) {
-        SecretClipboard.copy(context, "One-time code", device!!.oneTimeCode(id), secret = true)
-        _state.update { it.copy(notice = "Code copied · cleared in 30 seconds") }
+        SecretClipboard.copy(context, trText("One-time code"), device!!.oneTimeCode(id), secret = true)
+        _state.update { it.copy(notice = trText("Code copied · cleared in 30 seconds")) }
     }
 
     /** Reads the current short-lived TOTP code and countdown without altering busy/health state. */
@@ -1057,8 +1060,9 @@ class VaultSession(private val context: Context, private val folder: File) {
 
     /** Copies the value of one of the item's other fields, as a secret. */
     fun copyField(id: String, name: String) = run(null) {
-        SecretClipboard.copy(context, name, device!!.field(id, name), secret = true)
-        _state.update { it.copy(notice = "$name copied · cleared in 30 seconds") }
+        val label = trText(name)
+        SecretClipboard.copy(context, label, device!!.field(id, name), secret = true)
+        _state.update { it.copy(notice = trText("{name} copied · cleared in 30 seconds", "name" to label)) }
     }
 
     /**
@@ -1291,7 +1295,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             device!!.updateSaved(requester, candidate.id, candidate.revision, username, password)
             true
         } catch (error: MobileException.ChangedElsewhere) {
-            _state.update { it.copy(notice = "That login changed since this screen read it · choose again") }
+            _state.update { it.copy(notice = trText("That login changed since this screen read it · choose again")) }
             false
         }
         withContext(Dispatchers.Main) { done(saved) }
@@ -1481,42 +1485,42 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     private fun describe(error: MobileException): String = when (error) {
-        is MobileException.Locked -> "The vault is locked"
-        is MobileException.InvalidCredentials -> "That password was rejected"
-        is MobileException.NotFound -> "That item is no longer in the vault"
-        is MobileException.NoVault -> "This phone has no vault yet"
-        is MobileException.VaultExists -> "This phone already has a vault"
-        is MobileException.UnreadableVault -> "The vault on this phone cannot be opened"
-        is MobileException.NotJoining -> "Start again with an invitation"
-        is MobileException.PasswordTooShort -> "Use at least ${error.minimum} characters"
-        is MobileException.NotConfirmed -> "The other device did not confirm · nothing was changed"
-        is MobileException.EnrollmentTimeout -> "Your other devices did not add this phone in time · cancel on the computer and try again"
-        is MobileException.Removed -> "This phone was removed from the vault"
-        is MobileException.InvalidInvitation -> "That is not an invitation · copy it again from your computer"
-        is MobileException.NoOneTimeCode -> "This item has no one-time code"
-        is MobileException.NoSuchField -> "This item no longer has that field · open it again"
-        is MobileException.InvalidOrigin -> "Logins are filled only into https pages"
-        is MobileException.NotForThisPage -> "That login is not saved for this page"
-        is MobileException.NotALogin -> "Only a login can be filled"
-        is MobileException.NotACard -> "Only a card can be filled into a card form"
-        is MobileException.NotAnIdentity -> "Only an identity can be filled into an identity form"
-        is MobileException.NotChosen -> "That login was not chosen for this app · choose it on this screen"
-        is MobileException.NotForThisForm -> "That login is not one this form could be saved into"
-        is MobileException.InvalidRequester -> "Open Secret Manager cannot tell who asks, so it fills nothing"
-        is MobileException.PasskeyRefused -> "The site's request cannot be answered here · ${error.reason}"
-        is MobileException.PasskeyExists -> "Your vault already has a passkey for this account on this site"
-        is MobileException.NotVerified -> "The site asks to verify it is you, which did not happen"
+        is MobileException.Locked -> trText("The vault is locked")
+        is MobileException.InvalidCredentials -> trText("That password was rejected")
+        is MobileException.NotFound -> trText("That item is no longer in the vault")
+        is MobileException.NoVault -> trText("This phone has no vault yet")
+        is MobileException.VaultExists -> trText("This phone already has a vault")
+        is MobileException.UnreadableVault -> trText("The vault on this phone cannot be opened")
+        is MobileException.NotJoining -> trText("Start again with an invitation")
+        is MobileException.PasswordTooShort -> trText("Use at least {min} characters", "min" to error.minimum)
+        is MobileException.NotConfirmed -> trText("The other device did not confirm · nothing was changed")
+        is MobileException.EnrollmentTimeout -> trText("Your other devices did not add this phone in time · cancel on the computer and try again")
+        is MobileException.Removed -> trText("This phone was removed from the vault")
+        is MobileException.InvalidInvitation -> trText("That is not an invitation · copy it again from your computer")
+        is MobileException.NoOneTimeCode -> trText("This item has no one-time code")
+        is MobileException.NoSuchField -> trText("This item no longer has that field · open it again")
+        is MobileException.InvalidOrigin -> trText("Logins are filled only into https pages")
+        is MobileException.NotForThisPage -> trText("That login is not saved for this page")
+        is MobileException.NotALogin -> trText("Only a login can be filled")
+        is MobileException.NotACard -> trText("Only a card can be filled into a card form")
+        is MobileException.NotAnIdentity -> trText("Only an identity can be filled into an identity form")
+        is MobileException.NotChosen -> trText("That login was not chosen for this app · choose it on this screen")
+        is MobileException.NotForThisForm -> trText("That login is not one this form could be saved into")
+        is MobileException.InvalidRequester -> trText("Open Secret Manager cannot tell who asks, so it fills nothing")
+        is MobileException.PasskeyRefused -> trText("The site's request cannot be answered here · {reason}", "reason" to error.reason)
+        is MobileException.PasskeyExists -> trText("Your vault already has a passkey for this account on this site")
+        is MobileException.NotVerified -> trText("The site asks to verify it is you, which did not happen")
         is MobileException.InvalidItem -> error.reason
-        is MobileException.ChangedElsewhere -> "This item changed since you opened it · open it again"
-        is MobileException.InConflict -> "Two devices changed this item at once · choose a version on your computer"
-        is MobileException.NotEditableHere -> "Identities are edited on your computer"
+        is MobileException.ChangedElsewhere -> trText("This item changed since you opened it · open it again")
+        is MobileException.InConflict -> trText("Two devices changed this item at once · choose a version on your computer")
+        is MobileException.NotEditableHere -> trText("Identities are edited on your computer")
         is MobileException.InvalidImport -> error.reason
-        is MobileException.NoImport -> "Choose an export file first"
-        is MobileException.FileExists -> "A file of that name is already there"
-        is MobileException.Network -> "Could not reach your other devices · ${error.reason}"
-        is MobileException.Storage -> "Something went wrong on this phone · ${error.reason}"
-        is MobileException.KeystoreUnavailable -> "This phone's keystore did not answer · try again"
-        is MobileException.KeystoreLost -> "This phone no longer holds its network key · remove it on your computer and join again"
+        is MobileException.NoImport -> trText("Choose an export file first")
+        is MobileException.FileExists -> trText("A file of that name is already there")
+        is MobileException.Network -> trText("Could not reach your other devices · {reason}", "reason" to error.reason)
+        is MobileException.Storage -> trText("Something went wrong on this phone · {detail}", "detail" to error.reason)
+        is MobileException.KeystoreUnavailable -> trText("This phone's keystore did not answer · try again")
+        is MobileException.KeystoreLost -> trText("This phone no longer holds its network key · remove it on your computer and join again")
     }
 }
 

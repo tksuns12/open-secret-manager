@@ -2,6 +2,8 @@
 // the checks the extension makes on what comes back. Nothing here touches a
 // browser API, so it can be tested on its own.
 
+import { msg } from "./i18n.ts";
+
 /** The protocol version of a login's request and a withdrawal. */
 export const VERSION = 1;
 
@@ -389,16 +391,16 @@ export function answersPasskey(reply: PasskeyReply, request: PasskeyRequest): bo
 /** What to tell the owner when a request ended without a login. */
 export function explain(code: string): string {
   switch (code) {
-    case "denied": return "You denied this request in Open Secret Manager. Nothing was filled.";
-    case "expired": return "The request ran out of time in Open Secret Manager. Nothing was filled.";
-    case "cancelled": return "The request was withdrawn. Nothing was filled.";
-    case "busy": return "Another request is waiting in Open Secret Manager. Decide that one first.";
-    case "desktop_session_unavailable": return "Open Secret Manager is not running. Open the app and try again.";
-    case "extension_not_allowed": return "Open Secret Manager does not accept this extension.";
+    case "denied": return msg("errDenied", "You denied this request in Open Secret Manager. Nothing was filled.");
+    case "expired": return msg("errExpired", "The request ran out of time in Open Secret Manager. Nothing was filled.");
+    case "cancelled": return msg("errCancelled", "The request was withdrawn. Nothing was filled.");
+    case "busy": return msg("errBusy", "Another request is waiting in Open Secret Manager. Decide that one first.");
+    case "desktop_session_unavailable": return msg("errAppNotRunning", "Open Secret Manager is not running. Open the app and try again.");
+    case "extension_not_allowed": return msg("errExtensionNotAllowed", "Open Secret Manager does not accept this extension.");
     case "origin_rejected":
-    case "frame_rejected": return "This page cannot be filled.";
+    case "frame_rejected": return msg("errCannotFill", "This page cannot be filled.");
     case "unsupported_message":
-    case "unsupported_version": return "Open Secret Manager on this computer does not fill cards yet. Update the app.";
-    default: return "Open Secret Manager refused the request. Nothing was filled.";
+    case "unsupported_version": return msg("errUnsupported", "Open Secret Manager on this computer does not fill cards yet. Update the app.");
+    default: return msg("errRefused", "Open Secret Manager refused the request. Nothing was filled.");
   }
 }

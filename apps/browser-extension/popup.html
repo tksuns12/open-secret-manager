@@ -86,15 +86,15 @@
 </head>
 <body>
 <header>
-  <h1>Open Secret Manager</h1>
-  <span id="badge" data-mark="none">Ready</span>
+  <h1 data-i18n="extName">Open Secret Manager</h1>
+  <span id="badge" data-mark="none" data-i18n="badgeReady">Ready</span>
 </header>
-<p id="message" data-mark="none" aria-live="polite">Checking this page…</p>
-<p class="note">Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.</p>
+<p id="message" data-mark="none" aria-live="polite" data-i18n="popupChecking">Checking this page…</p>
+<p class="note" data-i18n="popupNote">Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.</p>
 <div class="actions">
-  <button id="options" type="button">Options</button>
-  <button id="cancel" type="button" hidden>Cancel</button>
-  <button id="retry" type="button" class="primary" hidden>Try again</button>
+  <button id="options" type="button" data-i18n="popupOptions">Options</button>
+  <button id="cancel" type="button" hidden data-i18n="popupCancel">Cancel</button>
+  <button id="retry" type="button" class="primary" hidden data-i18n="popupTryAgain">Try again</button>
 </div>
 <script src="popup.js"></script>
 </body>

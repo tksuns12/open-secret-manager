@@ -2,6 +2,8 @@
 // live waiting/error/filled status clearly instead of hiding errors in a hover
 // tooltip. Never holds or displays any vault item list.
 
+import { applyDocumentI18n, msg } from "./i18n.ts";
+
 type Mark = "waiting" | "filled" | "problem" | "none";
 
 const badgeEl = document.getElementById("badge") as HTMLSpanElement;
@@ -10,21 +12,23 @@ const cancelBtn = document.getElementById("cancel") as HTMLButtonElement;
 const retryBtn = document.getElementById("retry") as HTMLButtonElement;
 const optionsBtn = document.getElementById("options") as HTMLButtonElement;
 
+applyDocumentI18n();
+
 const LABELS: Record<Mark, string> = {
-  waiting: "Waiting",
-  filled: "Filled",
-  problem: "Problem",
-  none: "Ready",
+  waiting: msg("badgeWaiting", "Waiting"),
+  filled: msg("badgeFilled", "Filled"),
+  problem: msg("badgeProblem", "Problem"),
+  none: msg("badgeReady", "Ready"),
 };
 
 function render(mark: Mark, text: string) {
   badgeEl.dataset.mark = mark;
   badgeEl.textContent = LABELS[mark];
   messageEl.dataset.mark = mark;
-  messageEl.textContent = text || "Choose a login or card in Open Secret Manager.";
+  messageEl.textContent = text || msg("popupChooseDefault", "Choose a login or card in Open Secret Manager.");
   cancelBtn.hidden = mark !== "waiting";
   retryBtn.hidden = mark === "waiting";
-  retryBtn.textContent = mark === "problem" ? "Try again" : "Fill this page";
+  retryBtn.textContent = mark === "problem" ? msg("popupTryAgain", "Try again") : msg("popupFillPage", "Fill this page");
 }
 
 optionsBtn.addEventListener("click", () => {
@@ -36,7 +40,7 @@ async function start() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const tabId = tab?.id;
   if (tabId === undefined) {
-    render("problem", "No active tab was found.");
+    render("problem", msg("popupNoTab", "No active tab was found."));
     return;
   }
   const port = chrome.runtime.connect({ name: "popup" });
@@ -67,7 +71,7 @@ async function start() {
     port.postMessage({ type: "cancel", tabId });
   });
   retryBtn.addEventListener("click", () => {
-    render("waiting", "Checking this page…");
+    render("waiting", msg("popupChecking", "Checking this page…"));
     port.postMessage({ type: "ask", tabId });
   });
   port.postMessage({ type: "open", tabId });

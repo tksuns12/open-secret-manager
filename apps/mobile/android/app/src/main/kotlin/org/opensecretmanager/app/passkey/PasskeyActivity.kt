@@ -6,6 +6,8 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import org.opensecretmanager.app.OsmTheme
+import org.opensecretmanager.app.tr
+import org.opensecretmanager.app.trText
 import androidx.activity.compose.setContent
 import androidx.annotation.RequiresApi
 import androidx.biometric.BiometricManager
@@ -264,7 +266,7 @@ class PasskeyActivity : ProtectedActivity() {
                 .setTitle(title)
                 .setSubtitle(asked.asker?.requester?.said ?: "")
                 .setAllowedAuthenticators(BIOMETRIC_STRONG)
-                .setNegativeButtonText("Use vault password")
+                .setNegativeButtonText(trText("Use vault password"))
                 .build(),
         )
     }
@@ -467,30 +469,30 @@ private fun PasskeyScreen(
                 title = {
                     Text(
                         when (asked) {
-                            is Asked.Create -> "Save a passkey"
-                            is Asked.CreatePassword -> "Save a password"
-                            is Asked.Get -> "Sign in with a passkey"
-                            is Asked.GetPassword -> "Sign in with a password"
-                            is Asked.Unlock -> "Unlock Open Secret Manager"
+                            is Asked.Create -> tr("Save a passkey")
+                            is Asked.CreatePassword -> tr("Save a password")
+                            is Asked.Get -> tr("Sign in with a passkey")
+                            is Asked.GetPassword -> tr("Sign in with a password")
+                            is Asked.Unlock -> tr("Unlock Open Secret Manager")
                         },
                     )
                 },
-                actions = { TextButton(onClick = activity::cancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                actions = { TextButton(onClick = activity::cancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 passwordPrompt != null -> VerifyPasswordScreen(passwordPrompt, asked.asker?.requester, state, activity)
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     asked.asker?.let { Asker(it.requester) }
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep, activity::markUnlockedHere)
                 }
                 state.screen == Screen.UNLOCKED -> Unlocked(asked, state, session, activity)
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -513,14 +515,14 @@ private fun VerifyPasswordScreen(
         ) {
             Text(request.title, style = MaterialTheme.typography.titleMedium)
             Text(
-                "Enter this phone's vault password to verify it is you.",
+                tr("Enter this phone's vault password to verify it is you."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = { Text("Vault password") },
+                label = { Text(tr("Vault password")) },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -536,10 +538,10 @@ private fun VerifyPasswordScreen(
                     enabled = password.isNotEmpty() && !request.submitting && state.busy == null,
                     modifier = Modifier.testTag("verify-password-confirm"),
                 ) {
-                    Text("Verify")
+                    Text(tr("Verify"))
                 }
                 TextButton(onClick = activity::cancel) {
-                    Text("Cancel")
+                    Text(tr("Cancel"))
                 }
             }
         }
@@ -552,11 +554,11 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
     when (asked) {
         is Asked.Unlock -> {
             LaunchedEffect(Unit) { activity.unlocked(asked) }
-            Busy("Opening…")
+            Busy(tr("Opening…"))
         }
         is Asked.GetPassword -> {
             LaunchedEffect(Unit) { activity.fillPassword(asked) }
-            Busy("Opening…")
+            Busy(tr("Opening…"))
         }
         is Asked.CreatePassword -> {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -566,9 +568,9 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column {
-                        Text("Username", style = MaterialTheme.typography.labelMedium)
-                        Text(asked.username.ifEmpty { "None" }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("save-username"))
-                        Text("The password is not shown.", style = MaterialTheme.typography.bodySmall)
+                        Text(tr("Username"), style = MaterialTheme.typography.labelMedium)
+                        Text(asked.username.ifEmpty { tr("None") }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("save-username"))
+                        Text(tr("The password is not shown."), style = MaterialTheme.typography.bodySmall)
                     }
                     SaveChoices(asked.username, asked.password, asked.asker.requester, session, state.busy == null, made = false) {
                         activity.passwordCreated()
@@ -586,13 +588,13 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
                     }.onFailure(activity::fail)
                 }
             }
-            val found = signIn ?: return Busy("Opening…")
+            val found = signIn ?: return Busy(tr("Opening…"))
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Asker(asked.asker.requester)
-                AppWarning(asked.asker, found.rpId, "to sign in to ${found.rpId} with a passkey")
+                AppWarning(asked.asker, found.rpId, tr("to sign in to {rpId} with a passkey", "rpId" to found.rpId))
                 Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = { activity.signIn(asked, allowOnSuccess = true) }, modifier = Modifier.testTag("allow-passkey")) {
-                        Text("Sign in")
+                        Text(tr("Sign in"))
                     }
                 }
             }
@@ -605,7 +607,7 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
                     read.onSuccess { creation = it }.onFailure(activity::fail)
                 }
             }
-            val shown = creation ?: return Busy("Opening…")
+            val shown = creation ?: return Busy(tr("Opening…"))
             SaveChoice(asked, shown, activity)
         }
     }
@@ -617,14 +619,14 @@ private fun AppWarning(asker: PasskeyAsker, rpId: String, asks: String) {
     val app = asker.requester as? Requester.App ?: return
     Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp).testTag("app-warning")) {
         Text(
-            "${app.label} is an app, not a browser, and asks $asks. Go on only if it is that site's own app.",
+            tr("{app} is an app, not a browser, and asks {asks}. Go on only if it is that site's own app.", "app" to app.label, "asks" to asks),
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
             if (asker.linkedTo(rpId)) {
-                "Android verified that $rpId names this app as its own."
+                tr("Android verified that {rpId} names this app as its own.", "rpId" to rpId)
             } else {
-                "Android has not verified that $rpId names this app as its own."
+                tr("Android has not verified that {rpId} names this app as its own.", "rpId" to rpId)
             },
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 8.dp).testTag("linked"),
@@ -639,22 +641,22 @@ private fun SaveChoice(create: Asked.Create, creation: PasskeyCreation, activity
     var into by remember { mutableStateOf<String?>(null) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Asker(create.asker.requester)
-        if (!activity.passkeyAllowed(create.asker, creation.rpId)) AppWarning(create.asker, creation.rpId, "to save a passkey for ${creation.rpId}")
+        if (!activity.passkeyAllowed(create.asker, creation.rpId)) AppWarning(create.asker, creation.rpId, tr("to save a passkey for {rpId}", "rpId" to creation.rpId))
         Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-            Text("For ${creation.rpId}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("passkey-site"))
+            Text(tr("For {rpId}", "rpId" to creation.rpId), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("passkey-site"))
             Text(
-                listOf(creation.userName, creation.userDisplayName).filter { it.isNotEmpty() }.distinct().joinToString(" · ").ifEmpty { "No account name" },
+                listOf(creation.userName, creation.userDisplayName).filter { it.isNotEmpty() }.distinct().joinToString(" · ").ifEmpty { tr("No account name") },
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.testTag("passkey-account"),
             )
         }
         HorizontalDivider()
-        Choice("A new login for ${creation.rpId}", null, into == null, "save-new") { into = null }
+        Choice(tr("A new login for {rpId}", "rpId" to creation.rpId), null, into == null, "save-new") { into = null }
         creation.logins.forEach { login ->
-            Choice("Add to ${login.title}", login.username, into == login.id, "save-into:${login.title}") { into = login.id }
+            Choice(tr("Add to {title}", "title" to login.title), login.username, into == login.id, "save-into:${login.title}") { into = login.id }
         }
         Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { activity.create(create, creation, into) }, modifier = Modifier.testTag("save-passkey")) { Text("Save") }
+            Button(onClick = { activity.create(create, creation, into) }, modifier = Modifier.testTag("save-passkey")) { Text(tr("Save")) }
         }
     }
 }

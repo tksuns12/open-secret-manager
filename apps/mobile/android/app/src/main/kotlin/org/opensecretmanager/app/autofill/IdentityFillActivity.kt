@@ -43,6 +43,7 @@ import org.opensecretmanager.app.Message
 import org.opensecretmanager.app.OsmTheme
 import org.opensecretmanager.app.ProtectedActivity
 import org.opensecretmanager.app.Screen
+import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.Unlock
 import org.opensecretmanager.app.VaultApp
 import org.opensecretmanager.app.VaultSession
@@ -138,8 +139,8 @@ private fun IdentityFillScreen(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
-                title = { Text("Fill an identity") },
-                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                title = { Text(tr("Fill an identity")) },
+                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -147,10 +148,10 @@ private fun IdentityFillScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 requester == null -> Message(
-                    "Nothing to fill",
-                    "Open Secret Manager cannot tell which app asks, so it fills nothing.",
+                    tr("Nothing to fill"),
+                    tr("Open Secret Manager cannot tell which app asks, so it fills nothing."),
                 )
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
@@ -162,9 +163,9 @@ private fun IdentityFillScreen(
                         session.fillIdentity(it.id, onFill)
                     }
                 }
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -174,8 +175,10 @@ private fun IdentityFillScreen(
 @Composable
 private fun IdentityAsks(form: IdentityForm) {
     Text(
-        "This form asks for " + form.asks.joinToString(", ") { it.said } +
-            ". Only contact and address fields are filled; government ID numbers are never autofilled.",
+        tr(
+            "This form asks for {fields}. Only contact and address fields are filled; government ID numbers are never autofilled.",
+            "fields" to form.asks.joinToString(", ") { it.said },
+        ),
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).testTag("identity-asks"),
     )
@@ -185,8 +188,8 @@ private fun IdentityAsks(form: IdentityForm) {
 private fun IdentityRows(identities: List<ItemSummary>, onChoose: (ItemSummary) -> Unit) {
     if (identities.isEmpty()) {
         Column(Modifier.padding(24.dp)) {
-            Text("No identity saved", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("no-identities"))
-            Text("Add an identity in Open Secret Manager, or on your computer.", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("No identity saved"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("no-identities"))
+            Text(tr("Add an identity in Open Secret Manager, or on your computer."), style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
@@ -194,7 +197,7 @@ private fun IdentityRows(identities: List<ItemSummary>, onChoose: (ItemSummary) 
         items(identities, key = { it.id }) { identity ->
             Column(Modifier.fillMaxWidth().clickable { onChoose(identity) }.padding(vertical = 12.dp).testTag("fill:${identity.title}")) {
                 Text(identity.title, style = MaterialTheme.typography.titleMedium)
-                Text("Identity", style = MaterialTheme.typography.bodySmall)
+                Text(tr("Identity"), style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
         }

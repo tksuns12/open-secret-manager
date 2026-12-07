@@ -26,6 +26,7 @@ class VaultApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        I18n.load(this)
         session = VaultSession(this, filesDir.resolve(DEVICE_FOLDER))
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = session.onForeground()

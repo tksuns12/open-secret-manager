@@ -14,6 +14,7 @@
 import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, identityRequest, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type IdentityField, type IdentityReply, type IdentityRequest, type PasskeyRequest, type SignupReply, type SignupRequest } from "./protocol";
 import { isFilled, isFilledCard, isFilledIdentity, isPrepared, type Field, type Prepared, type ToPage } from "./page";
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
+import { msg } from "./i18n";
 
 /**
  * A request the owner has yet to decide in the app: a login's, with the
@@ -39,8 +40,8 @@ type PendingFillPort = {
 
 type Mark = "waiting" | "filled" | "problem" | "none";
 
-const TITLE = "Fill a login from Open Secret Manager";
-const NOT_CONNECTED = "This browser is not connected to Open Secret Manager. In the app, open Browser and connect it.";
+const actionTitle = () => msg("actionTitle", "Fill a login from Open Secret Manager");
+const notConnectedText = () => msg("errNotConnected", "This browser is not connected to Open Secret Manager. In the app, open Browser and connect it.");
 /** How long the page's script has to answer. */
 const PAGE_ANSWERS_WITHIN_MS = 5_000;
 /** How long the mark for a finished fill stays on the button. */
@@ -55,27 +56,32 @@ const SESSION_STATE_KEY = "osmPasskeyThrottle";
 const ALL_SITES = ["https://*/*"];
 
 /** How a card's fields are named to the owner. */
-const CARD_FIELD_NAMES: Record<CardField, string> = {
-  number: "number", cardholder: "cardholder's name", expiry: "expiry", expiry_month: "expiry month", expiry_year: "expiry year", security_code: "security code",
+const CARD_FIELD_LABELS: Record<CardField, [string, string]> = {
+  number: ["fieldCardNumber", "number"],
+  cardholder: ["fieldCardholder", "cardholder's name"],
+  expiry: ["fieldExpiry", "expiry"],
+  expiry_month: ["fieldExpiryMonth", "expiry month"],
+  expiry_year: ["fieldExpiryYear", "expiry year"],
+  security_code: ["fieldSecurityCode", "security code"],
 };
 
 /** How an identity's non-secret fields are named to the owner. */
-const IDENTITY_FIELD_NAMES: Record<IdentityField, string> = {
-  full_name: "full name",
-  title_prefix: "prefix",
-  first_name: "first name",
-  middle_name: "middle name",
-  last_name: "last name",
-  company: "company",
-  email: "email",
-  phone: "phone",
-  address1: "address line 1",
-  address2: "address line 2",
-  address3: "address line 3",
-  city: "city",
-  state: "state",
-  postal_code: "postal code",
-  country: "country",
+const IDENTITY_FIELD_LABELS: Record<IdentityField, [string, string]> = {
+  full_name: ["fieldFullName", "full name"],
+  title_prefix: ["fieldTitlePrefix", "prefix"],
+  first_name: ["fieldFirstName", "first name"],
+  middle_name: ["fieldMiddleName", "middle name"],
+  last_name: ["fieldLastName", "last name"],
+  company: ["fieldCompany", "company"],
+  email: ["fieldEmail", "email"],
+  phone: ["fieldPhone", "phone"],
+  address1: ["fieldAddress1", "address line 1"],
+  address2: ["fieldAddress2", "address line 2"],
+  address3: ["fieldAddress3", "address line 3"],
+  city: ["fieldCity", "city"],
+  state: ["fieldState", "state"],
+  postal_code: ["fieldPostalCode", "postal code"],
+  country: ["fieldCountry", "country"],
 };
 
 const waiting = new Map<string, Waiting>();
@@ -177,7 +183,8 @@ function show(tabId: number, mark: Mark, text: string) {
   const badge = { waiting: "…", filled: "✓", problem: "!", none: "" }[mark];
   const color = mark === "problem" ? "#b3402a" : "#8d673a";
   // Chain title -> color -> badge text so any caller observing the badge already sees the matching title.
-  void chrome.action.setTitle({ tabId, title: text ? `${TITLE}\n${text}` : TITLE })
+  const baseTitle = actionTitle();
+  void chrome.action.setTitle({ tabId, title: text ? `${baseTitle}\n${text}` : baseTitle })
     .catch(() => {})
     .then(() => chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {}))
     .then(() => chrome.action.setBadgeText({ tabId, text: badge }).catch(() => {}));
@@ -192,6 +199,10 @@ function show(tabId: number, mark: Mark, text: string) {
 
 /** "a, b, and c", as a sentence names several things. */
 function listed(names: string[]): string {
+  const uiLang = globalThis.chrome?.i18n?.getUILanguage?.() ?? "en";
+  if (uiLang.toLowerCase().startsWith("ko")) {
+    return new Intl.ListFormat("ko", { style: "long", type: "conjunction" }).format(names);
+  }
   return names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
 }
 
@@ -284,7 +295,7 @@ async function ask(tab: chrome.tabs.Tab) {
   if ([...waiting.values()].some((other) => other.tabId === tabId)) return;
   // The address comes from the browser, not from the page.
   const origin = pageOrigin(tab.url);
-  if (!origin) { show(tabId, "problem", "Only pages opened over https can be filled."); return; }
+  if (!origin) { show(tabId, "problem", msg("errHttpsOnly", "Only pages opened over https can be filled.")); return; }
 
   const requestId = crypto.randomUUID();
   let documents: Document[];
@@ -299,7 +310,7 @@ async function ask(tab: chrome.tabs.Tab) {
       }
     }))).filter((document): document is Document => document !== null);
   } catch {
-    show(tabId, "problem", "This page cannot be filled.");
+    show(tabId, "problem", msg("errCannotFill", "This page cannot be filled."));
     return;
   }
   /** Lets go of the documents a request does not name. */
@@ -309,17 +320,17 @@ async function ask(tab: chrome.tabs.Tab) {
   const top = documents.find((document) => document.frameId === 0);
   if (!top) {
     release();
-    show(tabId, "problem", "This page cannot be filled.");
+    show(tabId, "problem", msg("errCannotFill", "This page cannot be filled."));
     return;
   }
   if (top.attested === "null" || top.found.origin === "null") {
     release();
-    show(tabId, "problem", "This page is sandboxed by its site and has no origin of its own, so no login can be filled into it.");
+    show(tabId, "problem", msg("errSandboxed", "This page is sandboxed by its site and has no origin of its own, so no login can be filled into it."));
     return;
   }
   if (top.attested !== origin || top.found.origin !== origin) {
     release();
-    show(tabId, "problem", "The page changed while you asked. Try again.");
+    show(tabId, "problem", msg("errPageChangedAsk", "The page changed while you asked. Try again."));
     return;
   }
 
@@ -338,7 +349,7 @@ async function ask(tab: chrome.tabs.Tab) {
     const otherOrigins = new Set(carded.map((document) => document.attested).filter((frameOrigin) => frameOrigin !== origin));
     if (otherOrigins.size > 1) {
       release();
-      show(tabId, "problem", "This page has card fields from more than one other site. Nothing was filled.");
+      show(tabId, "problem", msg("errCardMultipleSites", "This page has card fields from more than one other site. Nothing was filled."));
       return;
     }
     const seenFields = new Set<CardField>();
@@ -346,7 +357,7 @@ async function ask(tab: chrome.tabs.Tab) {
       for (const field of document.found.card) {
         if (seenFields.has(field)) {
           release();
-          show(tabId, "problem", "This page has more than one card form. Nothing was filled.");
+          show(tabId, "problem", msg("errCardMultipleForms", "This page has more than one card form. Nothing was filled."));
           return;
         }
         seenFields.add(field);
@@ -406,22 +417,22 @@ async function ask(tab: chrome.tabs.Tab) {
   }
   release();
   show(tabId, "problem", carded.length > 0
-    ? "This page's card number is in a frame of another site, which the extension cannot reach. Give it access to all sites in its options, or copy the number in Open Secret Manager."
-    : "No login form or card form was found on this page.");
+    ? msg("errCardCrossOriginFrame", "This page's card number is in a frame of another site, which the extension cannot reach. Give it access to all sites in its options, or copy the number in Open Secret Manager.")
+    : msg("errNoForm", "No login form or card form was found on this page."));
 }
 
 function giveUp(requestId: string): ReturnType<typeof setTimeout> {
-  return setTimeout(() => end(requestId, "problem", "Open Secret Manager did not answer. Nothing was filled.", true), GIVE_UP_AFTER_MS);
+  return setTimeout(() => end(requestId, "problem", msg("errNoAnswer", "Open Secret Manager did not answer. Nothing was filled."), true), GIVE_UP_AFTER_MS);
 }
 
 /** Sends a request to the app, through the host. */
 function begin(requestId: string, request: Waiting) {
   waiting.set(requestId, request);
-  show(request.tabId, "waiting", "Asking Open Secret Manager…");
+  show(request.tabId, "waiting", msg("statusAsking", "Asking Open Secret Manager…"));
   try {
     connectHost().postMessage(request.request);
   } catch {
-    end(requestId, "problem", NOT_CONNECTED, false);
+    end(requestId, "problem", notConnectedText(), false);
   }
 }
 
@@ -436,7 +447,9 @@ function connectHost(): chrome.runtime.Port {
     // the connection itself, Chromium beside it.
     const reason = (port as { error?: { message?: string } | null }).error?.message ?? chrome.runtime.lastError?.message ?? "";
     if (host === port) host = undefined;
-    const text = /not found|forbidden|no such native application/i.test(reason) ? NOT_CONNECTED : "The connection to Open Secret Manager was lost. Nothing was filled.";
+    const text = /not found|forbidden|no such native application/i.test(reason)
+      ? notConnectedText()
+      : msg("errConnectionLost", "The connection to Open Secret Manager was lost. Nothing was filled.");
     for (const requestId of [...waiting.keys()]) end(requestId, "problem", text, false);
   });
   host = port;
@@ -489,10 +502,14 @@ function fromHost(message: unknown) {
   if (!request) return;
   if (response.type === "waiting") {
     show(request.tabId, "waiting", request.kind === "passkey"
-      ? "The page asks for a passkey. Choose in Open Secret Manager how to answer it."
+      ? msg("statusWaitingPasskey", "The page asks for a passkey. Choose in Open Secret Manager how to answer it.")
       : request.kind === "signup"
-        ? "Waiting for you in Open Secret Manager. Make a strong password or choose a login there."
-        : `Waiting for you in Open Secret Manager. Choose ${request.kind === "card" ? "a card" : request.kind === "identity" ? "an identity" : "a login"} there.`);
+        ? msg("statusWaitingSignup", "Waiting for you in Open Secret Manager. Make a strong password or choose a login there.")
+        : request.kind === "card"
+          ? msg("statusWaitingCard", "Waiting for you in Open Secret Manager. Choose a card there.")
+          : request.kind === "identity"
+            ? msg("statusWaitingIdentity", "Waiting for you in Open Secret Manager. Choose an identity there.")
+            : msg("statusWaitingLogin", "Waiting for you in Open Secret Manager. Choose a login there."));
     return;
   }
   if (response.type === "error") {
@@ -520,7 +537,7 @@ function fromHost(message: unknown) {
       if (response.code === "no_passkey") {
         recordNoPasskeyHit(request.request.origin, request.request.options);
       }
-      end(response.requestId, response.code === "denied" ? "problem" : "none", response.code === "denied" ? "You turned down the page's request for a passkey." : "", false, outcomeOf(response.code));
+      end(response.requestId, response.code === "denied" ? "problem" : "none", response.code === "denied" ? msg("errPasskeyDenied", "You turned down the page's request for a passkey.") : "", false, outcomeOf(response.code));
       return;
     }
     end(response.requestId, "problem", explain(response.code), false);
@@ -542,7 +559,7 @@ function fromHost(message: unknown) {
   } else if (response.type === "passkey_reply" && request.kind === "passkey" && answersPasskey(response, request.request)) {
     void deliverPasskey(request, response.credential);
   } else {
-    finish(request, "problem", "The answer from Open Secret Manager was not for this page. Nothing was filled.");
+    finish(request, "problem", msg("errWrongPage", "The answer from Open Secret Manager was not for this page. Nothing was filled."));
   }
 }
 
@@ -575,7 +592,7 @@ async function deliver(
 ) {
   const { tabId, origin } = request.request;
   if (await originNow(tabId) !== origin || await documentIn(tabId, 0) !== request.request.documentId) {
-    finish(request, "problem", "The page changed before the login arrived. Nothing was filled.");
+    finish(request, "problem", msg("errPageChangedLogin", "The page changed before the login arrived. Nothing was filled."));
     return;
   }
   const filled = await new Promise<Field[]>((resolve) => {
@@ -597,8 +614,12 @@ async function deliver(
       done([]);
     }
   });
-  if (filled.length > 0) finish(request, "filled", `Filled the ${filled.join(" and ").replace("username", "user name")}. The form was not submitted.`);
-  else finish(request, "problem", "The login form is gone. Nothing was filled.");
+  if (filled.length > 0) {
+    const names = filled.map((field) => field === "username" ? msg("fieldUsername", "user name") : msg("fieldPassword", "password"));
+    finish(request, "filled", msg("statusFilledLogin", "Filled the $1. The form was not submitted.", listed(names)));
+  } else {
+    finish(request, "problem", msg("errLoginFormGone", "The login form is gone. Nothing was filled."));
+  }
 }
 
 /** A card's values for one document: only those of the fields it found. */
@@ -618,7 +639,7 @@ async function deliverCard(request: Waiting & { kind: "card" }, reply: CardReply
   const { tabId, topOrigin, frames } = request.request;
   const shown = await Promise.all(frames.map((frame) => documentIn(tabId, frame.frameId)));
   if (await originNow(tabId) !== topOrigin || frames.some((frame, index) => shown[index] !== frame.documentId)) {
-    finish(request, "problem", "The page changed before the card arrived. Nothing was filled.");
+    finish(request, "problem", msg("errPageChangedCard", "The page changed before the card arrived. Nothing was filled."));
     return;
   }
   const filled = new Set<CardField>();
@@ -641,16 +662,18 @@ async function deliverCard(request: Waiting & { kind: "card" }, reply: CardReply
       done();
     }
   })));
-  const names = (Object.keys(CARD_FIELD_NAMES) as CardField[]).filter((field) => filled.has(field)).map((field) => CARD_FIELD_NAMES[field]);
-  if (names.length > 0) finish(request, "filled", `Filled the card's ${listed(names)}. The form was not submitted.`);
-  else finish(request, "problem", "The card form is gone. Nothing was filled.");
+  const names = (Object.keys(CARD_FIELD_LABELS) as CardField[])
+    .filter((field) => filled.has(field))
+    .map((field) => msg(CARD_FIELD_LABELS[field][0], CARD_FIELD_LABELS[field][1]));
+  if (names.length > 0) finish(request, "filled", msg("statusFilledCard", "Filled the card's $1. The form was not submitted.", listed(names)));
+  else finish(request, "problem", msg("errCardFormGone", "The card form is gone. Nothing was filled."));
 }
 
 /** Puts the owner's non-secret identity fields into the top-level document that asked. */
 async function deliverIdentity(request: Waiting & { kind: "identity" }, reply: IdentityReply) {
   const { tabId, origin, documentId, fields: asked } = request.request;
   if (await originNow(tabId) !== origin || await documentIn(tabId, 0) !== documentId) {
-    finish(request, "problem", "The page changed before the identity arrived. Nothing was filled.");
+    finish(request, "problem", msg("errPageChangedIdentity", "The page changed before the identity arrived. Nothing was filled."));
     return;
   }
   const filled = await new Promise<IdentityField[]>((resolve) => {
@@ -671,11 +694,11 @@ async function deliverIdentity(request: Waiting & { kind: "identity" }, reply: I
       done([]);
     }
   });
-  const names = (Object.keys(IDENTITY_FIELD_NAMES) as IdentityField[])
+  const names = (Object.keys(IDENTITY_FIELD_LABELS) as IdentityField[])
     .filter((field) => filled.includes(field))
-    .map((field) => IDENTITY_FIELD_NAMES[field]);
-  if (names.length > 0) finish(request, "filled", `Filled the identity's ${listed(names)}. The form was not submitted.`);
-  else finish(request, "problem", "The identity form is gone. Nothing was filled.");
+    .map((field) => msg(IDENTITY_FIELD_LABELS[field][0], IDENTITY_FIELD_LABELS[field][1]));
+  if (names.length > 0) finish(request, "filled", msg("statusFilledIdentity", "Filled the identity's $1. The form was not submitted.", listed(names)));
+  else finish(request, "problem", msg("errIdentityFormGone", "The identity form is gone. Nothing was filled."));
 }
 
 /** Hands the page the credential, if access is still granted and the tab still shows a page of the origin that asked. */
@@ -686,10 +709,10 @@ async function deliverPasskey(request: Waiting & { kind: "passkey" }, credential
     return;
   }
   if (await originNow(request.tabId) !== request.request.origin) {
-    finish(request, "problem", "The page changed before the passkey's answer arrived. Nothing was sent.");
+    finish(request, "problem", msg("errPageChangedPasskey", "The page changed before the passkey's answer arrived. Nothing was sent."));
     return;
   }
-  finish(request, "filled", "Open Secret Manager answered the page's request for a passkey.", { credential });
+  finish(request, "filled", msg("statusPasskeyAnswered", "Open Secret Manager answered the page's request for a passkey."), { credential });
 }
 
 /** Whether the bridge's first message is a request: a call, its options as WebAuthn's JSON, and the page's time limit. */
@@ -839,18 +862,18 @@ function servePopup(port: chrome.runtime.Port) {
     }
     if (type === "cancel") {
       for (const [requestId, request] of waiting) {
-        if (request.tabId === tabId) end(requestId, "none", "Request cancelled.", true);
+        if (request.tabId === tabId) end(requestId, "none", msg("statusRequestCancelled", "Request cancelled."), true);
       }
       return;
     }
     if (type === "open" && [...waiting.values()].some((other) => other.tabId === tabId && other.kind !== "passkey")) {
-      const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: "Waiting for you in Open Secret Manager." };
+      const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: msg("statusWaitingGeneric", "Waiting for you in Open Secret Manager.") };
       try { port.postMessage({ type: "status", ...current }); } catch { unbind(); }
       return;
     }
     if (type === "open" || type === "ask") {
       void chrome.tabs.get(tabId).then((tab) => ask(tab), () => {
-        try { port.postMessage({ type: "status", mark: "problem", text: "This tab could not be read." }); } catch { unbind(); }
+        try { port.postMessage({ type: "status", mark: "problem", text: msg("errTabReadFailed", "This tab could not be read.") }); } catch { unbind(); }
       });
     }
   });

@@ -19,7 +19,7 @@ struct UnlockFields: View {
                 .onSubmit(unlock)
                 .accessibilityIdentifier("password")
             if biometric.available && !biometric.enabled {
-                Toggle("Unlock with \(biometric.name) next time", isOn: $keepForBiometrics)
+                Toggle(L("Unlock with %@ next time", biometric.name), isOn: $keepForBiometrics)
                     .tint(OSM.accent)
                     .accessibilityIdentifier("remember-biometric")
             }
@@ -28,7 +28,7 @@ struct UnlockFields: View {
                 .disabled(password.isEmpty || busy)
                 .accessibilityIdentifier("unlock")
             if biometric.available && biometric.enabled {
-                Button("Use \(biometric.name)", action: onBiometrics)
+                Button(L("Use %@", biometric.name), action: onBiometrics)
                     .buttonStyle(.wideQuiet)
                     .accessibilityIdentifier("unlock-biometric")
             }

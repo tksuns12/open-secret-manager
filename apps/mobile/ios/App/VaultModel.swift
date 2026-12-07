@@ -205,12 +205,12 @@ final class VaultModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call("Unlocking…", invalidatesHealth: true, { device -> Void in
+            guard await call(L("Unlocking…"), invalidatesHealth: true, { device -> Void in
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
             if keepForBiometrics, !biometric.keep(password) {
-                notice = "Set a passcode on this phone to unlock with \(biometric.name)"
+                notice = L("Set a passcode on this phone to unlock with %@", biometric.name)
             }
             await call { try? $0.goOnline() }
         }
@@ -221,8 +221,9 @@ final class VaultModel: ObservableObject {
         asking = true
         Task {
             let biometric = biometric
+            let reason = L("Unlock the vault")
             let outcome = await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: "Unlock the vault")) }
+                DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
             }
             asking = false
             let password: String
@@ -233,7 +234,7 @@ final class VaultModel: ObservableObject {
                 notice = reason
                 return
             }
-            guard await call("Unlocking…", invalidatesHealth: true, { device -> Void in
+            guard await call(L("Unlocking…"), invalidatesHealth: true, { device -> Void in
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
@@ -263,7 +264,7 @@ final class VaultModel: ObservableObject {
     func joinStart(_ invitation: String) {
         Task {
             let trimmed = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let code = await call("Reaching the inviting device…", { try $0.joinStart(invitation: trimmed) }) {
+            if let code = await call(L("Reaching the inviting device…"), { try $0.joinStart(invitation: trimmed) }) {
                 joinCode = code
             }
         }
@@ -271,9 +272,9 @@ final class VaultModel: ObservableObject {
 
     func joinFinish(_ password: String) {
         Task {
-            if await call("Waiting for your other devices to add this phone…", invalidatesHealth: true, { try $0.joinFinish(password: password) }) != nil {
+            if await call(L("Waiting for your other devices to add this phone…"), invalidatesHealth: true, { try $0.joinFinish(password: password) }) != nil {
                 joinCode = nil
-                notice = "Joined · the vault arrives as it syncs"
+                notice = L("Joined · the vault arrives as it syncs")
             }
         }
     }
@@ -286,7 +287,7 @@ final class VaultModel: ObservableObject {
     }
 
     func syncNow() {
-        Task { await call("Syncing…", invalidatesHealth: true) { _ = try $0.syncNow() } }
+        Task { await call(L("Syncing…"), invalidatesHealth: true) { _ = try $0.syncNow() } }
     }
 
     func open(_ id: String) {
@@ -319,7 +320,7 @@ final class VaultModel: ObservableObject {
         guard let device else { return }
         let editing = editor?.detail
         Task {
-            busy = "Saving…"
+            busy = L("Saving…")
             notice = nil
             defer { busy = nil }
             do {
@@ -332,7 +333,7 @@ final class VaultModel: ObservableObject {
                 }
                 editor = nil
                 detail = saved
-                notice = editing == nil ? "Item created" : "Changes saved"
+                notice = editing == nil ? L("Item created") : L("Changes saved")
             } catch MobileError.ChangedElsewhere {
                 // What was read is out of date: what was typed is put on top
                 // of the item as it is now, and the edit stays open. The
@@ -345,7 +346,7 @@ final class VaultModel: ObservableObject {
                         return (current, try device.rebaseEdit(id: editing.id, revision: editing.revision, draft: draft))
                     }
                     editor = Editor(detail: current, draft: edit.draft, changedElsewhere: edit.changedElsewhere)
-                    notice = "Changed on another device meanwhile · your changes are kept"
+                    notice = L("Changed on another device meanwhile · your changes are kept")
                 } catch {
                     // It cannot be moved (it is now in conflict, or gone):
                     // show the item as it is now.
@@ -367,7 +368,7 @@ final class VaultModel: ObservableObject {
         Task {
             if await call(nil, invalidatesHealth: true, { try $0.deleteItem(id: item.id, revision: item.revision) }) != nil {
                 detail = nil
-                notice = "Item deleted"
+                notice = L("Item deleted")
             }
         }
     }
@@ -380,7 +381,7 @@ final class VaultModel: ObservableObject {
                 return try device.item(id: item.id)
             }) {
                 detail = shown
-                notice = "Passkey removed"
+                notice = L("Passkey removed")
             }
         }
     }
@@ -404,7 +405,7 @@ final class VaultModel: ObservableObject {
         guard let device, let shown = history else { return }
         let heads = shown.versions.filter(\.current).map(\.revision)
         Task {
-            busy = "Restoring…"
+            busy = L("Restoring…")
             notice = nil
             defer { busy = nil }
             do {
@@ -414,7 +415,7 @@ final class VaultModel: ObservableObject {
                 }
                 history = nil
                 detail = now
-                notice = "Version restored"
+                notice = L("Version restored")
             } catch MobileError.ChangedElsewhere {
                 if let versions = try? await onQueue({ try device.history(id: shown.detail.id) }) {
                     history = History(detail: shown.detail, versions: versions)
@@ -462,13 +463,13 @@ final class VaultModel: ObservableObject {
     func changePassword(current: String, newPassword: String) {
         Task {
             guard let device else { return }
-            busy = "Changing the password…"
+            busy = L("Changing the password…")
             notice = nil
             defer { busy = nil }
             do {
                 try await onQueue { try device.changePassword(currentPassword: current, newPassword: newPassword) }
             } catch MobileError.InvalidCredentials {
-                notice = "That is not this phone's current password · nothing was changed"
+                notice = L("That is not this phone's current password · nothing was changed")
                 return
             } catch {
                 notice = describe(error)
@@ -478,7 +479,7 @@ final class VaultModel: ObservableObject {
             let hadBiometrics = biometric.enabled
             biometric.disable()
             passwordChange = false
-            notice = hadBiometrics ? "Password changed · turn on \(biometric.name) again at the next unlock" : "Password changed"
+            notice = hadBiometrics ? L("Password changed · turn on %@ again at the next unlock", biometric.name) : L("Password changed")
         }
     }
 
@@ -490,7 +491,7 @@ final class VaultModel: ObservableObject {
     /// Brings back a deleted item as it was before it was deleted.
     func restoreDeleted(_ entry: DeletedEntry) {
         Task {
-            guard let now = await call("Restoring…", invalidatesHealth: true, { device -> ItemDetail in
+            guard let now = await call(L("Restoring…"), invalidatesHealth: true, { device -> ItemDetail in
                 try device.restore(id: entry.id, revision: entry.last, heads: entry.heads)
                 return try device.item(id: entry.id)
             }) else { return }
@@ -498,34 +499,36 @@ final class VaultModel: ObservableObject {
             // The restored item is shown on its own, and closing it returns to the list.
             settings = false
             detail = now
-            notice = "\(entry.title) restored"
+            notice = L("%@ restored", entry.title)
         }
     }
 
     /// Removes a deleted item from Recently deleted across devices.
     func dismissDeleted(_ entry: DeletedEntry) {
         Task {
-            guard let remaining = await call("Removing…", { device -> [DeletedEntry] in
+            guard let remaining = await call(L("Removing…"), { device -> [DeletedEntry] in
                 try device.dismissDeleted(id: entry.id, heads: entry.heads)
                 return try device.deletedItems()
             }) else { return }
             deleted = remaining
-            notice = "\(entry.title) removed from Recently deleted"
+            notice = L("%@ removed from Recently deleted", entry.title)
         }
     }
 
     /// Removes every item currently shown in Recently deleted across devices.
     func emptyTrash() {
         Task {
-            guard let result = await call("Emptying trash…", { device -> (UInt32, [DeletedEntry]) in
+            guard let result = await call(L("Emptying trash…"), { device -> (UInt32, [DeletedEntry]) in
                 let removed = try device.emptyTrash()
                 let remaining = try device.deletedItems()
                 return (removed, remaining)
             }) else { return }
             deleted = result.1
             notice = result.0 == 0
-                ? "Recently deleted is already empty"
-                : "\(result.0) \(result.0 == 1 ? "item" : "items") removed from Recently deleted"
+                ? L("Recently deleted is already empty")
+                : result.0 == 1
+                    ? L("1 item removed from Recently deleted")
+                    : L("%u items removed from Recently deleted", result.0)
         }
     }
 
@@ -545,7 +548,7 @@ final class VaultModel: ObservableObject {
     func previewCxfImport(url: URL) {
         Task {
             guard let device else { return }
-            busy = "Reading FIDO CXF file…"
+            busy = L("Reading FIDO CXF file…")
             notice = nil
             defer { busy = nil }
             let fileName = url.lastPathComponent.isEmpty ? "export.cxf.json" : url.lastPathComponent
@@ -555,7 +558,7 @@ final class VaultModel: ObservableObject {
             do {
                 let copied = try Self.copyBoundedSecurityScoped(from: url, to: temp, maxBytes: Self.maxImportBytes)
                 guard copied else {
-                    notice = "That file is too large to import (maximum 128 MiB)"
+                    notice = L("That file is too large to import (maximum 128 MiB)")
                     return
                 }
                 let summary = try await onQueue {
@@ -576,12 +579,12 @@ final class VaultModel: ObservableObject {
 
     func confirmCxfImport() {
         Task {
-            guard let added = await call("Importing…", invalidatesHealth: true, { try $0.confirmImport() }) else {
+            guard let added = await call(L("Importing…"), invalidatesHealth: true, { try $0.confirmImport() }) else {
                 return
             }
             importPreview = nil
             cxfImport = false
-            notice = "Imported \(added) \(added == 1 ? "item" : "items")"
+            notice = added == 1 ? L("Imported 1 item") : L("Imported %u items", added)
         }
     }
 
@@ -603,7 +606,7 @@ final class VaultModel: ObservableObject {
     func startCxfExport(currentPassword: String, includePasskeys: Bool) async -> Bool {
         guard let device else { return false }
         clearPendingExport()
-        busy = "Preparing export…"
+        busy = L("Preparing export…")
         notice = nil
         defer { busy = nil }
         let dir = FileManager.default.temporaryDirectory
@@ -624,7 +627,7 @@ final class VaultModel: ObservableObject {
             return true
         } catch MobileError.InvalidCredentials {
             Self.wipeAndRemove(dir)
-            notice = "That is not this phone's current password · nothing was exported"
+            notice = L("That is not this phone's current password · nothing was exported")
             return false
         } catch {
             Self.wipeAndRemove(dir)
@@ -639,7 +642,9 @@ final class VaultModel: ObservableObject {
         clearPendingExport()
         if completed, let summary {
             lastExport = summary
-            notice = "Exported \(summary.items) \(summary.items == 1 ? "item" : "items") as FIDO CXF"
+            notice = summary.items == 1
+                ? L("Exported 1 item as FIDO CXF")
+                : L("Exported %u items as FIDO CXF", summary.items)
         }
     }
 
@@ -733,14 +738,14 @@ final class VaultModel: ObservableObject {
 
     func copyUsername(_ detail: ItemDetail) {
         SecretPasteboard.copy(detail.username, secret: false)
-        notice = "Username copied"
+        notice = L("Username copied")
     }
 
     func copyPassword(_ id: String) {
         Task {
             guard let password = await call(nil, { try $0.password(id: id) }) else { return }
             SecretPasteboard.copy(password, secret: true)
-            notice = "Password copied · cleared in 30 seconds"
+            notice = L("Password copied · cleared in 30 seconds")
         }
     }
 
@@ -748,7 +753,7 @@ final class VaultModel: ObservableObject {
         Task {
             guard let code = await call(nil, { try $0.oneTimeCode(id: id) }) else { return }
             SecretPasteboard.copy(code, secret: true)
-            notice = "Code copied · cleared in 30 seconds"
+            notice = L("Code copied · cleared in 30 seconds")
         }
     }
 
@@ -763,7 +768,7 @@ final class VaultModel: ObservableObject {
         Task {
             guard let value = await call(nil, { try $0.field(id: id, name: name) }) else { return }
             SecretPasteboard.copy(value, secret: true)
-            notice = "\(name) copied · cleared in 30 seconds"
+            notice = L("%@ copied · cleared in 30 seconds", L(name))
         }
     }
 
@@ -812,7 +817,7 @@ final class VaultModel: ObservableObject {
         settings = false
         if joinCode != nil {
             joinCode = nil
-            notice = "The join stopped when the app left the screen · start again from your computer"
+            notice = L("The join stopped when the app left the screen · start again from your computer")
         }
         if screen == .unlocked || screen == .joining { screen = screen == .unlocked ? .locked : .noVault }
         let app = UIApplication.shared

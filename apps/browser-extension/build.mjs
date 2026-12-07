@@ -26,4 +26,5 @@ for (const browser of ["chromium", "firefox"]) {
   await copyFile(new URL("options.html", here), new URL("options.html", out));
   await copyFile(new URL("popup.html", here), new URL("popup.html", out));
   await cp(new URL("icons/", here), new URL("icons/", out), { recursive: true });
+  await cp(new URL("_locales/", here), new URL("_locales/", out), { recursive: true });
 }

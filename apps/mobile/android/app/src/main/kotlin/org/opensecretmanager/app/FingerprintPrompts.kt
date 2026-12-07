@@ -39,7 +39,7 @@ class FingerprintPrompts(
                         // screen's own button stays.
                         BiometricPrompt.ERROR_NEGATIVE_BUTTON, BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_CANCELED -> Unit
                         BiometricPrompt.ERROR_LOCKOUT, BiometricPrompt.ERROR_LOCKOUT_PERMANENT ->
-                            session.notify("Too many tries with a fingerprint · use the password")
+                            session.notify(trText("Too many tries with a fingerprint · use the password"))
                         else -> session.notify(errString.toString())
                     }
                 }
@@ -57,14 +57,14 @@ class FingerprintPrompts(
 
     fun unlock() {
         val cipher = biometric.cipherToRead() ?: run {
-            session.notify("Unlock with the password once: the fingerprints on this phone changed")
+            session.notify(trText("Unlock with the password once: the fingerprints on this phone changed"))
             return
         }
-        prompt("Unlock the vault", asker, "Use the password", cipher) { session.unlock(biometric.read(it), onUnlocked) }
+        prompt(trText("Unlock the vault"), asker, trText("Use the password"), cipher) { session.unlock(biometric.read(it), onUnlocked) }
     }
 
     /** After an unlock with [password]: keeps it for the next unlock, once a fingerprint allows. */
     fun keep(password: String) {
-        prompt("Unlock with a fingerprint next time", null, "Not now", biometric.cipherToStore()) { biometric.store(it, password) }
+        prompt(trText("Unlock with a fingerprint next time"), null, trText("Not now"), biometric.cipherToStore()) { biometric.store(it, password) }
     }
 }

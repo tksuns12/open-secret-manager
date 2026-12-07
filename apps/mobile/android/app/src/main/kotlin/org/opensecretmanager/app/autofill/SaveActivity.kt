@@ -48,6 +48,8 @@ import org.opensecretmanager.app.Message
 import org.opensecretmanager.app.ProtectedActivity
 import org.opensecretmanager.app.Screen
 import org.opensecretmanager.app.Unlock
+import org.opensecretmanager.app.tr
+import org.opensecretmanager.app.trText
 import org.opensecretmanager.app.VaultApp
 import org.opensecretmanager.app.VaultSession
 import org.opensecretmanager.app.screenState
@@ -136,20 +138,20 @@ private fun SaveScreen(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
-                title = { Text("Save a login") },
-                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                title = { Text(tr("Save a login")) },
+                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
-                save == null -> Message("Nothing to save", "Submit the form again to save its login.")
+                save == null -> Message(tr("Nothing to save"), tr("Submit the form again to save its login."))
                 requester == null -> Message(
-                    "Nothing to save",
-                    "Open Secret Manager cannot tell which app sent this login, so it saves nothing.",
+                    tr("Nothing to save"),
+                    tr("Open Secret Manager cannot tell which app sent this login, so it saves nothing."),
                 )
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
@@ -161,16 +163,16 @@ private fun SaveScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column {
-                            Text("Username", style = MaterialTheme.typography.labelMedium)
-                            Text(save.username.ifEmpty { "None" }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("save-username"))
-                            Text("The password the form sent is not shown.", style = MaterialTheme.typography.bodySmall)
+                            Text(tr("Username"), style = MaterialTheme.typography.labelMedium)
+                            Text(save.username.ifEmpty { tr("None") }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("save-username"))
+                            Text(tr("The password the form sent is not shown."), style = MaterialTheme.typography.bodySmall)
                         }
                         SaveChoices(save.username, save.password, requester, session, state.busy == null, made = false, onSaved)
                     }
                 }
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -207,48 +209,48 @@ internal fun SaveChoices(
         val already = shown.firstOrNull { it.hasThisPassword }
         if (already != null) {
             Text(
-                "Already saved, in ${already.title}",
+                tr("Already saved, in {title}", "title" to already.title),
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("already-saved"),
             )
-            Button(onClick = { onSaved(null) }, modifier = Modifier.testTag("done")) { Text("Done") }
+            Button(onClick = { onSaved(null) }, modifier = Modifier.testTag("done")) { Text(tr("Done")) }
             return@Column
         }
         if (shown.isNotEmpty()) {
             HorizontalDivider()
-            Text(if (made) "A new password for a login" else "Update a login", style = MaterialTheme.typography.titleMedium)
+            Text(if (made) tr("A new password for a login") else tr("Update a login"), style = MaterialTheme.typography.titleMedium)
             shown.forEach { candidate ->
                 OutlinedButton(
                     onClick = {
                         session.updateSaved(requester.asked(), candidate, username, password) { saved ->
-                            if (saved) onSaved("Password updated in ${candidate.title}") else reads++
+                            if (saved) onSaved(trText("Password updated in {title}", "title" to candidate.title)) else reads++
                         }
                     },
                     enabled = idle,
                     modifier = Modifier.fillMaxWidth().testTag("update:${candidate.title}"),
                 ) {
                     val label = if (candidate.username.isNotBlank()) {
-                        "Update the password of ${candidate.title} (${candidate.username})"
+                        tr("Update the password of {title} ({username})", "title" to candidate.title, "username" to candidate.username)
                     } else {
-                        "Update the password of ${candidate.title}"
+                        tr("Update the password of {title}", "title" to candidate.title)
                     }
                     Text(label)
                 }
             }
         }
         HorizontalDivider()
-        Text(if (shown.isEmpty()) "Save a new login" else "Or save a new login", style = MaterialTheme.typography.titleMedium)
+        Text(if (shown.isEmpty()) tr("Save a new login") else tr("Or save a new login"), style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(
             value = title,
             onValueChange = { title = it },
-            label = { Text("Title") },
+            label = { Text(tr("Title")) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("save-title"),
         )
         Text(
             when (requester) {
-                is Requester.Web -> "It is offered on ${requester.origin.removePrefix("https://")} only."
-                is Requester.App -> "It is offered to ${requester.label} again, and to no other app."
+                is Requester.Web -> tr("It is offered on {origin} only.", "origin" to requester.origin.removePrefix("https://"))
+                is Requester.App -> tr("It is offered to {app} again, and to no other app.", "app" to requester.label)
             },
             style = MaterialTheme.typography.bodySmall,
         )

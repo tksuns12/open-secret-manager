@@ -42,7 +42,7 @@ struct GeneratorOptions: View {
                 .accessibilityIdentifier("generator-mode:passphrase")
             }
             if passphraseMode {
-                Text("Words \(phrase.words)").accessibilityIdentifier("generator-words-shown")
+                Text(L("Words %u", phrase.words)).accessibilityIdentifier("generator-words-shown")
                 Slider(
                     value: Binding(get: { Double(phrase.words) }, set: { value in
                         let words = UInt32(value.rounded())
@@ -57,7 +57,7 @@ struct GeneratorOptions: View {
                     set: { sep in changePhrase { $0.separator = sep } }
                 )) {
                     ForEach(Generator.separators, id: \.label) { item in
-                        Text(item.label).tag(item.value)
+                        Text(L(item.label)).tag(item.value)
                     }
                 }
                 .accessibilityIdentifier("generator-separator")
@@ -72,7 +72,7 @@ struct GeneratorOptions: View {
                 ))
                 .accessibilityIdentifier("generator-include-number")
             } else {
-                Text("Length \(options.length)").accessibilityIdentifier("generator-length-shown")
+                Text(L("Length %u", options.length)).accessibilityIdentifier("generator-length-shown")
                 Slider(
                     value: Binding(get: { Double(options.length) }, set: { value in
                         let length = UInt32(value.rounded())

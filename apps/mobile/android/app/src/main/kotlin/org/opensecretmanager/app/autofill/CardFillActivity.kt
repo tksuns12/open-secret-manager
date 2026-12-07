@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import org.opensecretmanager.app.BiometricUnlock
 import org.opensecretmanager.app.Busy
+import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.FingerprintPrompts
 import org.opensecretmanager.app.Message
 import org.opensecretmanager.app.ProtectedActivity
@@ -155,8 +156,8 @@ private fun CardFillScreen(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
-                title = { Text("Fill a card") },
-                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text("Cancel") } },
+                title = { Text(tr("Fill a card")) },
+                actions = { TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel")) { Text(tr("Cancel")) } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -164,10 +165,10 @@ private fun CardFillScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 requester == null -> Message(
-                    "Nothing to fill",
-                    "Open Secret Manager cannot tell which app asks, so it fills nothing.",
+                    tr("Nothing to fill"),
+                    tr("Open Secret Manager cannot tell which app asks, so it fills nothing."),
                 )
-                state.screen == Screen.OPENING -> Message("Opening…")
+                state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
@@ -179,9 +180,9 @@ private fun CardFillScreen(
                         session.fillCard(it.id, onFill)
                     }
                 }
-                state.screen == Screen.REMOVED -> Message("This phone was removed from the vault")
-                state.screen == Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable)
-                else -> Message("This phone has no vault yet", "Join your vault in Open Secret Manager first.")
+                state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
+                state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
+                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
             }
             state.busy?.let { Busy(it) }
         }
@@ -192,8 +193,10 @@ private fun CardFillScreen(
 @Composable
 private fun Asks(form: CardForm) {
     Text(
-        "This form asks for the card's " + form.asks.joinToString(", ") { it.said } +
-            ". A card is offered to any app or page that asks: choose one only if this is where you mean to pay.",
+        tr(
+            "This form asks for the card's {fields}. A card is offered to any app or page that asks: choose one only if this is where you mean to pay.",
+            "fields" to form.asks.joinToString(", ") { it.said },
+        ),
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).testTag("card-asks"),
     )
@@ -203,8 +206,8 @@ private fun Asks(form: CardForm) {
 private fun CardRows(cards: List<ItemSummary>, onChoose: (ItemSummary) -> Unit) {
     if (cards.isEmpty()) {
         Column(Modifier.padding(24.dp)) {
-            Text("No card saved", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("no-cards"))
-            Text("Add a card in Open Secret Manager, or on your computer.", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("No card saved"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("no-cards"))
+            Text(tr("Add a card in Open Secret Manager, or on your computer."), style = MaterialTheme.typography.bodyMedium)
         }
         return
     }

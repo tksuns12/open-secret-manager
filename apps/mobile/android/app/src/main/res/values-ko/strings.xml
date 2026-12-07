@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Open Secret Manager</string>
+    <string name="other_field_label">Open Secret Manager: 두 입력란 모두 채우기</string>
+    <string name="other_field_description">일부 앱은 로그인 화면에서 자동 입력에 한 번에 하나의 입력란만 노출해 아이디만 채워집니다. 이 기능을 켜면 해당 앱에서 선택한 로그인의 나머지 입력란(아이디 또는 비밀번호)도 함께 채워집니다. 로그인을 선택한 직후 몇 초 동안 해당 앱 창에서만 작동하며, 그 외에는 화면을 읽거나 저장하지 않고 브라우저에서는 동작하지 않습니다.</string>
+    <string name="passkey_provider_subtitle">패스키 및 비밀번호</string>
+    <string name="passkey_account">내 볼트</string>
+    <string name="passkey_saved_where">Open Secret Manager가 설치된 모든 기기</string>
+    <string name="passkey_unlock">Open Secret Manager 잠금 해제</string>
+</resources>

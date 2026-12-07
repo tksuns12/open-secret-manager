@@ -83,9 +83,9 @@ struct BiometricUnlock {
             switch (failure as? LAError)?.code {
             // Turned away, the password chosen, or the screen left meanwhile.
             case .userCancel?, .userFallback?, .appCancel?, .systemCancel?, .notInteractive?: return .cancelled
-            case .biometryLockout?: return .failed("\(name) is locked after too many tries · use the password")
-            case .biometryNotEnrolled?, .biometryNotAvailable?: return .failed("\(name) is not set up on this phone · use the password")
-            default: return .failed(failure?.localizedDescription ?? "\(name) did not unlock")
+            case .biometryLockout?: return .failed(L("%@ is locked after too many tries · use the password", name))
+            case .biometryNotEnrolled?, .biometryNotAvailable?: return .failed(L("%@ is not set up on this phone · use the password", name))
+            default: return .failed(failure?.localizedDescription ?? L("%@ did not unlock", name))
             }
         }
         var lookup = query
@@ -99,7 +99,7 @@ struct BiometricUnlock {
             // enrolled faces or fingers changed: forget it, so that the next
             // unlock is with the password.
             if status != errSecInteractionNotAllowed { disable() }
-            return .failed("Unlock with the password once: the enrolled faces or fingers changed")
+            return .failed(L("Unlock with the password once: the enrolled faces or fingers changed"))
         }
         return .password(password)
     }
@@ -119,11 +119,11 @@ struct BiometricUnlock {
     /// passcode). Blocks while the system asks: call it off the main thread.
     func verify(reason: String) -> VerificationOutcome {
         let context = LAContext()
-        context.localizedFallbackTitle = "Use vault password"
+        context.localizedFallbackTitle = L("Use vault password")
         var canError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canError) else {
             switch (canError as? LAError)?.code {
-            case .biometryLockout?: return .failed("\(name) is locked after too many tries · use the vault password")
+            case .biometryLockout?: return .failed(L("%@ is locked after too many tries · use the vault password", name))
             default: return .unavailable
             }
         }
@@ -140,9 +140,9 @@ struct BiometricUnlock {
         switch (failure as? LAError)?.code {
         case .userFallback?: return .fallback
         case .userCancel?, .appCancel?, .systemCancel?, .notInteractive?: return .cancelled
-        case .biometryLockout?: return .failed("\(name) is locked after too many tries · use the vault password")
+        case .biometryLockout?: return .failed(L("%@ is locked after too many tries · use the vault password", name))
         case .biometryNotEnrolled?, .biometryNotAvailable?: return .unavailable
-        default: return .failed(failure?.localizedDescription ?? "\(name) did not verify")
+        default: return .failed(failure?.localizedDescription ?? L("%@ did not verify", name))
         }
     }
 

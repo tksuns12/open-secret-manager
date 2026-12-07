@@ -13,11 +13,11 @@ struct FillView: View {
                         // iOS says nothing of where the text goes.
                         Text("Into the field you chose").font(.headline).accessibilityIdentifier("asker")
                     } else if let rpId = model.passkeyCreate?.rpId {
-                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
+                        Text(L("For %@", rpId)).font(.headline).accessibilityIdentifier("asker")
                     } else if model.passkeyOnly, let rpId = model.passkeySignIn?.rpId {
-                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
+                        Text(L("For %@", rpId)).font(.headline).accessibilityIdentifier("asker")
                     } else if let rpId = model.passkeySignIn?.rpId, case .unnamed = model.requester {
-                        Text("For \(rpId)").font(.headline).accessibilityIdentifier("asker")
+                        Text(L("For %@", rpId)).font(.headline).accessibilityIdentifier("asker")
                     } else {
                         Asker(requester: model.requester)
                     }
@@ -43,13 +43,13 @@ struct FillView: View {
     }
 
     private var navigationTitle: String {
-        if model.generating { return "Make a strong password" }
-        if model.passkeyCreate != nil { return "Save a passkey" }
-        if model.passkeySignIn != nil { return model.passkeyOnly ? "Sign in with a passkey" : "Sign in" }
-        if model.saving != nil { return "Save a login" }
-        if model.inserting { return "Insert text" }
-        if model.oneTimeCode { return "Fill a one-time code" }
-        return "Fill a login"
+        if model.generating { return L("Make a strong password") }
+        if model.passkeyCreate != nil { return L("Save a passkey") }
+        if model.passkeySignIn != nil { return model.passkeyOnly ? L("Sign in with a passkey") : L("Sign in") }
+        if model.saving != nil { return L("Save a login") }
+        if model.inserting { return L("Insert text") }
+        if model.oneTimeCode { return L("Fill a one-time code") }
+        return L("Fill a login")
     }
 
     @ViewBuilder private var content: some View {
@@ -86,16 +86,16 @@ struct FillView: View {
                     Logins(model: model)
                 }
             case .noVault:
-                Explanation(title: "This phone has no vault yet", detail: "Join your vault in Open Secret Manager first.")
+                Explanation(title: L("This phone has no vault yet"), detail: L("Join your vault in Open Secret Manager first."))
             case .removed:
-                Explanation(title: "This phone was removed from the vault", detail: nil)
+                Explanation(title: L("This phone was removed from the vault"), detail: nil)
             case let .unreadable(reason):
-                Explanation(title: "The vault on this phone cannot be opened", detail: reason)
+                Explanation(title: L("The vault on this phone cannot be opened"), detail: reason)
             case .nothingToFill:
                 if model.saving == nil {
-                    Explanation(title: "Nothing to fill", detail: "Logins are filled only into pages over https whose address can be read in full.")
+                    Explanation(title: L("Nothing to fill"), detail: L("Logins are filled only into pages over https whose address can be read in full."))
                 } else {
-                    Explanation(title: "Nothing to save", detail: "Logins are saved only for pages over https whose address can be read in full.")
+                    Explanation(title: L("Nothing to save"), detail: L("Logins are saved only for pages over https whose address can be read in full."))
                 }
             }
         }
@@ -110,16 +110,16 @@ private struct Asker: View {
         VStack(alignment: .leading, spacing: 4) {
             switch requester {
             case let .origins(origins):
-                Text("For \(origins.map { $0.replacingOccurrences(of: "https://", with: "") }.joined(separator: ", "))")
+                Text(L("For %@", origins.map { $0.replacingOccurrences(of: "https://", with: "") }.joined(separator: ", ")))
                     .font(.headline).accessibilityIdentifier("asker")
             case let .app(id, name):
-                Text("For the app \(name)").font(.headline).accessibilityIdentifier("asker")
+                Text(L("For the app %@", name)).font(.headline).accessibilityIdentifier("asker")
                 Text(id).font(.caption).foregroundStyle(.secondary)
             case let .refused(address):
-                Text(address.isEmpty ? "For a page whose address cannot be read" : "For \(address)")
+                Text(address.isEmpty ? L("For a page whose address cannot be read") : L("For %@", address))
                     .font(.headline).accessibilityIdentifier("asker")
             case .unnamed:
-                Text("For an app that does not say which site it belongs to").font(.headline).accessibilityIdentifier("asker")
+                Text(L("For an app that does not say which site it belongs to")).font(.headline).accessibilityIdentifier("asker")
             }
         }
     }
@@ -133,8 +133,8 @@ private struct Logins: View {
         VStack(alignment: .leading, spacing: 16) {
             if case .origins = model.requester, model.offered.isEmpty {
                 Explanation(
-                    title: model.oneTimeCode ? "No login with a one-time code for this site" : "No login for this site",
-                    detail: "A login is offered only on the site it was saved for: over https, on the same host and port."
+                    title: model.oneTimeCode ? L("No login with a one-time code for this site") : L("No login for this site"),
+                    detail: L("A login is offered only on the site it was saved for: over https, on the same host and port.")
                 )
                 .accessibilityIdentifier("no-logins")
             }
@@ -162,7 +162,7 @@ private struct Logins: View {
                         || login.url.localizedCaseInsensitiveContains(query)
                 }, onChoose: model.fillChosen)
             } else if case .app = model.requester {
-                Button(model.offered.isEmpty ? "Choose a login for this app…" : "Choose another login…") {
+                Button(model.offered.isEmpty ? L("Choose a login for this app…") : L("Choose another login…")) {
                     Task { await model.chooseAny() }
                 }
                 .accessibilityIdentifier("choose-another")
@@ -173,9 +173,9 @@ private struct Logins: View {
     private var warning: String {
         switch model.requester {
         case let .app(_, name):
-            "An app cannot be checked against a login's address. Choose only a login meant for \(name): it is offered to this app again, and to no other."
+            L("An app cannot be checked against a login's address. Choose only a login meant for %@: it is offered to this app again, and to no other.", name)
         default:
-            "This app cannot be checked against a login's address, and it does not say which app it is. Choose only a login meant for it."
+            L("This app cannot be checked against a login's address, and it does not say which app it is. Choose only a login meant for it.")
         }
     }
 }
@@ -191,11 +191,11 @@ private struct SaveChoices: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Username").font(.caption).foregroundStyle(.secondary)
-                Text(saving.username.isEmpty ? "None" : saving.username).accessibilityIdentifier("save-username")
+                Text(saving.username.isEmpty ? L("None") : saving.username).accessibilityIdentifier("save-username")
                 Text("The password the form sent is not shown.").font(.caption).foregroundStyle(.secondary)
             }
             if let already = model.candidates.first(where: \.hasThisPassword) {
-                Text("Already saved, in \(already.title)").font(.headline).accessibilityIdentifier("already-saved")
+                Text(L("Already saved, in %@", already.title)).font(.headline).accessibilityIdentifier("already-saved")
                 Button("Done", action: model.finishSave)
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("done")
@@ -205,8 +205,8 @@ private struct SaveChoices: View {
                     Text("Update a login").font(.headline)
                     ForEach(model.candidates, id: \.id) { candidate in
                         let label = candidate.username.isEmpty
-                            ? "Update the password of \(candidate.title)"
-                            : "Update the password of \(candidate.title) (\(candidate.username))"
+                            ? L("Update the password of %@", candidate.title)
+                            : L("Update the password of %@ (%@)", candidate.title, candidate.username)
                         Button(label) { model.update(candidate) }
                             .buttonStyle(.bordered)
                             .disabled(model.busy != nil)
@@ -214,7 +214,7 @@ private struct SaveChoices: View {
                     }
                 }
                 Divider()
-                Text(model.candidates.isEmpty ? "Save a new login" : "Or save a new login").font(.headline)
+                Text(model.candidates.isEmpty ? L("Save a new login") : L("Or save a new login")).font(.headline)
                 TextField("Title", text: titleBinding)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("save-title")
@@ -235,11 +235,11 @@ private struct SaveChoices: View {
     private var whereOffered: String {
         switch model.requester {
         case let .origins(origins):
-            "It is offered on \(origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? "this site") only."
+            L("It is offered on %@ only.", origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? L("this site"))
         case let .app(_, name):
-            "It is offered to \(name) again, and to no other app."
+            L("It is offered to %@ again, and to no other app.", name)
         case .refused, .unnamed:
-            "This app does not say which site it belongs to: to fill the login into it, you choose it, warned."
+            L("This app does not say which site it belongs to: to fill the login into it, you choose it, warned.")
         }
     }
 }
@@ -266,7 +266,7 @@ private struct InsertChoices: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("insert-field:\(field.label)")
+                    .accessibilityIdentifier("insert-field:\(field.id)")
                     Divider()
                 }
                 Button("Choose another item", action: model.chooseAnotherToInsert).accessibilityIdentifier("insert-another")
@@ -387,7 +387,7 @@ private struct PasskeyCreateChoices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let error = model.passkeyError {
-                Explanation(title: "Passkey request refused", detail: error)
+                Explanation(title: L("Passkey request refused"), detail: error)
             } else if let creation = model.passkeyCreation {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(creation.rpId)
@@ -397,21 +397,21 @@ private struct PasskeyCreateChoices: View {
                         .filter { !$0.isEmpty }
                         .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                         .joined(separator: " · ")
-                    Text(account.isEmpty ? "No account name" : account)
+                    Text(account.isEmpty ? L("No account name") : account)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("passkey-account")
                 }
                 Divider()
                 PasskeyTargetRow(
-                    title: "A new login for \(creation.rpId)",
+                    title: L("A new login for %@", creation.rpId),
                     subtitle: nil,
                     selected: targetLoginId == nil,
                     identifier: "passkey-target-new"
                 ) { targetLoginId = nil }
                 ForEach(creation.logins, id: \.id) { login in
                     PasskeyTargetRow(
-                        title: "Add to \(login.title)",
+                        title: L("Add to %@", login.title),
                         subtitle: login.username.isEmpty ? nil : login.username,
                         selected: targetLoginId == login.id,
                         identifier: "passkey-target:\(login.title)"
@@ -462,7 +462,7 @@ private struct PasskeySignInChoices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let error = model.passkeyError {
-                Explanation(title: "Passkey request refused", detail: error)
+                Explanation(title: L("Passkey request refused"), detail: error)
             } else if let signIn = model.passkeyAssertion {
                 if !signIn.passkeys.isEmpty {
                     Text("Passkeys").font(.headline)
@@ -493,8 +493,8 @@ private struct PasskeySignInChoices: View {
                     }
                 } else if model.passkeyOnly {
                     Explanation(
-                        title: "No passkey for \(signIn.rpId)",
-                        detail: "Your vault has no passkey matching this site's request."
+                        title: L("No passkey for %@", signIn.rpId),
+                        detail: L("Your vault has no passkey matching this site's request.")
                     )
                     .accessibilityIdentifier("no-passkeys")
                 }
@@ -548,7 +548,7 @@ private struct GenerateLoginChoices: View {
                     Button("Make another") { password = Generator.generate() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("regenerate")
-                    Button(optionsOpen ? "Close options" : "Options") { optionsOpen.toggle() }
+                    Button(optionsOpen ? L("Close options") : L("Options")) { optionsOpen.toggle() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("generator-open")
                 }
@@ -582,8 +582,8 @@ private struct GenerateLoginChoices: View {
                 Text("Update a login").font(.headline)
                 ForEach(model.generateCandidates, id: \.id) { candidate in
                     let label = candidate.username.isEmpty
-                        ? "Update the password of \(candidate.title) & fill"
-                        : "Update the password of \(candidate.title) (\(candidate.username)) & fill"
+                        ? L("Update the password of %@ & fill", candidate.title)
+                        : L("Update the password of %@ (%@) & fill", candidate.title, candidate.username)
                     Button(label) { model.updateAndFill(candidate, username: username, password: password) }
                         .buttonStyle(.bordered)
                         .disabled(password.isEmpty || model.busy != nil)
@@ -591,12 +591,12 @@ private struct GenerateLoginChoices: View {
                 }
             }
             Divider()
-            Text(model.generateCandidates.isEmpty ? "Save as a new login" : "Or save as a new login").font(.headline)
+            Text(model.generateCandidates.isEmpty ? L("Save as a new login") : L("Or save as a new login")).font(.headline)
             TextField("Title", text: titleBinding)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("generate-title")
             Text(whereOffered).font(.caption).foregroundStyle(.secondary)
-            Button(model.inserting ? "Save & insert" : "Save & fill") {
+            Button(model.inserting ? L("Save & insert") : L("Save & fill")) {
                 model.saveAndFillNew(title: titleBinding.wrappedValue, username: username, password: password)
             }
             .buttonStyle(.borderedProminent)
@@ -615,11 +615,11 @@ private struct GenerateLoginChoices: View {
     private var whereOffered: String {
         switch model.requester {
         case let .origins(origins):
-            "Saved before filling so it is never lost. Offered on \(origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? "this site") only."
+            L("Saved before filling so it is never lost. Offered on %@ only.", origins.first.map { $0.replacingOccurrences(of: "https://", with: "") } ?? L("this site"))
         case let .app(_, name):
-            "Saved before filling so it is never lost. Offered to \(name) again, and to no other app."
+            L("Saved before filling so it is never lost. Offered to %@ again, and to no other app.", name)
         case .refused, .unnamed:
-            "Saved before filling so it is never lost. This app does not say which site it belongs to: to fill it later, you choose it, warned."
+            L("Saved before filling so it is never lost. This app does not say which site it belongs to: to fill it later, you choose it, warned.")
         }
     }
 }

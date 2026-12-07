@@ -79,6 +79,9 @@ step "Browser extension"
 (cd apps/browser-extension && npm run --silent typecheck && npm test && npm run --silent build)
 node --test scripts/publish-extension.test.mjs
 
+step "Localization catalogs"
+node --test scripts/check-i18n.test.mjs
+
 step "Dependencies"
 if [ "$network" = yes ]; then
     node scripts/dependencies.mjs

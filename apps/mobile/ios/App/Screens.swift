@@ -28,12 +28,12 @@ struct RootView: View {
     private var title: String {
         guard model.screen == .unlocked else { return "" }
         switch route {
-        case .settings: return "Settings"
-        case .history: return "History"
-        case .deleted: return "Recently deleted"
-        case .password: return "Change password"
-        case .cxfImport: return "Import FIDO CXF"
-        case .cxfExport: return "Export as FIDO CXF"
+        case .settings: return L("Settings")
+        case .history: return L("History")
+        case .deleted: return L("Recently deleted")
+        case .password: return L("Change password")
+        case .cxfImport: return L("Import FIDO CXF")
+        case .cxfExport: return L("Export as FIDO CXF")
         default: return ""
         }
     }
@@ -41,13 +41,13 @@ struct RootView: View {
     /// The way back from the open screen, and what it is called.
     private var back: (name: String, action: () -> Void)? {
         switch route {
-        case .detail: ("Items", model.close)
-        case .settings: ("Items", model.closeSettings)
-        case .history: (model.history?.detail.title ?? "Item", model.closeHistory)
-        case .deleted: ("Settings", model.closeDeleted)
-        case .password: ("Settings", model.closePasswordChange)
-        case .cxfImport: ("Settings", model.closeCxfImport)
-        case .cxfExport: ("Settings", model.closeCxfExport)
+        case .detail: (L("Items"), model.close)
+        case .settings: (L("Items"), model.closeSettings)
+        case .history: (model.history?.detail.title ?? L("Item"), model.closeHistory)
+        case .deleted: (L("Settings"), model.closeDeleted)
+        case .password: (L("Settings"), model.closePasswordChange)
+        case .cxfImport: (L("Settings"), model.closeCxfImport)
+        case .cxfExport: (L("Settings"), model.closeCxfExport)
         case .items, .editor: nil
         }
     }
@@ -107,7 +107,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch model.screen {
         case .opening:
-            Message(title: "Opening…")
+            Message(title: L("Opening…"))
         case .noVault:
             JoinStart(model: model)
         case .joining:
@@ -151,11 +151,11 @@ struct RootView: View {
             }
         case .removed:
             Message(
-                title: "This phone was removed from the vault",
-                detail: "Your other devices moved to a new key that this phone never received. What it already held stays readable here."
+                title: L("This phone was removed from the vault"),
+                detail: L("Your other devices moved to a new key that this phone never received. What it already held stays readable here.")
             )
         case .unreadable:
-            Message(title: "The vault on this phone cannot be opened", detail: model.unreadable)
+            Message(title: L("The vault on this phone cannot be opened"), detail: model.unreadable)
         }
     }
 }
@@ -206,7 +206,7 @@ private struct JoinStart: View {
                             if await InvitationScanner.mayUseCamera() {
                                 scanning = true
                             } else {
-                                model.notice = "Without the camera, paste the invitation instead"
+                                model.notice = L("Without the camera, paste the invitation instead")
                             }
                         }
                     }
@@ -282,13 +282,13 @@ private enum ItemFilter: CaseIterable {
 
     var label: String {
         switch self {
-        case .all: "All"
-        case .favorites: "Favorites"
-        case .logins: "Logins"
-        case .cards: "Cards"
-        case .notes: "Notes"
-        case .attention: "Needs attention"
-        case .identities: "Identities"
+        case .all: L("All")
+        case .favorites: L("Favorites")
+        case .logins: L("Logins")
+        case .cards: L("Cards")
+        case .notes: L("Notes")
+        case .attention: L("Needs attention")
+        case .identities: L("Identities")
         }
     }
 
@@ -405,7 +405,7 @@ private struct Items: View {
                         ItemAvatar(title: item.title, kind: item.kind)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.body.weight(.semibold))
-                            let below = item.conflict ? "Needs a decision on your computer"
+                            let below = item.conflict ? L("Needs a decision on your computer")
                                 : item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding)
                                 : loginLine(username: item.username, passkeys: item.passkeys)
                             if !below.isEmpty {
@@ -431,7 +431,7 @@ private struct Items: View {
                 .listRowSeparatorTint(OSM.hairline)
             }
             if shown.isEmpty {
-                Text(model.items.isEmpty ? "No items yet" : filter == .attention && query.isEmpty ? "Nothing needs attention, by what this checks" : "Nothing matches")
+                Text(model.items.isEmpty ? L("No items yet") : filter == .attention && query.isEmpty ? L("Nothing needs attention, by what this checks") : L("Nothing matches"))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
@@ -473,16 +473,21 @@ private struct SettingsList: View {
     @State private var autofill: Bool?
     @Environment(\.scenePhase) private var scenePhase
 
+    private var currentLanguageName: String {
+        let code = Bundle.main.preferredLocalizations.first ?? "en"
+        return Locale.current.localizedString(forLanguageCode: code)?.localizedCapitalized ?? code
+    }
+
     var body: some View {
         List {
             Section("Vault") {
-                row("Recently deleted", "Bring back what any device deleted", model.openDeleted)
+                row(L("Recently deleted"), L("Bring back what any device deleted"), model.openDeleted)
                     .accessibilityIdentifier("recently-deleted")
-                row("Import FIDO CXF", "Bring in logins, passkeys, cards, and IDs from a CXF JSON file", model.openCxfImport)
+                row(L("Import FIDO CXF"), L("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), model.openCxfImport)
                     .accessibilityIdentifier("import-cxf")
-                row("Export as FIDO CXF", "Save an unencrypted FIDO CXF 1.0 JSON copy", model.openCxfExport)
+                row(L("Export as FIDO CXF"), L("Save an unencrypted FIDO CXF 1.0 JSON copy"), model.openCxfExport)
                     .accessibilityIdentifier("export-cxf")
-                row("Change this phone's password", "Only this phone's: other devices keep their own", model.openPasswordChange)
+                row(L("Change this phone's password"), L("Only this phone's: other devices keep their own"), model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
             }
             .listRowBackground(OSM.card)
@@ -494,6 +499,15 @@ private struct SettingsList: View {
                         .foregroundStyle(OSM.good)
                 }
                 SyncLine(model: model)
+            }
+            .listRowBackground(OSM.card)
+            Section("Language") {
+                row(L("Language"), L("Currently %@ · change in iOS Settings", currentLanguageName)) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .accessibilityIdentifier("app-language")
             }
             .listRowBackground(OSM.card)
         }
@@ -585,24 +599,24 @@ private struct Detail: View {
                 // as on the computer.
                 if let card = detail.card {
                     if !card.cardholder.isEmpty {
-                        Field(label: "Cardholder name", value: card.cardholder, identifier: "card-cardholder") {
+                        Field(label: L("Cardholder name"), value: card.cardholder, identifier: "card-cardholder") {
                             Button("Copy") { model.copyField(detail.id, "Cardholder name") }.accessibilityIdentifier("copy-field:Cardholder name")
                         }
                     }
                     if card.hasNumber {
-                        Field(label: "Number", value: card.numberEnding.map { "•••• \($0)" } ?? "••••••••", identifier: "card-number") {
+                        Field(label: L("Number"), value: card.numberEnding.map { "•••• \($0)" } ?? "••••••••", identifier: "card-number") {
                             Button("Copy") { model.copyField(detail.id, "Number") }.accessibilityIdentifier("copy-field:Number")
                         }
                     }
                     if !card.expiryMonth.isEmpty || !card.expiryYear.isEmpty {
-                        Field(label: "Expires", value: "\(card.expiryMonth.isEmpty ? "--" : card.expiryMonth) / \(card.expiryYear.isEmpty ? "----" : card.expiryYear)", identifier: "card-expiry") {}
+                        Field(label: L("Expires"), value: "\(card.expiryMonth.isEmpty ? "--" : card.expiryMonth) / \(card.expiryYear.isEmpty ? "----" : card.expiryYear)", identifier: "card-expiry") {}
                     }
                     if card.hasSecurityCode {
-                        Field(label: "Security code", value: "•••", identifier: "card-code") {
+                        Field(label: L("Security code"), value: "•••", identifier: "card-code") {
                             Button("Copy") { model.copyField(detail.id, "Security code") }.accessibilityIdentifier("copy-field:Security code")
                         }
                     }
-                    if !card.brand.isEmpty { Field(label: "Brand", value: card.brand, identifier: "card-brand") {} }
+                    if !card.brand.isEmpty { Field(label: L("Brand"), value: card.brand, identifier: "card-brand") {} }
                 }
                 // An identity's structured fields: non-secret fields shown with copy,
                 // government ID numbers masked and copied on demand.
@@ -612,22 +626,22 @@ private struct Detail: View {
                         .joined(separator: " ")
                     if !fullName.isEmpty {
                         let copyTarget = identity.firstName.isEmpty ? "Last name" : "First name"
-                        Field(label: "Name", value: fullName, identifier: "identity-name") {
+                        Field(label: L("Name"), value: fullName, identifier: "identity-name") {
                             Button("Copy") { model.copyField(detail.id, copyTarget) }.accessibilityIdentifier("copy-field:\(copyTarget)")
                         }
                     }
                     if !identity.company.isEmpty {
-                        Field(label: "Company", value: identity.company, identifier: "identity-company") {
+                        Field(label: L("Company"), value: identity.company, identifier: "identity-company") {
                             Button("Copy") { model.copyField(detail.id, "Company") }.accessibilityIdentifier("copy-field:Company")
                         }
                     }
                     if !identity.email.isEmpty {
-                        Field(label: "Email", value: identity.email, identifier: "identity-email") {
+                        Field(label: L("Email"), value: identity.email, identifier: "identity-email") {
                             Button("Copy") { model.copyField(detail.id, "Email") }.accessibilityIdentifier("copy-field:Email")
                         }
                     }
                     if !identity.phone.isEmpty {
-                        Field(label: "Phone", value: identity.phone, identifier: "identity-phone") {
+                        Field(label: L("Phone"), value: identity.phone, identifier: "identity-phone") {
                             Button("Copy") { model.copyField(detail.id, "Phone") }.accessibilityIdentifier("copy-field:Phone")
                         }
                     }
@@ -637,43 +651,43 @@ private struct Detail: View {
                         .joined(separator: " · ")
                     if !address.isEmpty {
                         let copyTarget = identity.address1.isEmpty ? "Postal code" : "Address line 1"
-                        Field(label: "Address", value: address, identifier: "identity-address") {
+                        Field(label: L("Address"), value: address, identifier: "identity-address") {
                             Button("Copy") { model.copyField(detail.id, copyTarget) }.accessibilityIdentifier("copy-field:\(copyTarget)")
                         }
                     }
                     if identity.hasSsn {
-                        Field(label: "Social security number", value: "••••••••", identifier: "identity-ssn") {
+                        Field(label: L("Social security number"), value: "••••••••", identifier: "identity-ssn") {
                             Button("Copy") { model.copyField(detail.id, "Social security number") }.accessibilityIdentifier("copy-field:Social security number")
                         }
                     }
                     if identity.hasPassportNumber {
-                        Field(label: "Passport number", value: "••••••••", identifier: "identity-passport") {
+                        Field(label: L("Passport number"), value: "••••••••", identifier: "identity-passport") {
                             Button("Copy") { model.copyField(detail.id, "Passport number") }.accessibilityIdentifier("copy-field:Passport number")
                         }
                     }
                     if identity.hasLicenseNumber {
-                        Field(label: "License number", value: "••••••••", identifier: "identity-license") {
+                        Field(label: L("License number"), value: "••••••••", identifier: "identity-license") {
                             Button("Copy") { model.copyField(detail.id, "License number") }.accessibilityIdentifier("copy-field:License number")
                         }
                     }
                 }
                 if !detail.username.isEmpty {
-                    Field(label: "Username", value: detail.username, identifier: "detail-username") {
+                    Field(label: L("Username"), value: detail.username, identifier: "detail-username") {
                         Button("Copy") { model.copyUsername(detail) }
                     }
                 }
                 if detail.hasPassword {
-                    Field(label: "Password", value: "••••••••••") {
+                    Field(label: L("Password"), value: "••••••••••") {
                         Button("Copy") { model.copyPassword(detail.id) }.accessibilityIdentifier("copy-password")
                     }
                 }
                 if detail.hasOneTimeCode {
                     OneTimeCodeRow(model: model, id: detail.id, revision: detail.revision)
                 }
-                if !detail.url.isEmpty { Field(label: "Website", value: detail.url) {} }
+                if !detail.url.isEmpty { Field(label: L("Website"), value: detail.url) {} }
                 // A login's passkeys, by site and account; never a key.
                 ForEach(detail.passkeys, id: \.credentialId) { passkey in
-                    Field(label: "Passkey for \(passkey.rpId)", value: passkeyAccount(passkey), identifier: "passkey:\(passkey.rpId)") {
+                    Field(label: L("Passkey for %@", passkey.rpId), value: passkeyAccount(passkey), identifier: "passkey:\(passkey.rpId)") {
                         if !detail.conflict {
                             Button("Remove") { removing = passkey }.accessibilityIdentifier("remove-passkey:\(passkey.rpId)")
                         }
@@ -687,9 +701,9 @@ private struct Detail: View {
                     }
                 }
                 if !detail.tags.isEmpty {
-                    Field(label: "Tags", value: detail.tags.map { "#\($0)" }.joined(separator: ", "), identifier: "detail-tags") {}
+                    Field(label: L("Tags"), value: detail.tags.map { "#\($0)" }.joined(separator: ", "), identifier: "detail-tags") {}
                 }
-                if !detail.notes.isEmpty { Field(label: "Notes", value: detail.notes, identifier: "detail-notes") {} }
+                if !detail.notes.isEmpty { Field(label: L("Notes"), value: detail.notes, identifier: "detail-notes") {} }
             }
             .listRowBackground(OSM.card)
             Section {
@@ -700,7 +714,7 @@ private struct Detail: View {
         }
         .scrollContentBackground(.hidden)
         .background(OSM.background)
-        .alert("Delete \(detail.title)?", isPresented: $confirmingDelete) {
+        .alert(L("Delete %@?", detail.title), isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) { model.delete(detail) }.accessibilityIdentifier("confirm-delete")
             Button("Keep", role: .cancel) {}.accessibilityIdentifier("keep")
         } message: {
@@ -710,18 +724,18 @@ private struct Detail: View {
             Button("Remove", role: .destructive) { model.removePasskey(detail, passkey) }.accessibilityIdentifier("confirm-remove-passkey")
             Button("Keep", role: .cancel) {}.accessibilityIdentifier("keep")
         } message: { passkey in
-            Text("It is removed on all your devices, and you will no longer sign in to \(passkey.rpId) with it. Its key stays in this item's history and in backups.")
+            Text(L("It is removed on all your devices, and you will no longer sign in to %@ with it. Its key stays in this item's history and in backups.", passkey.rpId))
         }
     }
 }
 
 /// The account a passkey is for, and when it was made, if that is known.
 private func passkeyAccount(_ passkey: PasskeyDetail) -> String {
-    let account = passkey.userName.isEmpty ? "No account name"
+    let account = passkey.userName.isEmpty ? L("No account name")
         : !passkey.userDisplayName.isEmpty && passkey.userDisplayName != passkey.userName ? "\(passkey.userName) (\(passkey.userDisplayName))"
         : passkey.userName
     guard passkey.createdAt > 0 else { return account }
-    return "\(account) · made \(Date(timeIntervalSince1970: TimeInterval(passkey.createdAt)).formatted(date: .abbreviated, time: .omitted))"
+    return L("%@ · made %@", account, Date(timeIntervalSince1970: TimeInterval(passkey.createdAt)).formatted(date: .abbreviated, time: .omitted))
 }
 
 /// Whether a phone restores items of `kind`: all kinds, when not in conflict.
@@ -736,11 +750,11 @@ private func savedTime(_ seconds: UInt64) -> String {
 }
 
 private func said(_ version: HistoryEntry) -> String {
-    if version.deleted { return "Deleted the item" }
-    if version.first { return "Made the item" }
-    if version.merged { return "Settled a conflict between versions" }
-    if !version.changed.isEmpty { return "Changed \(version.changed.joined(separator: ", "))" }
-    return "Saved without a change"
+    if version.deleted { return L("Deleted the item") }
+    if version.first { return L("Made the item") }
+    if version.merged { return L("Settled a conflict between versions") }
+    if !version.changed.isEmpty { return L("Changed %@", version.changed.map(L).joined(separator: ", ")) }
+    return L("Saved without a change")
 }
 
 /// An item's versions, newest first; one that is not current can be brought back.
@@ -767,7 +781,7 @@ private struct HistoryList: View {
                 Section {
                   VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(version.thisDevice ? "This phone" : "Device \(version.device)").font(.headline)
+                        Text(version.thisDevice ? L("This phone") : L("Device %@", version.device)).font(.headline)
                         if version.current {
                             Text("CURRENT")
                                 .font(.caption2.weight(.bold))
@@ -777,7 +791,7 @@ private struct HistoryList: View {
                                 .background(OSM.accent.opacity(0.16), in: Capsule())
                         }
                     }
-                    Text(version.savedAt.map(savedTime) ?? "Time not recorded")
+                    Text(version.savedAt.map(savedTime) ?? L("Time not recorded"))
                         .font(.caption)
                         .accessibilityIdentifier("time-\(index)")
                     Text(said(version)).accessibilityIdentifier("said-\(index)")
@@ -820,8 +834,8 @@ private struct PasswordChange: View {
     private var long: Bool { newPassword.unicodeScalars.count >= 12 }
 
     private var problem: String? {
-        if !newPassword.isEmpty && !long { return "Use at least 12 characters" }
-        if !again.isEmpty && again != newPassword { return "The two passwords differ" }
+        if !newPassword.isEmpty && !long { return L("Use at least 12 characters") }
+        if !again.isEmpty && again != newPassword { return L("The two passwords differ") }
         return nil
     }
 
@@ -840,7 +854,7 @@ private struct PasswordChange: View {
                 if let problem {
                     Text(problem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("password-problem")
                 }
-                Text("Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. Unlocking with \(model.biometric.name) is turned off, to be turned on again at the next unlock.")
+                Text(L("Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. Unlocking with %@ is turned off, to be turned on again at the next unlock.", model.biometric.name))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Change password") { model.changePassword(current: current, newPassword: newPassword) }
@@ -865,8 +879,8 @@ private struct DeletedList: View {
           Group {
             Section {
                 Text(deleted.isEmpty
-                    ? "Nothing has been deleted."
-                    : "Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted.")
+                    ? L("Nothing has been deleted.")
+                    : L("Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted."))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("deleted-hint")
                 if !deleted.isEmpty {
@@ -883,8 +897,8 @@ private struct DeletedList: View {
                             Text(entry.title).font(.headline).accessibilityIdentifier("deleted:\(entry.title)")
                             let shown = [entry.username, entry.url].filter { !$0.isEmpty }
                             if !shown.isEmpty { Text(shown.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
-                            Text("Deleted on " + (entry.thisDevice ? "this phone" : "device \(entry.device)")
-                                + (entry.deletedAt.map { " · " + savedTime($0) } ?? "")).font(.caption).foregroundStyle(.secondary)
+                            let whereDeleted = entry.thisDevice ? L("Deleted on this phone") : L("Deleted on device %@", entry.device)
+                            Text(whereDeleted + (entry.deletedAt.map { " · " + savedTime($0) } ?? "")).font(.caption).foregroundStyle(.secondary)
                             HStack(spacing: 12) {
                                 if restoresHere(entry.kind) {
                                     Button("Restore") { model.restoreDeleted(entry) }
@@ -915,29 +929,27 @@ private struct DeletedList: View {
                 }
             }.accessibilityIdentifier("confirm-dismiss-deleted")
         } message: {
-            Text("Remove \(confirmingDismiss?.title ?? "this item") from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+            Text(L("Remove %@ from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", confirmingDismiss?.title ?? L("this item")))
         }
         .alert("Empty Recently deleted?", isPresented: $confirmingEmpty) {
             Button("Keep", role: .cancel) {}
             Button("Empty trash", role: .destructive) { model.emptyTrash() }
                 .accessibilityIdentifier("confirm-empty-trash")
         } message: {
-            Text("Remove all \(deleted.count) \(deleted.count == 1 ? "item" : "items") from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+            Text(deleted.count == 1
+                ? L("Remove all 1 item from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+                : L("Remove all %lld items from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", Int64(deleted.count)))
         }
     }
 }
 
 private func describeCxfKinds(logins: UInt32, notes: UInt32, cards: UInt32, identities: UInt32) -> String {
-    let pairs: [(UInt32, String)] = [
-        (logins, "login"),
-        (notes, "secure note"),
-        (cards, "card"),
-        (identities, "identity"),
-    ]
-    return pairs.filter { $0.0 > 0 }.map { count, label in
-        if label == "identity" && count != 1 { return "\(count) identities" }
-        return count == 1 ? "\(count) \(label)" : "\(count) \(label)s"
-    }.joined(separator: ", ")
+    var parts: [String] = []
+    if logins > 0 { parts.append(logins == 1 ? L("1 login") : L("%u logins", logins)) }
+    if notes > 0 { parts.append(notes == 1 ? L("1 secure note") : L("%u secure notes", notes)) }
+    if cards > 0 { parts.append(cards == 1 ? L("1 card") : L("%u cards", cards)) }
+    if identities > 0 { parts.append(identities == 1 ? L("1 identity") : L("%u identities", identities)) }
+    return parts.joined(separator: ", ")
 }
 
 private struct CxfImportScreen: View {
@@ -954,15 +966,20 @@ private struct CxfImportScreen: View {
                     identities: preview.identities
                 )
                 let passkeys = preview.passkeys > 0
-                    ? " · \(preview.passkeys) \(preview.passkeys == 1 ? "passkey" : "passkeys")"
+                    ? " · " + (preview.passkeys == 1 ? L("1 passkey") : L("%u passkeys", preview.passkeys))
                     : ""
+                let summaryLine = kinds.isEmpty
+                    ? (preview.items == 1 ? L("1 item to add") : L("%u items to add", preview.items))
+                    : (preview.items == 1 ? L("1 item to add: %@", kinds) : L("%u items to add: %@", preview.items, kinds))
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(preview.file).font(.headline)
-                        Text("\(preview.items) \(preview.items == 1 ? "item" : "items") to add\(kinds.isEmpty ? "" : ": \(kinds)")\(passkeys)")
+                        Text(summaryLine + passkeys)
                             .font(.subheadline)
                         if preview.already > 0 {
-                            Text("\(preview.already) \(preview.already == 1 ? "looks like an item" : "look like items") already in your vault (same website and username). They are added all the same.")
+                            Text(preview.already == 1
+                                ? L("1 looks like an item already in your vault (same website and username). They are added all the same.")
+                                : L("%u look like items already in your vault (same website and username). They are added all the same.", preview.already))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -972,14 +989,14 @@ private struct CxfImportScreen: View {
                 .listRowBackground(OSM.card)
 
                 if !preview.warnings.isEmpty {
-                    Section("\(preview.warnings.count) \(preview.warnings.count == 1 ? "entry was" : "entries were") skipped") {
+                    Section(preview.warnings.count == 1 ? L("1 entry was skipped") : L("%lld entries were skipped", Int64(preview.warnings.count))) {
                         ForEach(Array(preview.warnings.prefix(20).enumerated()), id: \.offset) { _, warning in
-                            Text("Entry \(warning.row): \(warning.message)")
+                            Text(L("Entry %lld: %@", Int64(warning.row), warning.message))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         if preview.warnings.count > 20 {
-                            Text("and \(preview.warnings.count - 20) more")
+                            Text(L("and %lld more", Int64(preview.warnings.count - 20)))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -988,7 +1005,7 @@ private struct CxfImportScreen: View {
                 }
 
                 Section {
-                    Button("Add \(preview.items) \(preview.items == 1 ? "item" : "items")") {
+                    Button(preview.items == 1 ? L("Add 1 item") : L("Add %u items", preview.items)) {
                         model.confirmCxfImport()
                     }
                     .disabled(model.busy != nil)
@@ -1067,16 +1084,19 @@ private struct CxfExportScreen: View {
                     identities: exported.identities
                 )
                 let passkeyDetail = exported.passkeys > 0
-                    ? " · \(exported.passkeys) \(exported.passkeys == 1 ? "passkey" : "passkeys")"
+                    ? " · " + (exported.passkeys == 1 ? L("1 passkey") : L("%u passkeys", exported.passkeys))
                     : exported.skippedPasskeys > 0
-                        ? " · \(exported.skippedPasskeys) \(exported.skippedPasskeys == 1 ? "passkey" : "passkeys") omitted"
+                        ? " · " + (exported.skippedPasskeys == 1 ? L("1 passkey omitted") : L("%u passkeys omitted", exported.skippedPasskeys))
                         : ""
+                let exportedLine = kinds.isEmpty
+                    ? (exported.items == 1 ? L("1 item") : L("%u items", exported.items))
+                    : (exported.items == 1 ? L("1 item: %@", kinds) : L("%u items: %@", exported.items, kinds))
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Exported as FIDO CXF", systemImage: "checkmark.shield.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(OSM.good)
-                        Text("\(exported.items) \(exported.items == 1 ? "item" : "items")\(kinds.isEmpty ? "" : ": \(kinds)")\(passkeyDetail)")
+                        Text(exportedLine + passkeyDetail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1086,7 +1106,7 @@ private struct CxfExportScreen: View {
             }
 
             Section {
-                Button(model.lastExport != nil ? "Export another copy" : "Choose where to export") {
+                Button(model.lastExport != nil ? L("Export another copy") : L("Choose where to export")) {
                     let entered = password
                     Task {
                         if await model.startCxfExport(currentPassword: entered, includePasskeys: includePasskeys) {
@@ -1341,7 +1361,7 @@ private struct ItemEditor: View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Another device changed this item while you edited it").font(.headline)
-                        Text("It changed its \(changedElsewhere.joined(separator: ", ")). What you typed is kept, on top of the item as it is now; nothing is saved until you save.")
+                        Text(L("It changed its %@. What you typed is kept, on top of the item as it is now; nothing is saved until you save.", changedElsewhere.map(L).joined(separator: ", ")))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -1389,19 +1409,19 @@ private struct ItemEditor: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField(detail?.hasPassword == true ? "Unchanged" : "Password", text: $password)
+                            SecureField(detail?.hasPassword == true ? L("Unchanged") : L("Password"), text: $password)
                         }
                     }
                     .textContentType(.oneTimeCode)
                     .accessibilityIdentifier("edit-password")
                     HStack {
-                        Button(showPassword ? "Hide" : "Show") { showPassword.toggle() }.accessibilityIdentifier("show-password")
+                        Button(showPassword ? L("Hide") : L("Show")) { showPassword.toggle() }.accessibilityIdentifier("show-password")
                         Spacer()
                         Button("Clear") { password = "" }
                             .disabled(password.isEmpty)
                             .accessibilityIdentifier("clear-password")
                         Spacer()
-                        Button(generatorOpen ? "Close options" : "Options") { generatorOpen.toggle() }
+                        Button(generatorOpen ? L("Close options") : L("Options")) { generatorOpen.toggle() }
                             .accessibilityIdentifier("generator-open")
                         Spacer()
                         Button("Generate", action: generate).accessibilityIdentifier("generate")
@@ -1420,7 +1440,7 @@ private struct ItemEditor: View {
                     }
                 }
                 Section {
-                    SecureField(detail?.hasOneTimeCode == true ? "Unchanged" : "Base32 secret or otpauth:// URI (optional)", text: $code)
+                    SecureField(detail?.hasOneTimeCode == true ? L("Unchanged") : L("Base32 secret or otpauth:// URI (optional)"), text: $code)
                         .textContentType(.oneTimeCode)
                         .disabled(removeCode)
                         .accessibilityIdentifier("edit-code")
@@ -1430,7 +1450,7 @@ private struct ItemEditor: View {
                                 if await InvitationScanner.mayUseCamera() {
                                     scanningTotp = true
                                 } else {
-                                    model.notice = "Without the camera, paste the secret or otpauth:// URI instead"
+                                    model.notice = L("Without the camera, paste the secret or otpauth:// URI instead")
                                 }
                             }
                         }
@@ -1456,13 +1476,16 @@ private struct ItemEditor: View {
                         if showNumber {
                             TextField("Number", text: $number)
                         } else {
-                            SecureField(detail?.card?.hasNumber == true ? "Unchanged" + (detail?.card?.numberEnding.map { " (•••• \($0))" } ?? "") : "Number", text: $number)
+                            let numberPlaceholder = detail?.card?.hasNumber == true
+                                ? (detail?.card?.numberEnding.map { L("Unchanged (•••• %@)", $0) } ?? L("Unchanged"))
+                                : L("Number")
+                            SecureField(numberPlaceholder, text: $number)
                         }
                     }
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
                     .accessibilityIdentifier("edit-number")
-                    Button(showNumber ? "Hide" : "Show") { showNumber.toggle() }
+                    Button(showNumber ? L("Hide") : L("Show")) { showNumber.toggle() }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("show-number")
                     if numberCheck.complete && !numberCheck.passes {
@@ -1480,7 +1503,7 @@ private struct ItemEditor: View {
                             .keyboardType(.numberPad)
                             .accessibilityIdentifier("edit-expiry-year")
                     }
-                    SecureField(detail?.card?.hasSecurityCode == true ? "Unchanged" : "Security code", text: $securityCode)
+                    SecureField(detail?.card?.hasSecurityCode == true ? L("Unchanged") : L("Security code"), text: $securityCode)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
                         .disabled(removeSecurityCode)
@@ -1572,21 +1595,21 @@ private struct ItemEditor: View {
                     }
                 }
                 Section {
-                    SecureField(detail?.identity?.hasSsn == true ? "Unchanged" : "Social security number", text: $idSsn)
+                    SecureField(detail?.identity?.hasSsn == true ? L("Unchanged") : L("Social security number"), text: $idSsn)
                         .textContentType(.oneTimeCode)
                         .disabled(removeIdSsn)
                         .accessibilityIdentifier("edit-id-ssn")
                     if detail?.identity?.hasSsn == true {
                         Toggle("Remove social security number", isOn: $removeIdSsn).accessibilityIdentifier("remove-id-ssn")
                     }
-                    SecureField(detail?.identity?.hasPassportNumber == true ? "Unchanged" : "Passport number", text: $idPassport)
+                    SecureField(detail?.identity?.hasPassportNumber == true ? L("Unchanged") : L("Passport number"), text: $idPassport)
                         .textContentType(.oneTimeCode)
                         .disabled(removeIdPassport)
                         .accessibilityIdentifier("edit-id-passport")
                     if detail?.identity?.hasPassportNumber == true {
                         Toggle("Remove passport number", isOn: $removeIdPassport).accessibilityIdentifier("remove-id-passport")
                     }
-                    SecureField(detail?.identity?.hasLicenseNumber == true ? "Unchanged" : "License number", text: $idLicense)
+                    SecureField(detail?.identity?.hasLicenseNumber == true ? L("Unchanged") : L("License number"), text: $idLicense)
                         .textContentType(.oneTimeCode)
                         .disabled(removeIdLicense)
                         .accessibilityIdentifier("edit-id-license")
@@ -1612,16 +1635,16 @@ private struct ItemEditor: View {
                         }
                         Group {
                             if row.showValue {
-                                TextField(row.existing ? "Unchanged" : "Value", text: $row.value)
+                                TextField(row.existing ? L("Unchanged") : L("Value"), text: $row.value)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             } else {
-                                SecureField(row.existing ? "Unchanged" : "Value", text: $row.value)
+                                SecureField(row.existing ? L("Unchanged") : L("Value"), text: $row.value)
                             }
                         }
                         .textContentType(.oneTimeCode)
                         HStack {
-                            Button(row.showValue ? "Hide" : "Show") { row.showValue.toggle() }
+                            Button(row.showValue ? L("Hide") : L("Show")) { row.showValue.toggle() }
                             Spacer()
                             Button("Remove", role: .destructive) {
                                 customFields.removeAll { $0.id == row.id }
@@ -1659,7 +1682,7 @@ private struct ItemEditor: View {
           .listRowBackground(OSM.card)
         }
         .osmList()
-        .navigationTitle(detail == nil ? "New item" : "Edit item")
+        .navigationTitle(detail == nil ? L("New item") : L("Edit item"))
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", action: model.closeEditor).accessibilityIdentifier("cancel-edit")
@@ -1676,7 +1699,7 @@ private struct ItemEditor: View {
                     code = uri
                     removeCode = false
                     scanningTotp = false
-                    model.notice = "2FA QR code scanned · save to apply"
+                    model.notice = L("2FA QR code scanned · save to apply")
                 },
                 onCancel: { scanningTotp = false }
             )
@@ -1711,7 +1734,7 @@ private struct OneTimeCodeRow: View {
                             .foregroundStyle(OSM.accent)
                             .accessibilityIdentifier("detail-totp-code")
                         if live != nil {
-                            Text("\(remaining)s")
+                            Text(L("%llds", Int64(remaining)))
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(remaining <= 5 ? Color.red : Color.secondary)
                                 .accessibilityIdentifier("detail-totp-remaining")
@@ -1778,18 +1801,21 @@ private struct SyncLine: View {
     @ObservedObject var model: VaultModel
 
     private var text: String {
-        guard let sync = model.sync else { return "Offline" }
+        guard let sync = model.sync else { return L("Offline") }
         let state: String = switch sync.state {
-        case .offline: "Offline"
-        case .syncing: "Syncing…"
-        case .removed: "Removed from the vault"
-        case .error: "Last sync failed" + (sync.message.map { " · \($0)" } ?? "")
+        case .offline: L("Offline")
+        case .syncing: L("Syncing…")
+        case .removed: L("Removed from the vault")
+        case .error: sync.message.map { L("Last sync failed · %@", $0) } ?? L("Last sync failed")
         default: sync.lastSyncedAt.map {
-                "Synced " + RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: TimeInterval($0)), relativeTo: Date())
-            } ?? "Not synced yet"
+                L("Synced %@", RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: TimeInterval($0)), relativeTo: Date()))
+            } ?? L("Not synced yet")
         }
         let members = Int(sync.members)
-        return state + (members > 0 ? " · \(members) other \(members == 1 ? "device" : "devices")" : "")
+        if members <= 0 { return state }
+        return members == 1
+            ? L("%@ · 1 other device", state)
+            : L("%@ · %lld other devices", state, Int64(members))
     }
 
     var body: some View {

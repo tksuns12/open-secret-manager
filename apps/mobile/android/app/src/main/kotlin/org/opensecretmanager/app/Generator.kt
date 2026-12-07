@@ -166,7 +166,7 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                     Generator.setPassphraseMode(context, false)
                     onChange(options)
                 },
-                label = { Text("Password") },
+                label = { Text(tr("Password")) },
                 modifier = Modifier.testTag("generator-mode:password"),
             )
             FilterChip(
@@ -176,12 +176,12 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                     Generator.setPassphraseMode(context, true)
                     onChange(options)
                 },
-                label = { Text("Passphrase") },
+                label = { Text(tr("Passphrase")) },
                 modifier = Modifier.testTag("generator-mode:passphrase"),
             )
         }
         if (passphraseMode) {
-            Text("Words ${words.roundToInt()}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("generator-words-shown"))
+            Text(tr("Words {count}", "count" to words.roundToInt()), style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("generator-words-shown"))
             Slider(
                 value = words,
                 onValueChange = { words = it },
@@ -205,7 +205,7 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                             phrase = updated
                             onChange(options)
                         },
-                        label = { Text(label) },
+                        label = { Text(tr(label)) },
                         modifier = Modifier.testTag("generator-sep:$label"),
                     )
                 }
@@ -221,7 +221,7 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                     },
                     modifier = Modifier.testTag("generator-capitalize"),
                 )
-                Text("Capitalize")
+                Text(tr("Capitalize"))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -234,10 +234,10 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                     },
                     modifier = Modifier.testTag("generator-include-number"),
                 )
-                Text("Include a number")
+                Text(tr("Include a number"))
             }
         } else {
-            Text("Length ${length.roundToInt()}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("generator-length-shown"))
+            Text(tr("Length {length}", "length" to length.roundToInt()), style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("generator-length-shown"))
             Slider(
                 value = length,
                 onValueChange = { length = it },
@@ -265,7 +265,7 @@ fun GeneratorOptions(options: PasswordOptions, onChange: (PasswordOptions) -> Un
                     onCheckedChange = { onChange(options.copy(avoidLookAlike = it)) },
                     modifier = Modifier.testTag("generator-avoid-look-alike"),
                 )
-                Text("Avoid look-alikes: l I 1 O 0")
+                Text(tr("Avoid look-alikes: l I 1 O 0"))
             }
         }
     }

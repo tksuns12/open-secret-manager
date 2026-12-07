@@ -169,7 +169,7 @@ final class FillModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call("Unlocking…", { device -> Void in
+            guard await call(L("Unlocking…"), { device -> Void in
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
@@ -194,15 +194,15 @@ final class FillModel: ObservableObject {
             let biometric = biometric
             let reason: String
             if let create = passkeyCreate {
-                reason = "Unlock the vault to save a passkey for \(create.rpId)"
+                reason = L("Unlock the vault to save a passkey for %@", create.rpId)
             } else if let signIn = passkeySignIn {
-                reason = "Unlock the vault to sign in to \(signIn.rpId)"
+                reason = L("Unlock the vault to sign in to %@", signIn.rpId)
             } else if saving != nil {
-                reason = "Unlock the vault to save a login"
+                reason = L("Unlock the vault to save a login")
             } else if inserting {
-                reason = "Unlock the vault to insert text"
+                reason = L("Unlock the vault to insert text")
             } else {
-                reason = "Unlock the vault to fill a login"
+                reason = L("Unlock the vault to fill a login")
             }
             let outcome = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
@@ -216,7 +216,7 @@ final class FillModel: ObservableObject {
                 notice = reason
                 return
             }
-            guard await call("Unlocking…", { device -> Void in
+            guard await call(L("Unlocking…"), { device -> Void in
                 try device.unlock(password: password)
                 EarlierAppLogins.move(into: device)
             }) != nil else { return }
@@ -362,7 +362,7 @@ final class FillModel: ObservableObject {
     func submitPasswordVerification(_ password: String) {
         guard let pending = verifyPasswordPrompt else { return }
         Task {
-            busy = "Verifying…"
+            busy = L("Verifying…")
             do {
                 try await runRaw { device -> Void in
                     if device.state() == .unlocked { device.lock() }
@@ -392,9 +392,9 @@ final class FillModel: ObservableObject {
     /// login) after verifying the owner as the site asked.
     func createPasskey(into loginId: String?) {
         guard let request = passkeyCreate, let creation = passkeyCreation else { return }
-        verifyOwner(for: creation.verification, title: "Save a passkey for \(creation.rpId)") { [weak self] verified in
+        verifyOwner(for: creation.verification, title: L("Save a passkey for %@", creation.rpId)) { [weak self] verified in
             guard let self else { return }
-            guard let created: IosPasskeyRegistration = await self.call("Saving passkey…", { device -> IosPasskeyRegistration in
+            guard let created: IosPasskeyRegistration = await self.call(L("Saving passkey…"), { device -> IosPasskeyRegistration in
                 try device.iosCreatePasskey(request: request, verified: verified, into: loginId)
             }) else { return }
             self.close()
@@ -406,9 +406,9 @@ final class FillModel: ObservableObject {
     /// asked.
     func signInWithPasskey(_ choice: PasskeyChoice) {
         guard let request = passkeySignIn, let signIn = passkeyAssertion else { return }
-        verifyOwner(for: signIn.verification, title: "Sign in to \(signIn.rpId)") { [weak self] verified in
+        verifyOwner(for: signIn.verification, title: L("Sign in to %@", signIn.rpId)) { [weak self] verified in
             guard let self else { return }
-            guard let assertion: IosPasskeyAssertion = await self.call("Signing in…", { device -> IosPasskeyAssertion in
+            guard let assertion: IosPasskeyAssertion = await self.call(L("Signing in…"), { device -> IosPasskeyAssertion in
                 try device.iosSignInWithPasskey(
                     request: request,
                     itemId: choice.itemId,
@@ -474,13 +474,13 @@ final class FillModel: ObservableObject {
     /// What of `item` can be inserted, once the owner chose it.
     func chooseToInsert(_ item: ItemSummary) {
         if item.kind == .card && item.conflict {
-            notice = "Two devices changed this card at once · choose a version on your computer"
+            notice = L("Two devices changed this card at once · choose a version on your computer")
             return
         }
         Task {
             guard let detail = await call(nil, { try $0.item(id: item.id) }) else { return }
             if detail.kind == .card && detail.conflict {
-                notice = "Two devices changed this card at once · choose a version on your computer"
+                notice = L("Two devices changed this card at once · choose a version on your computer")
                 return
             }
             insertingFrom = (item, InsertField.of(detail))
@@ -518,7 +518,7 @@ final class FillModel: ObservableObject {
         // For the page's origin, or for the app, which the vault keeps it for.
         guard let saving, let asked = requester.asked else { return }
         Task {
-            guard await call("Saving…", {
+            guard await call(L("Saving…"), {
                 try $0.saveNew(requester: asked, title: title, username: saving.username, password: saving.password)
             }) != nil else { return }
             finishSave()
@@ -531,7 +531,7 @@ final class FillModel: ObservableObject {
         guard let saving, let asked = requester.asked else { return }
         Task {
             do {
-                busy = "Saving…"
+                busy = L("Saving…")
                 defer { busy = nil }
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     queue.async { [device] in
@@ -546,7 +546,7 @@ final class FillModel: ObservableObject {
                 }
                 finishSave()
             } catch MobileError.ChangedElsewhere {
-                notice = "That login changed since this screen read it · choose again"
+                notice = L("That login changed since this screen read it · choose again")
                 await listCandidates()
             } catch {
                 notice = describe(error)
@@ -591,7 +591,7 @@ final class FillModel: ObservableObject {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty, !password.isEmpty, let asked = requester.asked else { return }
         Task {
-            guard await call("Saving…", {
+            guard await call(L("Saving…"), {
                 try $0.saveNew(requester: asked, title: trimmedTitle, username: username, password: password)
             }) != nil else { return }
             close()
@@ -609,7 +609,7 @@ final class FillModel: ObservableObject {
         guard !inserting, !password.isEmpty, let asked = requester.asked else { return }
         Task {
             do {
-                busy = "Saving…"
+                busy = L("Saving…")
                 defer { busy = nil }
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     queue.async { [device] in
@@ -628,7 +628,7 @@ final class FillModel: ObservableObject {
                 close()
                 onFill(FillCredentials(username: username.isEmpty ? candidate.username : username, password: password))
             } catch MobileError.ChangedElsewhere {
-                notice = "That login changed since this screen read it · choose again"
+                notice = L("That login changed since this screen read it · choose again")
                 await refreshGenerateCandidates(username: username, password: password)
             } catch {
                 notice = describe(error)
@@ -665,9 +665,15 @@ struct InsertField: Identifiable, Equatable {
         case field(String)
     }
 
+    let id: String
     let label: String
     let source: Source
-    var id: String { label }
+
+    init(key: String, label: String? = nil, source: Source) {
+        self.id = key
+        self.label = label ?? key
+        self.source = source
+    }
 
     /// What of `detail` can be inserted: for a login its username, password,
     /// code, and website; for a card its number, security code, cardholder,
@@ -677,41 +683,41 @@ struct InsertField: Identifiable, Equatable {
         if detail.kind == .card && detail.conflict { return [] }
         var fields: [InsertField] = []
         if let card = detail.card {
-            if card.hasNumber { fields.append(InsertField(label: "Number", source: .cardNumber)) }
-            if card.hasSecurityCode { fields.append(InsertField(label: "Security code", source: .cardSecurityCode)) }
-            if !card.cardholder.isEmpty { fields.append(InsertField(label: "Cardholder name", source: .shown(card.cardholder))) }
+            if card.hasNumber { fields.append(InsertField(key: "Number", label: L("Number"), source: .cardNumber)) }
+            if card.hasSecurityCode { fields.append(InsertField(key: "Security code", label: L("Security code"), source: .cardSecurityCode)) }
+            if !card.cardholder.isEmpty { fields.append(InsertField(key: "Cardholder name", label: L("Cardholder name"), source: .shown(card.cardholder))) }
             if !card.expiryMonth.isEmpty && !card.expiryYear.isEmpty {
                 let year = card.expiryYear.count == 4 ? String(card.expiryYear.suffix(2)) : card.expiryYear
-                fields.append(InsertField(label: "Expiry (MM/YY)", source: .shown("\(card.expiryMonth)/\(year)")))
+                fields.append(InsertField(key: "Expiry (MM/YY)", label: L("Expiry (MM/YY)"), source: .shown("\(card.expiryMonth)/\(year)")))
             }
-            if !card.expiryMonth.isEmpty { fields.append(InsertField(label: "Expiry month", source: .shown(card.expiryMonth))) }
-            if !card.expiryYear.isEmpty { fields.append(InsertField(label: "Expiry year", source: .shown(card.expiryYear))) }
+            if !card.expiryMonth.isEmpty { fields.append(InsertField(key: "Expiry month", label: L("Expiry month"), source: .shown(card.expiryMonth))) }
+            if !card.expiryYear.isEmpty { fields.append(InsertField(key: "Expiry year", label: L("Expiry year"), source: .shown(card.expiryYear))) }
         }
         if let identity = detail.identity {
             let fullName = [identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName]
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-            if !fullName.isEmpty { fields.append(InsertField(label: "Name", source: .shown(fullName))) }
-            if !identity.company.isEmpty { fields.append(InsertField(label: "Company", source: .shown(identity.company))) }
-            if !identity.email.isEmpty { fields.append(InsertField(label: "Email", source: .shown(identity.email))) }
-            if !identity.phone.isEmpty { fields.append(InsertField(label: "Phone", source: .shown(identity.phone))) }
-            if !identity.address1.isEmpty { fields.append(InsertField(label: "Address line 1", source: .shown(identity.address1))) }
-            if !identity.address2.isEmpty { fields.append(InsertField(label: "Address line 2", source: .shown(identity.address2))) }
-            if !identity.address3.isEmpty { fields.append(InsertField(label: "Address line 3", source: .shown(identity.address3))) }
-            if !identity.city.isEmpty { fields.append(InsertField(label: "City", source: .shown(identity.city))) }
-            if !identity.state.isEmpty { fields.append(InsertField(label: "State or province", source: .shown(identity.state))) }
-            if !identity.postalCode.isEmpty { fields.append(InsertField(label: "Postal code", source: .shown(identity.postalCode))) }
-            if !identity.country.isEmpty { fields.append(InsertField(label: "Country", source: .shown(identity.country))) }
-            if identity.hasSsn { fields.append(InsertField(label: "Social security number", source: .field("Social security number"))) }
-            if identity.hasPassportNumber { fields.append(InsertField(label: "Passport number", source: .field("Passport number"))) }
-            if identity.hasLicenseNumber { fields.append(InsertField(label: "License number", source: .field("License number"))) }
+            if !fullName.isEmpty { fields.append(InsertField(key: "Name", label: L("Name"), source: .shown(fullName))) }
+            if !identity.company.isEmpty { fields.append(InsertField(key: "Company", label: L("Company"), source: .shown(identity.company))) }
+            if !identity.email.isEmpty { fields.append(InsertField(key: "Email", label: L("Email"), source: .shown(identity.email))) }
+            if !identity.phone.isEmpty { fields.append(InsertField(key: "Phone", label: L("Phone"), source: .shown(identity.phone))) }
+            if !identity.address1.isEmpty { fields.append(InsertField(key: "Address line 1", label: L("Address line 1"), source: .shown(identity.address1))) }
+            if !identity.address2.isEmpty { fields.append(InsertField(key: "Address line 2", label: L("Address line 2"), source: .shown(identity.address2))) }
+            if !identity.address3.isEmpty { fields.append(InsertField(key: "Address line 3", label: L("Address line 3"), source: .shown(identity.address3))) }
+            if !identity.city.isEmpty { fields.append(InsertField(key: "City", label: L("City"), source: .shown(identity.city))) }
+            if !identity.state.isEmpty { fields.append(InsertField(key: "State or province", label: L("State or province"), source: .shown(identity.state))) }
+            if !identity.postalCode.isEmpty { fields.append(InsertField(key: "Postal code", label: L("Postal code"), source: .shown(identity.postalCode))) }
+            if !identity.country.isEmpty { fields.append(InsertField(key: "Country", label: L("Country"), source: .shown(identity.country))) }
+            if identity.hasSsn { fields.append(InsertField(key: "Social security number", label: L("Social security number"), source: .field("Social security number"))) }
+            if identity.hasPassportNumber { fields.append(InsertField(key: "Passport number", label: L("Passport number"), source: .field("Passport number"))) }
+            if identity.hasLicenseNumber { fields.append(InsertField(key: "License number", label: L("License number"), source: .field("License number"))) }
         }
-        if !detail.username.isEmpty { fields.append(InsertField(label: "Username", source: .shown(detail.username))) }
-        if detail.hasPassword { fields.append(InsertField(label: "Password", source: .password)) }
-        if detail.hasOneTimeCode { fields.append(InsertField(label: "One-time code", source: .oneTimeCode)) }
-        if !detail.url.isEmpty { fields.append(InsertField(label: "Website", source: .shown(detail.url))) }
-        fields += detail.fields.map { InsertField(label: $0, source: .field($0)) }
-        if !detail.notes.isEmpty { fields.append(InsertField(label: "Notes", source: .shown(detail.notes))) }
+        if !detail.username.isEmpty { fields.append(InsertField(key: "Username", label: L("Username"), source: .shown(detail.username))) }
+        if detail.hasPassword { fields.append(InsertField(key: "Password", label: L("Password"), source: .password)) }
+        if detail.hasOneTimeCode { fields.append(InsertField(key: "One-time code", label: L("One-time code"), source: .oneTimeCode)) }
+        if !detail.url.isEmpty { fields.append(InsertField(key: "Website", label: L("Website"), source: .shown(detail.url))) }
+        fields += detail.fields.map { InsertField(key: $0, label: $0, source: .field($0)) }
+        if !detail.notes.isEmpty { fields.append(InsertField(key: "Notes", label: L("Notes"), source: .shown(detail.notes))) }
         return fields
     }
 

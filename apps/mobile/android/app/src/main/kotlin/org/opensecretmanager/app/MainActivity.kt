@@ -178,15 +178,15 @@ fun VaultScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
                     val heading = when {
-                        fields == null && state.history != null -> "History"
-                        fields == null && state.deleted != null -> "Recently deleted"
-                        fields == null && state.passwordChange -> "Change password"
-                        fields == null && state.cxfImport -> "Import FIDO CXF"
-                        fields == null && state.cxfExport -> "Export as FIDO CXF"
-                        inSettings -> "Settings"
+                        fields == null && state.history != null -> tr("History")
+                        fields == null && state.deleted != null -> tr("Recently deleted")
+                        fields == null && state.passwordChange -> tr("Change password")
+                        fields == null && state.cxfImport -> tr("Import FIDO CXF")
+                        fields == null && state.cxfExport -> tr("Export as FIDO CXF")
+                        inSettings -> tr("Settings")
                         fields == null -> null
-                        state.editor?.detail == null -> "New item"
-                        else -> "Edit item"
+                        state.editor?.detail == null -> tr("New item")
+                        else -> tr("Edit item")
                     }
                     if (heading != null) {
                         Text(heading, style = MaterialTheme.typography.titleLarge)
@@ -200,18 +200,18 @@ fun VaultScreen(
                 actions = {
                     if (fields != null) {
                         // Up here, where no notice covers them.
-                        TextButton(onClick = session::closeEditor, modifier = Modifier.testTag("cancel-edit")) { Text("Cancel") }
+                        TextButton(onClick = session::closeEditor, modifier = Modifier.testTag("cancel-edit")) { Text(tr("Cancel")) }
                         Button(
                             onClick = { session.save(fields.draft()) },
                             enabled = fields.title.isNotBlank() && state.busy == null,
                             modifier = Modifier.testTag("save"),
-                        ) { Text("Save") }
+                        ) { Text(tr("Save")) }
                         Spacer(Modifier.width(8.dp))
                     } else if (state.screen == Screen.UNLOCKED) {
                         if (atItems && !inSettings) {
-                            TextButton(onClick = { place.settings = true }, modifier = Modifier.testTag("settings")) { Text("Settings") }
+                            TextButton(onClick = { place.settings = true }, modifier = Modifier.testTag("settings")) { Text(tr("Settings")) }
                         }
-                        TextButton(onClick = session::lock, modifier = Modifier.testTag("lock")) { Text("Lock") }
+                        TextButton(onClick = session::lock, modifier = Modifier.testTag("lock")) { Text(tr("Lock")) }
                     }
                 },
             )
@@ -223,7 +223,7 @@ fun VaultScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.testTag("new-item"),
-                ) { Text("+  New item", fontWeight = FontWeight.Bold) }
+                ) { Text(tr("+  New item"), fontWeight = FontWeight.Bold) }
             }
         },
     ) { padding ->
@@ -232,7 +232,7 @@ fun VaultScreen(
             if (fields == null && state.screen == Screen.UNLOCKED) WaitingSave()
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (state.screen) {
-                    Screen.OPENING -> Message("Opening…")
+                    Screen.OPENING -> Message(tr("Opening…"))
                     Screen.NO_VAULT -> JoinStart(state, session)
                     Screen.JOINING -> JoinConfirm(state, session)
                     Screen.LOCKED -> Unlock(state, session, biometric, onUnlockWithBiometric, onRememberWithBiometric)
@@ -245,10 +245,10 @@ fun VaultScreen(
                         ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), session) }
                         ?: if (place.settings) SettingsScreen(state, session, place) else Items(state, session, place)
                     Screen.REMOVED -> Message(
-                        "This phone was removed from the vault",
-                        "Your other devices moved to a new key that this phone never received. What it already held stays readable here.",
+                        tr("This phone was removed from the vault"),
+                        tr("Your other devices moved to a new key that this phone never received. What it already held stays readable here."),
                     )
-                    Screen.UNREADABLE -> Message("The vault on this phone cannot be opened", state.unreadable ?: "")
+                    Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable ?: "")
                 }
                 state.busy?.let { Busy(it) }
             }
@@ -277,24 +277,26 @@ private fun WaitingSave() {
     val shown = waiting ?: return
     // Tags as resource ids: the autofill tests find this from outside.
     Column(Modifier.fillMaxWidth().padding(16.dp).semantics { testTagsAsResourceId = true }.testTag("waiting-save")) {
-        Text("A login from ${shown.from} is waiting to be saved", style = MaterialTheme.typography.titleMedium)
+        Text(tr("A login from {from} is waiting to be saved", "from" to shown.from), style = MaterialTheme.typography.titleMedium)
         Text(
-            "You chose Save, but Android did not open the save screen. The login is kept in this app's memory " +
-                "for up to ${PendingSave.KEPT_MILLIS / 60_000} minutes, and nowhere else.",
+            tr(
+                "You chose Save, but Android did not open the save screen. The login is kept in this app's memory for up to {minutes} minutes, and nowhere else.",
+                "minutes" to (PendingSave.KEPT_MILLIS / 60_000),
+            ),
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { context.startActivity(Intent(context, SaveActivity::class.java).putExtra(SaveActivity.SAVE, shown.id)) },
                 modifier = Modifier.testTag("waiting-save-open"),
-            ) { Text("Save it") }
+            ) { Text(tr("Save it")) }
             TextButton(
                 onClick = {
                     PendingSave.forget(shown.id)
                     waiting = null
                 },
                 modifier = Modifier.testTag("waiting-save-discard"),
-            ) { Text("Discard") }
+            ) { Text(tr("Discard")) }
         }
         HorizontalDivider()
     }
@@ -334,7 +336,7 @@ private fun JoinStart(state: UiState, session: VaultSession) {
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     // The camera is asked for only when the owner chooses to scan.
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scanning = true else session.tell("Without the camera, paste the invitation instead")
+        if (granted) scanning = true else session.tell(trText("Without the camera, paste the invitation instead"))
     }
     if (scanning) {
         ScanInvitation(
@@ -345,7 +347,7 @@ private fun JoinStart(state: UiState, session: VaultSession) {
             onCancel = { scanning = false },
             onFailed = {
                 scanning = false
-                session.tell("The camera could not be started · paste the invitation instead")
+                session.tell(trText("The camera could not be started · paste the invitation instead"))
             },
         )
         return
@@ -355,12 +357,12 @@ private fun JoinStart(state: UiState, session: VaultSession) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         BrandMark(44.dp)
-        Text("Join your vault", style = MaterialTheme.typography.headlineMedium)
+        Text(tr("Join your vault"), style = MaterialTheme.typography.headlineMedium)
         Text(
             if (hasCamera) {
-                "On your computer, open Devices, choose Invite a device, and pick a phone. Scan the QR code it shows, or paste the invitation here."
+                tr("On your computer, open Devices, choose Invite a device, and pick a phone. Scan the QR code it shows, or paste the invitation here.")
             } else {
-                "On your computer, open Devices, choose Invite a device, and pick a phone. Paste the invitation here."
+                tr("On your computer, open Devices, choose Invite a device, and pick a phone. Paste the invitation here.")
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -373,12 +375,12 @@ private fun JoinStart(state: UiState, session: VaultSession) {
                 },
                 enabled = state.busy == null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("join-scan"),
-            ) { Text("Scan the QR code") }
+            ) { Text(tr("Scan the QR code")) }
         }
         OutlinedTextField(
             value = invitation,
             onValueChange = { invitation = it },
-            label = { Text("Invitation") },
+            label = { Text(tr("Invitation")) },
             modifier = Modifier.fillMaxWidth().testTag("invitation"),
             minLines = 3,
             shape = MaterialTheme.shapes.medium,
@@ -388,7 +390,7 @@ private fun JoinStart(state: UiState, session: VaultSession) {
             onClick = { session.joinStart(invitation) },
             enabled = invitation.isNotBlank() && state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("join-continue"),
-        ) { Text("Continue") }
+        ) { Text(tr("Continue")) }
     }
 }
 
@@ -400,9 +402,9 @@ private fun JoinConfirm(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Compare the codes", style = MaterialTheme.typography.headlineMedium)
+        Text(tr("Compare the codes"), style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Your computer shows a code too. Continue only if they are identical.",
+            tr("Your computer shows a code too. Continue only if they are identical."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -418,22 +420,22 @@ private fun JoinConfirm(state: UiState, session: VaultSession) {
             )
         }
         Text(
-            "This phone's password: at least 12 characters. Your other devices keep their own.",
+            tr("This phone's password: at least 12 characters. Your other devices keep their own."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SecretField(password, { password = it }, "New password for this phone", "new-password")
-        SecretField(again, { again = it }, "The same again", "new-password-again")
+        SecretField(password, { password = it }, tr("New password for this phone"), "new-password")
+        SecretField(again, { again = it }, tr("The same again"), "new-password-again")
         Button(
             onClick = { session.joinFinish(password) },
             enabled = password.length >= 12 && password == again && state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("join-finish"),
-        ) { Text("Codes match · join") }
+        ) { Text(tr("Codes match · join")) }
         OutlinedButton(
             onClick = session::cancelJoin,
             enabled = state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        ) { Text("They differ") }
+        ) { Text(tr("They differ")) }
     }
 }
 
@@ -464,19 +466,21 @@ private fun PasswordChange(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SecretField(current, { current = it }, "Current password", "current-password")
-        SecretField(new, { new = it }, "New password, at least 12 characters", "new-password")
-        SecretField(again, { again = it }, "New password again", "new-password-again")
+        SecretField(current, { current = it }, tr("Current password"), "current-password")
+        SecretField(new, { new = it }, tr("New password, at least 12 characters"), "new-password")
+        SecretField(again, { again = it }, tr("New password again"), "new-password-again")
         when {
-            new.isNotEmpty() && !long -> "Use at least 12 characters"
-            again.isNotEmpty() && again != new -> "The two passwords differ"
+            new.isNotEmpty() && !long -> tr("Use at least 12 characters")
+            again.isNotEmpty() && again != new -> tr("The two passwords differ")
             else -> null
         }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("password-problem"))
         }
         Text(
-            "Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. " +
-                "Unlocking with a fingerprint is turned off, to be turned on again at the next unlock.",
+            tr(
+                "Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. " +
+                    "Unlocking with a fingerprint is turned off, to be turned on again at the next unlock.",
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -484,11 +488,11 @@ private fun PasswordChange(state: UiState, session: VaultSession) {
             onClick = { session.changePassword(current, new) },
             enabled = current.isNotEmpty() && long && again == new && state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("save-password"),
-        ) { Text("Change password") }
+        ) { Text(tr("Change password")) }
         OutlinedButton(
             onClick = session::closePasswordChange,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("cancel-password"),
-        ) { Text("Cancel") }
+        ) { Text(tr("Cancel")) }
     }
 }
 
@@ -517,13 +521,13 @@ internal fun Unlock(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BrandMark(72.dp)
-        Text("Vault locked", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.testTag("locked"))
+        Text(tr("Vault locked"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.testTag("locked"))
         Text(
-            "Enter this phone's password to open your vault.",
+            tr("Enter this phone's password to open your vault."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SecretField(password, { password = it }, "This phone's password", "password")
+        SecretField(password, { password = it }, tr("This phone's password"), "password")
         if (biometric.available && !biometric.enabled) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -531,7 +535,7 @@ internal fun Unlock(
                     onCheckedChange = { keepForFingerprint = it },
                     modifier = Modifier.testTag("remember-biometric"),
                 )
-                Text("Unlock with a fingerprint next time")
+                Text(tr("Unlock with a fingerprint next time"))
             }
         }
         Button(
@@ -545,12 +549,12 @@ internal fun Unlock(
             },
             enabled = password.isNotEmpty() && state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("unlock"),
-        ) { Text("Unlock", style = MaterialTheme.typography.labelLarge) }
+        ) { Text(tr("Unlock"), style = MaterialTheme.typography.labelLarge) }
         if (biometric.available && biometric.enabled) {
             OutlinedButton(
                 onClick = onUnlockWithBiometric,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("unlock-biometric"),
-            ) { Text("Use a fingerprint") }
+            ) { Text(tr("Use a fingerprint")) }
         }
         SyncLine(state.sync, session)
     }
@@ -579,6 +583,7 @@ private enum class ItemFilter(val label: String, val tag: String) {
 private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
     val query = place.query
     val filter = place.filter
+    val searchItemsDesc = tr("Search items")
     val allTags = remember(state.items) {
         val seen = linkedMapOf<String, String>()
         for (item in state.items) {
@@ -613,7 +618,7 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { place.query = it },
-                placeholder = { Text("Search ${state.items.size} items") },
+                placeholder = { Text(tr("Search {count} items", "count" to state.items.size)) },
                 singleLine = true,
                 shape = androidx.compose.foundation.shape.CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -621,14 +626,14 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                 ),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search items" }.testTag("search"),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = searchItemsDesc }.testTag("search"),
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ItemFilter.entries.forEach { choice ->
                     FilterChip(
                         selected = filter == choice,
                         onClick = { place.filter = choice },
-                        label = { Text(choice.label) },
+                        label = { Text(tr(choice.label)) },
                         shape = androidx.compose.foundation.shape.CircleShape,
                         modifier = Modifier.testTag(choice.tag),
                     )
@@ -660,11 +665,11 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            if (state.items.isEmpty()) "Nothing here yet" else if (filter == ItemFilter.ATTENTION && query.isBlank()) "Nothing needs attention" else "No match",
+                            if (state.items.isEmpty()) tr("Nothing here yet") else if (filter == ItemFilter.ATTENTION && query.isBlank()) tr("Nothing needs attention") else tr("No match"),
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            if (state.items.isEmpty()) "Add an item, or sync with your computer." else if (filter == ItemFilter.ATTENTION && query.isBlank()) "By what this checks: short, one kind of character, common, its own name, or shared." else "Try another word or filter.",
+                            if (state.items.isEmpty()) tr("Add an item, or sync with your computer.") else if (filter == ItemFilter.ATTENTION && query.isBlank()) tr("By what this checks: short, one kind of character, common, its own name, or shared.") else tr("Try another word or filter."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -685,24 +690,54 @@ private fun SettingsScreen(state: UiState, session: VaultSession, place: ListPla
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TextButton(onClick = { place.settings = false }, modifier = Modifier.testTag("back")) { Text("‹ All items") }
-        SectionLabel("Vault")
+        TextButton(onClick = { place.settings = false }, modifier = Modifier.testTag("back")) { Text(tr("‹ All items")) }
+        SectionLabel(tr("Vault"))
         CardRows(
             listOf(
-                { SettingRow("Recently deleted", "Bring back what any device deleted", Modifier.clickable(onClick = session::openDeleted).testTag("recently-deleted")) { Chevron() } },
-                { SettingRow("Import FIDO CXF", "Bring in logins, passkeys, cards, and IDs from a CXF JSON file", Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
-                { SettingRow("Export as FIDO CXF", "Save an unencrypted FIDO CXF 1.0 JSON copy", Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
-                { SettingRow("Change this phone's password", null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
+                { SettingRow(tr("Recently deleted"), tr("Bring back what any device deleted"), Modifier.clickable(onClick = session::openDeleted).testTag("recently-deleted")) { Chevron() } },
+                { SettingRow(tr("Import FIDO CXF"), tr("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
+                { SettingRow(tr("Export as FIDO CXF"), tr("Save an unencrypted FIDO CXF 1.0 JSON copy"), Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
+                { SettingRow(tr("Change this phone's password"), null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
                 { Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { SyncLine(state.sync, session) } },
             ),
         )
-        SectionLabel("Security")
-        CardRows(listOf({ StayUnlockedChoice() }))
-        SectionLabel("Filling and syncing")
+        SectionLabel(tr("Security"))
+        CardRows(listOf({ StayUnlockedChoice() }, { LanguageChoice() }))
+        SectionLabel(tr("Filling and syncing"))
         CardRows(listOf({ BackgroundSyncSwitch() }))
         AutofillOffer()
         OtherFieldChoice()
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun LanguageChoice() {
+    val context = LocalContext.current
+    var choosing by remember { mutableStateOf(false) }
+    val current = I18n.preference
+    val autoLabel = tr("Automatic (system)")
+    fun describe(choice: AppLanguage) = when (choice) {
+        AppLanguage.AUTO -> autoLabel
+        AppLanguage.EN -> "English"
+        AppLanguage.KO -> "한국어"
+    }
+    SettingRow(tr("Language")) {
+        Box {
+            TextButton(onClick = { choosing = true }, modifier = Modifier.testTag("app-language")) { Text(describe(current)) }
+            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                AppLanguage.entries.forEach { choice ->
+                    DropdownMenuItem(
+                        text = { Text(describe(choice)) },
+                        onClick = {
+                            I18n.set(context, choice)
+                            choosing = false
+                        },
+                        modifier = Modifier.testTag("app-language:${choice.code}"),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -716,14 +751,15 @@ private fun StayUnlockedChoice() {
     val context = LocalContext.current
     var minutes by remember { mutableIntStateOf(StayUnlocked.minutes(context)) }
     var choosing by remember { mutableStateOf(false) }
+    @Composable
     fun describe(choice: Int) = when {
-        choice == 0 -> "At once"
-        choice == 1 -> "After 1 minute"
-        choice == 60 -> "After 1 hour"
-        choice % 60 == 0 -> "After ${choice / 60} hours"
-        else -> "After $choice minutes"
+        choice == 0 -> tr("At once")
+        choice == 1 -> tr("After 1 minute")
+        choice == 60 -> tr("After 1 hour")
+        choice % 60 == 0 -> tr("After {hours} hours", "hours" to (choice / 60))
+        else -> tr("After {minutes} minutes", "minutes" to choice)
     }
-    SettingRow("Lock once the app is left or the screen is off") {
+    SettingRow(tr("Lock once the app is left or the screen is off")) {
         Box {
             TextButton(onClick = { choosing = true }, modifier = Modifier.testTag("stay-unlocked")) { Text(describe(minutes)) }
             DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
@@ -748,7 +784,7 @@ private fun StayUnlockedChoice() {
 private fun BackgroundSyncSwitch() {
     val context = LocalContext.current
     var on by remember { mutableStateOf(BackgroundSync.enabled(context)) }
-    SettingRow("Sync now and then while the app is closed") {
+    SettingRow(tr("Sync now and then while the app is closed")) {
         Switch(
             checked = on,
             onCheckedChange = {
@@ -774,8 +810,8 @@ private fun AutofillOffer() {
     CardRows(
         listOf({
             SettingRow(
-                "Fill logins in other apps",
-                "Choose this app as Android's autofill service",
+                tr("Fill logins in other apps"),
+                tr("Choose this app as Android's autofill service"),
                 Modifier.clickable {
                     context.startActivity(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:${context.packageName}")))
                 }.testTag("turn-on-autofill"),
@@ -805,20 +841,21 @@ private fun OtherFieldChoice() {
     Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Fill the ID and the password together, in apps that show them to autofill one at a time",
+                tr("Fill the ID and the password together, in apps that show them to autofill one at a time"),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
             TextButton(
                 onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                 modifier = Modifier.testTag("other-field"),
-            ) { Text(if (on) "On" else "Off") }
+            ) { Text(if (on) tr("On") else tr("Off")) }
         }
         if (!on) {
             Text(
-                "Turned on in Android's accessibility settings, as \"${context.getString(R.string.other_field_label)}\". " +
-                    "Android may first say the setting is restricted for an app installed from a file: " +
-                    "allow it in this app's App info, in the ⋮ menu.",
+                tr(
+                    "Turned on in Android's accessibility settings, as \"{label}\". Android may first say the setting is restricted for an app installed from a file: allow it in this app's App info, in the ⋮ menu.",
+                    "label" to context.getString(R.string.other_field_label),
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -836,23 +873,27 @@ private fun RowsChanged(session: VaultSession) {
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "Something in this vault's file was taken out or changed",
+                tr("Something in this vault's file was taken out or changed"),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             Text(
-                "Since this phone last wrote to it, something outside the app removed or changed records in the vault's file: " +
-                    "an item, an edit, or a device's keys. Your other devices send back what they have at the next sync.",
+                tr(
+                    "Since this phone last wrote to it, something outside the app removed or changed records in the vault's file: " +
+                        "an item, an edit, or a device's keys. Your other devices send back what they have at the next sync.",
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
-            TextButton(onClick = session::confirmRowsChanged, modifier = Modifier.testTag("rows-changed-ok")) { Text("I understand") }
+            TextButton(onClick = session::confirmRowsChanged, modifier = Modifier.testTag("rows-changed-ok")) { Text(tr("I understand")) }
         }
     }
 }
 
 @Composable
 private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> Unit) {
+    val attentionDesc = tr("Needs attention")
+    val favoriteDesc = tr("Favorite")
     Row(
         Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp).testTag("item:${item.title}"),
@@ -864,7 +905,7 @@ private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> U
             Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val below = if (item.kind == ItemKind.CARD) cardLine(item.brand, item.cardEnding) else loginLine(item.username, item.passkeys)
             if (item.conflict) {
-                Text("Needs a decision on your computer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(tr("Needs a decision on your computer"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else if (below.isNotEmpty()) {
                 Text(
                     below,
@@ -875,15 +916,15 @@ private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> U
                 )
             }
         }
-        if (needsAttention) Text("!", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { contentDescription = "Needs attention" }.testTag("attention:${item.title}"))
-        if (item.favorite) Text("★", color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { contentDescription = "Favorite" })
+        if (needsAttention) Text("!", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { contentDescription = attentionDesc }.testTag("attention:${item.title}"))
+        if (item.favorite) Text("★", color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { contentDescription = favoriteDesc })
     }
 }
 
 /** Copies one of an item's other fields, which is not shown. */
 @Composable
 private fun CopyField(detail: ItemDetail, name: String, session: VaultSession) {
-    TextButton(onClick = { session.copyField(detail.id, name) }, modifier = Modifier.testTag("copy-field:$name")) { Text("Copy") }
+    TextButton(onClick = { session.copyField(detail.id, name) }, modifier = Modifier.testTag("copy-field:$name")) { Text(tr("Copy")) }
 }
 
 /** A login as a list names it: its username, and its passkeys if it has any. */
@@ -892,14 +933,14 @@ internal fun loginLine(username: String, passkeys: UInt): String =
         username.takeIf { it.isNotEmpty() },
         when (passkeys) {
             0u -> null
-            1u -> "passkey"
-            else -> "$passkeys passkeys"
+            1u -> trText("passkey")
+            else -> trText("{count} passkeys", "count" to passkeys)
         },
     ).joinToString(" · ")
 
 /** A card as a list names it: its brand and the last four digits of its number, nothing else of it. */
 internal fun cardLine(brand: String?, ending: String?): String =
-    listOfNotNull(brand?.takeIf { it.isNotBlank() } ?: "Card", ending?.let { "•••• $it" }).joinToString(" ")
+    listOfNotNull(brand?.takeIf { it.isNotBlank() } ?: trText("Card"), ending?.let { "•••• $it" }).joinToString(" ")
 
 @Composable
 private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSession) {
@@ -911,7 +952,7 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TextButton(onClick = session::close, modifier = Modifier.testTag("back")) { Text("‹ All items") }
+        TextButton(onClick = session::close, modifier = Modifier.testTag("back")) { Text(tr("‹ All items")) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             ItemAvatar(detail.title, detail.kind, 56.dp)
             Text(detail.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -919,7 +960,7 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
         if (detail.conflict) {
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
                 Text(
-                    "Two devices changed this at once. Choose which version to keep on your computer.",
+                    tr("Two devices changed this at once. Choose which version to keep on your computer."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.padding(16.dp),
@@ -929,31 +970,31 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
         if (attention.isNotEmpty()) {
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.semantics(mergeDescendants = true) {}.testTag("attention-note")) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Worth changing this password", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    Text(tr("Worth changing this password"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
                     Text(attention.joinToString(" "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onTertiaryContainer)
                 }
             }
         }
         if (editable) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { session.startEdit(detail) }, modifier = Modifier.weight(1f).height(48.dp).testTag("edit")) { Text("Edit") }
-                OutlinedButton(onClick = { confirmingDelete = true }, modifier = Modifier.weight(1f).height(48.dp).testTag("delete")) { Text("Delete…") }
+                Button(onClick = { session.startEdit(detail) }, modifier = Modifier.weight(1f).height(48.dp).testTag("edit")) { Text(tr("Edit")) }
+                OutlinedButton(onClick = { confirmingDelete = true }, modifier = Modifier.weight(1f).height(48.dp).testTag("delete")) { Text(tr("Delete…")) }
             }
         }
         // A card's own fields: its number by its last four digits only, and
         // the number and code copied rather than shown, as on the computer.
         detail.card?.let { card ->
             if (card.cardholder.isNotEmpty()) {
-                Field("Cardholder name", card.cardholder, "card-cardholder") { CopyField(detail, "Cardholder name", session) }
+                Field(tr("Cardholder name"), card.cardholder, "card-cardholder") { CopyField(detail, "Cardholder name", session) }
             }
             if (card.hasNumber) {
-                Field("Number", card.numberEnding?.let { "•••• $it" } ?: "••••••••", "card-number") { CopyField(detail, "Number", session) }
+                Field(tr("Number"), card.numberEnding?.let { "•••• $it" } ?: "••••••••", "card-number") { CopyField(detail, "Number", session) }
             }
             if (card.expiryMonth.isNotEmpty() || card.expiryYear.isNotEmpty()) {
-                Field("Expires", "${card.expiryMonth.ifEmpty { "--" }} / ${card.expiryYear.ifEmpty { "----" }}", "card-expiry")
+                Field(tr("Expires"), "${card.expiryMonth.ifEmpty { "--" }} / ${card.expiryYear.ifEmpty { "----" }}", "card-expiry")
             }
-            if (card.hasSecurityCode) Field("Security code", "•••", "card-code") { CopyField(detail, "Security code", session) }
-            if (card.brand.isNotEmpty()) Field("Brand", card.brand, "card-brand")
+            if (card.hasSecurityCode) Field(tr("Security code"), "•••", "card-code") { CopyField(detail, "Security code", session) }
+            if (card.brand.isNotEmpty()) Field(tr("Brand"), card.brand, "card-brand")
         }
         // An identity's own fields: non-secret fields shown with copy, and
         // government ID numbers masked and copied on demand.
@@ -963,43 +1004,43 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                 .joinToString(" ")
             if (name.isNotEmpty()) {
                 val copyTarget = if (identity.firstName.isNotEmpty()) "First name" else "Last name"
-                Field("Name", name, "identity-name") { CopyField(detail, copyTarget, session) }
+                Field(tr("Name"), name, "identity-name") { CopyField(detail, copyTarget, session) }
             }
-            if (identity.company.isNotEmpty()) Field("Company", identity.company, "identity-company") { CopyField(detail, "Company", session) }
-            if (identity.email.isNotEmpty()) Field("Email", identity.email, "identity-email") { CopyField(detail, "Email", session) }
-            if (identity.phone.isNotEmpty()) Field("Phone", identity.phone, "identity-phone") { CopyField(detail, "Phone", session) }
+            if (identity.company.isNotEmpty()) Field(tr("Company"), identity.company, "identity-company") { CopyField(detail, "Company", session) }
+            if (identity.email.isNotEmpty()) Field(tr("Email"), identity.email, "identity-email") { CopyField(detail, "Email", session) }
+            if (identity.phone.isNotEmpty()) Field(tr("Phone"), identity.phone, "identity-phone") { CopyField(detail, "Phone", session) }
             val cityLine = listOf(identity.city, identity.state, identity.postalCode).filter { it.isNotEmpty() }.joinToString(", ")
             val address = listOf(identity.address1, identity.address2, identity.address3, cityLine, identity.country)
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ")
             if (address.isNotEmpty()) {
                 val copyTarget = if (identity.address1.isNotEmpty()) "Address line 1" else "Postal code"
-                Field("Address", address, "identity-address") { CopyField(detail, copyTarget, session) }
+                Field(tr("Address"), address, "identity-address") { CopyField(detail, copyTarget, session) }
             }
-            if (identity.hasSsn) Field("Social security number", "••••••••", "identity-ssn") { CopyField(detail, "Social security number", session) }
-            if (identity.hasPassportNumber) Field("Passport number", "••••••••", "identity-passport") { CopyField(detail, "Passport number", session) }
-            if (identity.hasLicenseNumber) Field("License number", "••••••••", "identity-license") { CopyField(detail, "License number", session) }
+            if (identity.hasSsn) Field(tr("Social security number"), "••••••••", "identity-ssn") { CopyField(detail, "Social security number", session) }
+            if (identity.hasPassportNumber) Field(tr("Passport number"), "••••••••", "identity-passport") { CopyField(detail, "Passport number", session) }
+            if (identity.hasLicenseNumber) Field(tr("License number"), "••••••••", "identity-license") { CopyField(detail, "License number", session) }
         }
         if (detail.username.isNotEmpty()) {
-            Field("Username", detail.username, "detail-username") {
-                TextButton(onClick = { session.copyUsername(detail) }) { Text("Copy") }
+            Field(tr("Username"), detail.username, "detail-username") {
+                TextButton(onClick = { session.copyUsername(detail) }) { Text(tr("Copy")) }
             }
         }
         if (detail.hasPassword) {
-            Field("Password", "••••••••••") {
-                TextButton(onClick = { session.copyPassword(detail.id) }, modifier = Modifier.testTag("copy-password")) { Text("Copy") }
+            Field(tr("Password"), "••••••••••") {
+                TextButton(onClick = { session.copyPassword(detail.id) }, modifier = Modifier.testTag("copy-password")) { Text(tr("Copy")) }
             }
         }
         if (detail.hasOneTimeCode) {
             OneTimeCodeField(detail.id, detail.revision, session)
         }
-        if (detail.url.isNotEmpty()) Field("Website", detail.url)
+        if (detail.url.isNotEmpty()) Field(tr("Website"), detail.url)
         // A login's passkeys, by site and account; never a key.
         for (passkey in detail.passkeys) {
-            Field("Passkey for ${passkey.rpId}", passkeyAccount(passkey), "passkey:${passkey.rpId}") {
+            Field(tr("Passkey for {rpId}", "rpId" to passkey.rpId), passkeyAccount(passkey), "passkey:${passkey.rpId}") {
                 if (!detail.conflict) {
                     TextButton(onClick = { removing = passkey }, modifier = Modifier.testTag("remove-passkey:${passkey.rpId}")) {
-                        Text("Remove")
+                        Text(tr("Remove"))
                     }
                 }
             }
@@ -1009,21 +1050,21 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
         for (name in detail.fields) {
             Field(name, "••••••••", "field:$name") {
                 TextButton(onClick = { session.copyField(detail.id, name) }, modifier = Modifier.testTag("copy-field:$name")) {
-                    Text("Copy")
+                    Text(tr("Copy"))
                 }
             }
         }
-        if (detail.tags.isNotEmpty()) Field("Tags", detail.tags.joinToString(", ") { "#$it" }, "detail-tags")
-        if (detail.notes.isNotEmpty()) Field("Notes", detail.notes, "detail-notes")
+        if (detail.tags.isNotEmpty()) Field(tr("Tags"), detail.tags.joinToString(", ") { "#$it" }, "detail-tags")
+        if (detail.notes.isNotEmpty()) Field(tr("Notes"), detail.notes, "detail-notes")
         TextButton(onClick = { session.openHistory(detail) }, modifier = Modifier.testTag("history")) {
-            Text("History: every version, and which device made it")
+            Text(tr("History: every version, and which device made it"))
         }
     }
     if (confirmingDelete) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
-            title = { Text("Delete ${detail.title}?") },
-            text = { Text("It is deleted on all your devices. Its earlier versions stay in the vault's history and in backups.") },
+            title = { Text(tr("Delete {title}?", "title" to detail.title)) },
+            text = { Text(tr("It is deleted on all your devices. Its earlier versions stay in the vault's history and in backups.")) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1031,21 +1072,23 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                         session.delete(detail)
                     },
                     modifier = Modifier.testTag("confirm-delete"),
-                ) { Text("Delete") }
+                ) { Text(tr("Delete")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingDelete = false }, modifier = Modifier.testTag("keep")) { Text("Keep") }
+                TextButton(onClick = { confirmingDelete = false }, modifier = Modifier.testTag("keep")) { Text(tr("Keep")) }
             },
         )
     }
     removing?.let { passkey ->
         AlertDialog(
             onDismissRequest = { removing = null },
-            title = { Text("Remove this passkey?") },
+            title = { Text(tr("Remove this passkey?")) },
             text = {
                 Text(
-                    "It is removed on all your devices, and you will no longer sign in to ${passkey.rpId} with it. " +
-                        "Its key stays in this item's history and in backups.",
+                    tr(
+                        "It is removed on all your devices, and you will no longer sign in to {rpId} with it. Its key stays in this item's history and in backups.",
+                        "rpId" to passkey.rpId,
+                    ),
                 )
             },
             confirmButton = {
@@ -1055,10 +1098,10 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                         session.removePasskey(detail, passkey)
                     },
                     modifier = Modifier.testTag("confirm-remove-passkey"),
-                ) { Text("Remove") }
+                ) { Text(tr("Remove")) }
             },
             dismissButton = {
-                TextButton(onClick = { removing = null }, modifier = Modifier.testTag("keep")) { Text("Keep") }
+                TextButton(onClick = { removing = null }, modifier = Modifier.testTag("keep")) { Text(tr("Keep")) }
             },
         )
     }
@@ -1067,13 +1110,13 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
 /** The account a passkey is for, and when it was made, if that is known. */
 private fun passkeyAccount(passkey: PasskeyDetail): String {
     val account = when {
-        passkey.userName.isEmpty() -> "No account name"
+        passkey.userName.isEmpty() -> trText("No account name")
         passkey.userDisplayName.isNotEmpty() && passkey.userDisplayName != passkey.userName -> "${passkey.userName} (${passkey.userDisplayName})"
         else -> passkey.userName
     }
     if (passkey.createdAt == 0uL) return account
     val made = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(passkey.createdAt.toLong() * 1000))
-    return "$account · made $made"
+    return trText("{account} · made {date}", "account" to account, "date" to made)
 }
 
 /** Whether a phone restores items of [kind]: all kinds, when not in conflict. */
@@ -1085,11 +1128,11 @@ private fun savedTime(seconds: ULong): String =
         .format(java.util.Date(seconds.toLong() * 1000))
 
 private fun said(version: HistoryEntry): String = when {
-    version.deleted -> "Deleted the item"
-    version.first -> "Made the item"
-    version.merged -> "Settled a conflict between versions"
-    version.changed.isNotEmpty() -> "Changed ${version.changed.joinToString(", ")}"
-    else -> "Saved without a change"
+    version.deleted -> trText("Deleted the item")
+    version.first -> trText("Made the item")
+    version.merged -> trText("Settled a conflict between versions")
+    version.changed.isNotEmpty() -> trText("Changed {fields}", "fields" to version.changed.joinToString(", "))
+    else -> trText("Saved without a change")
 }
 
 /** An item's versions, newest first; one that is not current can be brought back. */
@@ -1106,14 +1149,14 @@ private fun HistoryList(history: History, session: VaultSession) {
         item {
             TextButton(onClick = session::closeHistory, modifier = Modifier.testTag("back")) { Text("‹ ${history.detail.title}") }
             Text(
-                "Newest first. Restoring a version makes it the newest; the others stay. Each time is by the clock of the device that saved the version; versions saved before times were kept have none.",
+                tr("Newest first. Restoring a version makes it the newest; the others stay. Each time is by the clock of the device that saved the version; versions saved before times were kept have none."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
             if (!restorable) {
                 Text(
-                    "Items in conflict are restored on your computer.",
+                    tr("Items in conflict are restored on your computer."),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).testTag("restore-elsewhere"),
                 )
@@ -1124,12 +1167,12 @@ private fun HistoryList(history: History, session: VaultSession) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            if (version.thisDevice) "This phone" else "Device ${version.device}",
+                            if (version.thisDevice) tr("This phone") else tr("Device {device}", "device" to version.device),
                             style = MaterialTheme.typography.titleSmall,
                         )
                         if (version.current) {
                             Text(
-                                "CURRENT",
+                                tr("CURRENT"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier
@@ -1139,7 +1182,7 @@ private fun HistoryList(history: History, session: VaultSession) {
                         }
                     }
                     Text(
-                        version.savedAt?.let(::savedTime) ?: "Time not recorded",
+                        version.savedAt?.let(::savedTime) ?: tr("Time not recorded"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("time-$index"),
@@ -1160,7 +1203,7 @@ private fun HistoryList(history: History, session: VaultSession) {
                         OutlinedButton(
                             onClick = { confirming = version },
                             modifier = Modifier.padding(top = 8.dp).testTag("restore-$index"),
-                        ) { Text("Restore this version…") }
+                        ) { Text(tr("Restore this version…")) }
                     }
                 }
             }
@@ -1169,8 +1212,8 @@ private fun HistoryList(history: History, session: VaultSession) {
     confirming?.let { version ->
         AlertDialog(
             onDismissRequest = { confirming = null },
-            title = { Text("Restore this version?") },
-            text = { Text("It becomes the newest version on all your devices. The current one stays in the history.") },
+            title = { Text(tr("Restore this version?")) },
+            text = { Text(tr("It becomes the newest version on all your devices. The current one stays in the history.")) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1178,10 +1221,10 @@ private fun HistoryList(history: History, session: VaultSession) {
                         session.restoreVersion(version)
                     },
                     modifier = Modifier.testTag("confirm-restore"),
-                ) { Text("Restore") }
+                ) { Text(tr("Restore")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirming = null }, modifier = Modifier.testTag("keep")) { Text("Keep the current") }
+                TextButton(onClick = { confirming = null }, modifier = Modifier.testTag("keep")) { Text(tr("Keep the current")) }
             },
         )
     }
@@ -1199,12 +1242,12 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
         item {
-            TextButton(onClick = session::closeDeleted, modifier = Modifier.testTag("back")) { Text("‹ Settings") }
+            TextButton(onClick = session::closeDeleted, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
             Text(
                 if (deleted.isEmpty()) {
-                    "Nothing has been deleted."
+                    tr("Nothing has been deleted.")
                 } else {
-                    "Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted."
+                    tr("Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1214,7 +1257,7 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                 OutlinedButton(
                     onClick = { confirmingEmpty = true },
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).testTag("empty-trash"),
-                ) { Text("Empty trash…") }
+                ) { Text(tr("Empty trash…")) }
             }
         }
         items(deleted, key = { it.id }) { entry ->
@@ -1227,8 +1270,11 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                             Text(it.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            "Deleted on " + (if (entry.thisDevice) "this phone" else "device ${entry.device}") +
-                                (entry.deletedAt?.let { " · " + savedTime(it) } ?: ""),
+                            tr(
+                                "Deleted on {where}{time}",
+                                "where" to (if (entry.thisDevice) tr("this phone") else tr("device {device}", "device" to entry.device)),
+                                "time" to (entry.deletedAt?.let { " · " + savedTime(it) } ?: ""),
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1240,14 +1286,14 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                                 OutlinedButton(
                                     onClick = { session.restoreDeleted(entry) },
                                     modifier = Modifier.testTag("restore:${entry.title}"),
-                                ) { Text("Restore") }
+                                ) { Text(tr("Restore")) }
                             } else {
-                                Text("Identities are restored on your computer.", style = MaterialTheme.typography.bodySmall)
+                                Text(tr("Identities are restored on your computer."), style = MaterialTheme.typography.bodySmall)
                             }
                             TextButton(
                                 onClick = { confirmingDismiss = entry },
                                 modifier = Modifier.testTag("dismiss-deleted:${entry.title}"),
-                            ) { Text("Remove") }
+                            ) { Text(tr("Remove")) }
                         }
                     }
                 }
@@ -1257,8 +1303,8 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
     confirmingDismiss?.let { entry ->
         AlertDialog(
             onDismissRequest = { confirmingDismiss = null },
-            title = { Text("Remove from Recently deleted?") },
-            text = { Text("Remove ${entry.title} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.") },
+            title = { Text(tr("Remove from Recently deleted?")) },
+            text = { Text(tr("Remove {title} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", "title" to entry.title)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1266,18 +1312,26 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                         session.dismissDeleted(entry)
                     },
                     modifier = Modifier.testTag("confirm-dismiss-deleted"),
-                ) { Text("Remove") }
+                ) { Text(tr("Remove")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingDismiss = null }) { Text("Keep") }
+                TextButton(onClick = { confirmingDismiss = null }) { Text(tr("Keep")) }
             },
         )
     }
     if (confirmingEmpty) {
         AlertDialog(
             onDismissRequest = { confirmingEmpty = false },
-            title = { Text("Empty Recently deleted?") },
-            text = { Text("Remove all ${deleted.size} ${if (deleted.size == 1) "item" else "items"} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.") },
+            title = { Text(tr("Empty Recently deleted?")) },
+            text = {
+                Text(
+                    if (deleted.size == 1) {
+                        tr("Remove all {count} item from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", "count" to deleted.size)
+                    } else {
+                        tr("Remove all {count} items from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", "count" to deleted.size)
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1285,30 +1339,21 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                         session.emptyTrash()
                     },
                     modifier = Modifier.testTag("confirm-empty-trash"),
-                ) { Text("Empty trash") }
+                ) { Text(tr("Empty trash")) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingEmpty = false }) { Text("Keep") }
+                TextButton(onClick = { confirmingEmpty = false }) { Text(tr("Keep")) }
             },
         )
     }
 }
 
-private fun describeCxfKinds(logins: UInt, notes: UInt, cards: UInt, identities: UInt): String =
-    listOf(
-        logins to "login",
-        notes to "secure note",
-        cards to "card",
-        identities to "identity",
-    )
-        .filter { (count, _) -> count > 0u }
-        .joinToString(", ") { (count, label) ->
-            when {
-                label == "identity" && count != 1u -> "$count identities"
-                count == 1u -> "$count $label"
-                else -> "$count ${label}s"
-            }
-        }
+private fun describeCxfKinds(logins: UInt, notes: UInt, cards: UInt, identities: UInt): String = buildList {
+    if (logins > 0u) add(if (logins == 1u) trText("{count} login", "count" to logins) else trText("{count} logins", "count" to logins))
+    if (notes > 0u) add(if (notes == 1u) trText("{count} secure note", "count" to notes) else trText("{count} secure notes", "count" to notes))
+    if (cards > 0u) add(if (cards == 1u) trText("{count} card", "count" to cards) else trText("{count} cards", "count" to cards))
+    if (identities > 0u) add(if (identities == 1u) trText("{count} identity", "count" to identities) else trText("{count} identities", "count" to identities))
+}.joinToString(", ")
 
 @Composable
 private fun CxfImportScreen(state: UiState, session: VaultSession) {
@@ -1324,11 +1369,11 @@ private fun CxfImportScreen(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TextButton(onClick = session::closeCxfImport, modifier = Modifier.testTag("back")) { Text("‹ Settings") }
+        TextButton(onClick = session::closeCxfImport, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
         val preview = state.importPreview
         if (preview == null) {
             Text(
-                "Choose a FIDO Credential Exchange (CXF 1.0) JSON file exported from another password manager. It is read on this phone and nothing is added until you confirm.",
+                tr("Choose a FIDO Credential Exchange (CXF 1.0) JSON file exported from another password manager. It is read on this phone and nothing is added until you confirm."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1339,25 +1384,29 @@ private fun CxfImportScreen(state: UiState, session: VaultSession) {
                 },
                 enabled = state.busy == null,
                 modifier = Modifier.fillMaxWidth().testTag("choose-cxf-import"),
-            ) { Text("Choose FIDO CXF file") }
+            ) { Text(tr("Choose FIDO CXF file")) }
         } else {
             val kinds = describeCxfKinds(preview.logins, preview.notes, preview.cards, preview.identities)
             val passkeySuffix = if (preview.passkeys > 0u) {
-                " · ${preview.passkeys} ${if (preview.passkeys == 1u) "passkey" else "passkeys"}"
+                if (preview.passkeys == 1u) tr(" · {count} passkey", "count" to preview.passkeys) else tr(" · {count} passkeys", "count" to preview.passkeys)
             } else {
                 ""
             }
+            val itemsLabel = if (preview.items == 1u) tr("{count} item", "count" to preview.items) else tr("{count} items", "count" to preview.items)
             Card(Modifier.fillMaxWidth().testTag("cxf-import-summary")) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(preview.file, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${preview.items} ${if (preview.items == 1u) "item" else "items"} to add" +
-                            (if (kinds.isNotEmpty()) ": $kinds" else "") + passkeySuffix,
+                        tr("{items} to add{kinds}{passkeys}", "items" to itemsLabel, "kinds" to (if (kinds.isNotEmpty()) ": $kinds" else ""), "passkeys" to passkeySuffix),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (preview.already > 0u) {
                         Text(
-                            "${preview.already} ${if (preview.already == 1u) "looks like an item" else "look like items"} already in your vault (same website and username). They are added all the same.",
+                            if (preview.already == 1u) {
+                                tr("{count} looks like an item already in your vault (same website and username). They are added all the same.", "count" to preview.already)
+                            } else {
+                                tr("{count} look like items already in your vault (same website and username). They are added all the same.", "count" to preview.already)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1365,20 +1414,24 @@ private fun CxfImportScreen(state: UiState, session: VaultSession) {
                     if (preview.warnings.isNotEmpty()) {
                         HorizontalDivider()
                         Text(
-                            "${preview.warnings.size} ${if (preview.warnings.size == 1) "entry was" else "entries were"} skipped:",
+                            if (preview.warnings.size == 1) {
+                                tr("{count} entry was skipped:", "count" to preview.warnings.size)
+                            } else {
+                                tr("{count} entries were skipped:", "count" to preview.warnings.size)
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         preview.warnings.take(20).forEach { warning ->
                             Text(
-                                "Entry ${warning.row}: ${warning.message}",
+                                tr("Entry {row}: {message}", "row" to warning.row, "message" to warning.message),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (preview.warnings.size > 20) {
                             Text(
-                                "and ${preview.warnings.size - 20} more",
+                                tr("and {count} more", "count" to (preview.warnings.size - 20)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1387,7 +1440,7 @@ private fun CxfImportScreen(state: UiState, session: VaultSession) {
                 }
             }
             Text(
-                "The export holds your secrets unencrypted. After importing, delete the file and empty your phone's trash.",
+                tr("The export holds your secrets unencrypted. After importing, delete the file and empty your phone's trash."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1395,12 +1448,12 @@ private fun CxfImportScreen(state: UiState, session: VaultSession) {
                 onClick = session::confirmCxfImport,
                 enabled = state.busy == null,
                 modifier = Modifier.fillMaxWidth().testTag("confirm-cxf-import"),
-            ) { Text("Add ${preview.items} ${if (preview.items == 1u) "item" else "items"}") }
+            ) { Text(tr("Add {items}", "items" to itemsLabel)) }
             OutlinedButton(
                 onClick = session::cancelCxfImportPreview,
                 enabled = state.busy == null,
                 modifier = Modifier.fillMaxWidth().testTag("cancel-cxf-import"),
-            ) { Text("Choose another file") }
+            ) { Text(tr("Choose another file")) }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -1418,7 +1471,7 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TextButton(onClick = session::closeCxfExport, modifier = Modifier.testTag("back")) { Text("‹ Settings") }
+        TextButton(onClick = session::closeCxfExport, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
         Surface(
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.errorContainer,
@@ -1426,19 +1479,19 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Unencrypted file",
+                    tr("Unencrypted file"),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    "FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete the file and empty the trash.",
+                    tr("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete the file and empty the trash."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
             }
         }
         Text(
-            "Exports all live items (excluding Recently deleted) directly from native storage. For encrypted backups with history, use Back up on your computer.",
+            tr("Exports all live items (excluding Recently deleted) directly from native storage. For encrypted backups with history, use Back up on your computer."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1452,12 +1505,12 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
                 enabled = state.busy == null,
                 modifier = Modifier.testTag("export-include-passkeys"),
             )
-            Text("Include passkey private keys", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("Include passkey private keys"), style = MaterialTheme.typography.bodyMedium)
         }
         OutlinedTextField(
             value = password,
             onValueChange = { password = it },
-            label = { Text("Confirm this phone's password") },
+            label = { Text(tr("Confirm this phone's password")) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -1467,16 +1520,16 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
         state.lastExport?.let { exported ->
             val kinds = describeCxfKinds(exported.logins, exported.notes, exported.cards, exported.identities)
             val passkeyDetail = when {
-                exported.passkeys > 0u -> " · ${exported.passkeys} ${if (exported.passkeys == 1u) "passkey" else "passkeys"}"
-                exported.skippedPasskeys > 0u -> " · ${exported.skippedPasskeys} ${if (exported.skippedPasskeys == 1u) "passkey" else "passkeys"} omitted"
+                exported.passkeys > 0u -> if (exported.passkeys == 1u) tr(" · {count} passkey", "count" to exported.passkeys) else tr(" · {count} passkeys", "count" to exported.passkeys)
+                exported.skippedPasskeys > 0u -> if (exported.skippedPasskeys == 1u) tr(" · {count} passkey omitted", "count" to exported.skippedPasskeys) else tr(" · {count} passkeys omitted", "count" to exported.skippedPasskeys)
                 else -> ""
             }
+            val itemsLabel = if (exported.items == 1u) tr("{count} item", "count" to exported.items) else tr("{count} items", "count" to exported.items)
             Card(Modifier.fillMaxWidth().testTag("cxf-export-summary")) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Exported as FIDO CXF", style = MaterialTheme.typography.titleSmall)
+                    Text(tr("Exported as FIDO CXF"), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "${exported.items} ${if (exported.items == 1u) "item" else "items"}" +
-                            (if (kinds.isNotEmpty()) ": $kinds" else "") + passkeyDetail,
+                        itemsLabel + (if (kinds.isNotEmpty()) ": $kinds" else "") + passkeyDetail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1493,7 +1546,7 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
             },
             enabled = password.isNotEmpty() && state.busy == null,
             modifier = Modifier.fillMaxWidth().testTag("start-cxf-export"),
-        ) { Text(if (state.lastExport != null) "Export another copy" else "Choose where to export") }
+        ) { Text(if (state.lastExport != null) tr("Export another copy") else tr("Choose where to export")) }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -1678,7 +1731,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
     var scanningTotp by remember { mutableStateOf(false) }
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scanningTotp = true else session.tell("Without the camera, paste the secret or otpauth:// URI instead")
+        if (granted) scanningTotp = true else session.tell(trText("Without the camera, paste the secret or otpauth:// URI instead"))
     }
     BackHandler {
         if (scanningTotp) scanningTotp = false else session.closeEditor()
@@ -1689,12 +1742,12 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                 fields.code = uri
                 fields.removeCode = false
                 scanningTotp = false
-                session.tell("2FA QR code scanned · save to apply")
+                session.tell(trText("2FA QR code scanned · save to apply"))
             },
             onCancel = { scanningTotp = false },
             onFailed = {
                 scanningTotp = false
-                session.tell("The camera could not be started · paste the secret instead")
+                session.tell(trText("The camera could not be started · paste the secret instead"))
             },
         )
         return
@@ -1712,13 +1765,15 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                     .testTag("changed-elsewhere"),
             ) {
                 Text(
-                    "Another device changed this item while you edited it",
+                    tr("Another device changed this item while you edited it"),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    "It changed its ${changedElsewhere.joinToString(", ")}. What you typed is kept, on top of the item as it is " +
-                        "now; nothing is saved until you save.",
+                    tr(
+                        "It changed its {fields}. What you typed is kept, on top of the item as it is now; nothing is saved until you save.",
+                        "fields" to changedElsewhere.joinToString(", "),
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
@@ -1728,44 +1783,44 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             FilterChip(
                 selected = fields.kind == ItemKind.LOGIN,
                 onClick = { fields.kind = ItemKind.LOGIN },
-                label = { Text("Login") },
+                label = { Text(tr("Login")) },
                 modifier = Modifier.testTag("kind-login"),
             )
             FilterChip(
                 selected = fields.kind == ItemKind.SECURE_NOTE,
                 onClick = { fields.kind = ItemKind.SECURE_NOTE },
-                label = { Text("Secure note") },
+                label = { Text(tr("Secure note")) },
                 modifier = Modifier.testTag("kind-note"),
             )
             FilterChip(
                 selected = fields.kind == ItemKind.CARD,
                 onClick = { fields.kind = ItemKind.CARD },
-                label = { Text("Card") },
+                label = { Text(tr("Card")) },
                 modifier = Modifier.testTag("kind-card"),
             )
             FilterChip(
                 selected = fields.kind == ItemKind.IDENTITY,
                 onClick = { fields.kind = ItemKind.IDENTITY },
-                label = { Text("Identity") },
+                label = { Text(tr("Identity")) },
                 modifier = Modifier.testTag("kind-identity"),
             )
         }
-        EditField(fields.title, { fields.title = it }, "Title", "edit-title")
+        EditField(fields.title, { fields.title = it }, tr("Title"), "edit-title")
         if (fields.kind == ItemKind.LOGIN) {
-            EditField(fields.username, { fields.username = it }, "Username", "edit-username")
-            EditField(fields.url, { fields.url = it }, "Website", "edit-url", keyboard = KeyboardType.Uri)
+            EditField(fields.username, { fields.username = it }, tr("Username"), "edit-username")
+            EditField(fields.url, { fields.url = it }, tr("Website"), "edit-url", keyboard = KeyboardType.Uri)
             OutlinedTextField(
                 value = fields.password,
                 onValueChange = {
                     fields.password = it
                     fields.made = false
                 },
-                label = { Text("Password") },
-                placeholder = { if (detail?.hasPassword == true) Text("Unchanged") },
+                label = { Text(tr("Password")) },
+                placeholder = { if (detail?.hasPassword == true) Text(tr("Unchanged")) },
                 supportingText = {
                     when {
-                        fields.made -> Text("Made for this item with the generator's choice. Type over it, or clear it.", modifier = Modifier.testTag("password-made"))
-                        detail?.hasPassword == true -> Text("Left blank, the password stays as it is")
+                        fields.made -> Text(tr("Made for this item with the generator's choice. Type over it, or clear it."), modifier = Modifier.testTag("password-made"))
+                        detail?.hasPassword == true -> Text(tr("Left blank, the password stays as it is"))
                     }
                 },
                 singleLine = true,
@@ -1781,13 +1836,13 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { fields.showPassword = !fields.showPassword }, modifier = Modifier.testTag("show-password")) {
-                    Text(if (fields.showPassword) "Hide" else "Show")
+                    Text(if (fields.showPassword) tr("Hide") else tr("Show"))
                 }
-                TextButton(onClick = ::generate, modifier = Modifier.testTag("generate")) { Text("Generate") }
+                TextButton(onClick = ::generate, modifier = Modifier.testTag("generate")) { Text(tr("Generate")) }
                 TextButton(
                     onClick = { fields.generatorOpen = !fields.generatorOpen },
                     modifier = Modifier.testTag("generator-open"),
-                ) { Text(if (fields.generatorOpen) "Close options" else "Options") }
+                ) { Text(if (fields.generatorOpen) tr("Close options") else tr("Options")) }
                 TextButton(
                     onClick = {
                         fields.password = ""
@@ -1795,7 +1850,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                     },
                     enabled = fields.password.isNotEmpty(),
                     modifier = Modifier.testTag("clear-password"),
-                ) { Text("Clear") }
+                ) { Text(tr("Clear")) }
             }
             if (fields.generatorOpen) {
                 // Each change makes the password again with it.
@@ -1809,9 +1864,9 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             OutlinedTextField(
                 value = fields.code,
                 onValueChange = { fields.code = it },
-                label = { Text("One-time code secret") },
-                placeholder = { Text(if (detail?.hasOneTimeCode == true) "Unchanged" else "Base32 secret or otpauth:// URI (optional)") },
-                supportingText = { if (detail?.hasOneTimeCode == true) Text("Left blank, the one-time code stays as it is") },
+                label = { Text(tr("One-time code secret")) },
+                placeholder = { Text(if (detail?.hasOneTimeCode == true) tr("Unchanged") else tr("Base32 secret or otpauth:// URI (optional)")) },
+                supportingText = { if (detail?.hasOneTimeCode == true) Text(tr("Left blank, the one-time code stays as it is")) },
                 singleLine = true,
                 enabled = !fields.removeCode,
                 visualTransformation = PasswordVisualTransformation(),
@@ -1824,7 +1879,7 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                         if (allowed) scanningTotp = true else askCamera.launch(Manifest.permission.CAMERA)
                     },
                     modifier = Modifier.testTag("scan-totp-qr"),
-                ) { Text("Scan 2FA QR code") }
+                ) { Text(tr("Scan 2FA QR code")) }
             }
             if (detail?.hasOneTimeCode == true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1833,25 +1888,25 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                         onCheckedChange = { fields.removeCode = it },
                         modifier = Modifier.testTag("remove-code"),
                     )
-                    Text("Remove the one-time code")
+                    Text(tr("Remove the one-time code"))
                 }
             }
         }
         if (fields.kind == ItemKind.CARD) CardEditor(fields, detail)
         if (fields.kind == ItemKind.IDENTITY) IdentityEditor(fields, detail)
         CustomFieldsEditor(fields)
-        EditField(fields.tagsText, { fields.tagsText = it }, "Tags (comma-separated)", "edit-tags")
+        EditField(fields.tagsText, { fields.tagsText = it }, tr("Tags (comma-separated)"), "edit-tags")
         OutlinedTextField(
             value = fields.notes,
             onValueChange = { fields.notes = it },
-            label = { Text("Notes") },
+            label = { Text(tr("Notes")) },
             minLines = if (fields.kind == ItemKind.SECURE_NOTE) 6 else 3,
             modifier = Modifier.fillMaxWidth().testTag("edit-notes"),
         )
         Card {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = fields.favorite, onCheckedChange = { fields.favorite = it }, modifier = Modifier.testTag("edit-favorite"))
-                Text("Favorite", style = MaterialTheme.typography.bodyLarge)
+                Text(tr("Favorite"), style = MaterialTheme.typography.bodyLarge)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -1866,11 +1921,11 @@ private fun CustomFieldsEditor(fields: EditorFields) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Custom fields", style = MaterialTheme.typography.titleSmall)
+        Text(tr("Custom fields"), style = MaterialTheme.typography.titleSmall)
         TextButton(
             onClick = { fields.addCustomField() },
             modifier = Modifier.testTag("add-custom-field"),
-        ) { Text("+ Add field") }
+        ) { Text(tr("+ Add field")) }
     }
     fields.customFields.forEachIndexed { index, row ->
         Card {
@@ -1881,7 +1936,7 @@ private fun CustomFieldsEditor(fields: EditorFields) {
                     OutlinedTextField(
                         value = row.name,
                         onValueChange = { next -> fields.updateCustomField(row.id) { it.copy(name = next) } },
-                        label = { Text("Field name") },
+                        label = { Text(tr("Field name")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("edit-custom-field-name-$index"),
                     )
@@ -1889,20 +1944,20 @@ private fun CustomFieldsEditor(fields: EditorFields) {
                 OutlinedTextField(
                     value = row.value,
                     onValueChange = { next -> fields.updateCustomField(row.id) { it.copy(value = next) } },
-                    label = { Text(if (row.existing) "Value (unchanged if blank)" else "Value") },
-                    placeholder = { Text(if (row.existing) "Unchanged" else "Value") },
+                    label = { Text(if (row.existing) tr("Value (unchanged if blank)") else tr("Value")) },
+                    placeholder = { Text(if (row.existing) tr("Unchanged") else tr("Value")) },
                     singleLine = true,
                     visualTransformation = if (row.showValue) VisualTransformation.None else PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth().testTag("edit-custom-field-value-$index"),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { fields.updateCustomField(row.id) { it.copy(showValue = !it.showValue) } }) {
-                        Text(if (row.showValue) "Hide" else "Show")
+                        Text(if (row.showValue) tr("Hide") else tr("Show"))
                     }
                     TextButton(
                         onClick = { fields.removeCustomField(row.id) },
                         modifier = Modifier.testTag("remove-custom-field-$index"),
-                    ) { Text("Remove") }
+                    ) { Text(tr("Remove")) }
                 }
             }
         }
@@ -1914,13 +1969,17 @@ private fun CustomFieldsEditor(fields: EditorFields) {
 private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
     val stored = detail?.card
     val check = remember(fields.number) { checkCardNumber(fields.number) }
-    EditField(fields.cardholder, { fields.cardholder = it }, "Cardholder name", "edit-cardholder")
+    EditField(fields.cardholder, { fields.cardholder = it }, tr("Cardholder name"), "edit-cardholder")
     OutlinedTextField(
         value = fields.number,
         onValueChange = { fields.number = it },
-        label = { Text("Number") },
-        placeholder = { if (stored?.hasNumber == true) Text("Unchanged" + (stored.numberEnding?.let { " (•••• $it)" } ?: "")) },
-        supportingText = { if (stored?.hasNumber == true && fields.number.isEmpty()) Text("Left blank, the number stays as it is") },
+        label = { Text(tr("Number")) },
+        placeholder = {
+            if (stored?.hasNumber == true) {
+                Text(stored.numberEnding?.let { tr("Unchanged (•••• {ending})", "ending" to it) } ?: tr("Unchanged"))
+            }
+        },
+        supportingText = { if (stored?.hasNumber == true && fields.number.isEmpty()) Text(tr("Left blank, the number stays as it is")) },
         singleLine = true,
         visualTransformation = if (fields.showNumber) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = if (fields.showNumber) KeyboardType.Number else KeyboardType.NumberPassword),
@@ -1928,20 +1987,20 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
     )
     if (check.complete && !check.passes) {
         Text(
-            "This number fails a card number's check: a digit may be mistyped. It is saved as typed.",
+            tr("This number fails a card number's check: a digit may be mistyped. It is saved as typed."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("number-check"),
         )
     }
     TextButton(onClick = { fields.showNumber = !fields.showNumber }, modifier = Modifier.testTag("show-number")) {
-        Text(if (fields.showNumber) "Hide" else "Show")
+        Text(if (fields.showNumber) tr("Hide") else tr("Show"))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = fields.expiryMonth,
             onValueChange = { fields.expiryMonth = it },
-            label = { Text("Expiry month") },
+            label = { Text(tr("Expiry month")) },
             placeholder = { Text("MM") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1950,7 +2009,7 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
         OutlinedTextField(
             value = fields.expiryYear,
             onValueChange = { fields.expiryYear = it },
-            label = { Text("Expiry year") },
+            label = { Text(tr("Expiry year")) },
             placeholder = { Text("YYYY") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1960,9 +2019,9 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
     OutlinedTextField(
         value = fields.securityCode,
         onValueChange = { fields.securityCode = it },
-        label = { Text("Security code") },
-        placeholder = { if (stored?.hasSecurityCode == true) Text("Unchanged") },
-        supportingText = { if (stored?.hasSecurityCode == true) Text("Left blank, the security code stays as it is") },
+        label = { Text(tr("Security code")) },
+        placeholder = { if (stored?.hasSecurityCode == true) Text(tr("Unchanged")) },
+        supportingText = { if (stored?.hasSecurityCode == true) Text(tr("Left blank, the security code stays as it is")) },
         singleLine = true,
         enabled = !fields.removeSecurityCode,
         visualTransformation = PasswordVisualTransformation(),
@@ -1976,14 +2035,14 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
                 onCheckedChange = { fields.removeSecurityCode = it },
                 modifier = Modifier.testTag("remove-security-code"),
             )
-            Text("Remove the security code")
+            Text(tr("Remove the security code"))
         }
     }
     // Untouched, the brand is the one a new number names, or else the stored one.
     EditField(
         fields.brand ?: if (fields.number.isNotEmpty()) check.brand.orEmpty() else stored?.brand.orEmpty(),
         { fields.brand = it },
-        "Brand",
+        tr("Brand"),
         "edit-brand",
     )
 }
@@ -1992,24 +2051,24 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
 @Composable
 private fun IdentityEditor(fields: EditorFields, detail: ItemDetail?) {
     val stored = detail?.identity
-    EditField(fields.idTitlePrefix, { fields.idTitlePrefix = it }, "Prefix (Mr / Ms / Dr)", "edit-id-prefix")
-    EditField(fields.idFirstName, { fields.idFirstName = it }, "First name", "edit-id-first-name")
-    EditField(fields.idMiddleName, { fields.idMiddleName = it }, "Middle name", "edit-id-middle-name")
-    EditField(fields.idLastName, { fields.idLastName = it }, "Last name", "edit-id-last-name")
-    EditField(fields.idCompany, { fields.idCompany = it }, "Company", "edit-id-company")
-    EditField(fields.idEmail, { fields.idEmail = it }, "Email", "edit-id-email", keyboard = KeyboardType.Email)
-    EditField(fields.idPhone, { fields.idPhone = it }, "Phone", "edit-id-phone", keyboard = KeyboardType.Phone)
-    EditField(fields.idAddress1, { fields.idAddress1 = it }, "Address line 1", "edit-id-address1")
-    EditField(fields.idAddress2, { fields.idAddress2 = it }, "Address line 2", "edit-id-address2")
-    EditField(fields.idAddress3, { fields.idAddress3 = it }, "Address line 3", "edit-id-address3")
-    EditField(fields.idCity, { fields.idCity = it }, "City", "edit-id-city")
-    EditField(fields.idState, { fields.idState = it }, "State or province", "edit-id-state")
-    EditField(fields.idPostalCode, { fields.idPostalCode = it }, "Postal code", "edit-id-postal")
-    EditField(fields.idCountry, { fields.idCountry = it }, "Country", "edit-id-country")
+    EditField(fields.idTitlePrefix, { fields.idTitlePrefix = it }, tr("Prefix (Mr / Ms / Dr)"), "edit-id-prefix")
+    EditField(fields.idFirstName, { fields.idFirstName = it }, tr("First name"), "edit-id-first-name")
+    EditField(fields.idMiddleName, { fields.idMiddleName = it }, tr("Middle name"), "edit-id-middle-name")
+    EditField(fields.idLastName, { fields.idLastName = it }, tr("Last name"), "edit-id-last-name")
+    EditField(fields.idCompany, { fields.idCompany = it }, tr("Company"), "edit-id-company")
+    EditField(fields.idEmail, { fields.idEmail = it }, tr("Email"), "edit-id-email", keyboard = KeyboardType.Email)
+    EditField(fields.idPhone, { fields.idPhone = it }, tr("Phone"), "edit-id-phone", keyboard = KeyboardType.Phone)
+    EditField(fields.idAddress1, { fields.idAddress1 = it }, tr("Address line 1"), "edit-id-address1")
+    EditField(fields.idAddress2, { fields.idAddress2 = it }, tr("Address line 2"), "edit-id-address2")
+    EditField(fields.idAddress3, { fields.idAddress3 = it }, tr("Address line 3"), "edit-id-address3")
+    EditField(fields.idCity, { fields.idCity = it }, tr("City"), "edit-id-city")
+    EditField(fields.idState, { fields.idState = it }, tr("State or province"), "edit-id-state")
+    EditField(fields.idPostalCode, { fields.idPostalCode = it }, tr("Postal code"), "edit-id-postal")
+    EditField(fields.idCountry, { fields.idCountry = it }, tr("Country"), "edit-id-country")
     IdentitySecretField(
         value = fields.idSsn,
         onChange = { fields.idSsn = it },
-        label = "Social security number",
+        label = tr("Social security number"),
         hasStored = stored?.hasSsn == true,
         removing = fields.removeIdSsn,
         onRemovingChange = { fields.removeIdSsn = it },
@@ -2019,7 +2078,7 @@ private fun IdentityEditor(fields: EditorFields, detail: ItemDetail?) {
     IdentitySecretField(
         value = fields.idPassport,
         onChange = { fields.idPassport = it },
-        label = "Passport number",
+        label = tr("Passport number"),
         hasStored = stored?.hasPassportNumber == true,
         removing = fields.removeIdPassport,
         onRemovingChange = { fields.removeIdPassport = it },
@@ -2029,7 +2088,7 @@ private fun IdentityEditor(fields: EditorFields, detail: ItemDetail?) {
     IdentitySecretField(
         value = fields.idLicense,
         onChange = { fields.idLicense = it },
-        label = "License number",
+        label = tr("License number"),
         hasStored = stored?.hasLicenseNumber == true,
         removing = fields.removeIdLicense,
         onRemovingChange = { fields.removeIdLicense = it },
@@ -2053,8 +2112,8 @@ private fun IdentitySecretField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
-        placeholder = { if (hasStored) Text("Unchanged") },
-        supportingText = { if (hasStored) Text("Left blank, the stored value stays as it is") },
+        placeholder = { if (hasStored) Text(tr("Unchanged")) },
+        supportingText = { if (hasStored) Text(tr("Left blank, the stored value stays as it is")) },
         singleLine = true,
         enabled = !removing,
         visualTransformation = PasswordVisualTransformation(),
@@ -2063,7 +2122,7 @@ private fun IdentitySecretField(
     if (hasStored) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = removing, onCheckedChange = onRemovingChange, modifier = Modifier.testTag(removeTag))
-            Text("Remove $label")
+            Text(tr("Remove {label}", "label" to label))
         }
     }
 }
@@ -2126,7 +2185,7 @@ private fun OneTimeCodeField(id: String, revision: String, session: VaultSession
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("One-time code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("One-time code"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             current?.let { formatTotp(it.code) } ?: "••• •••",
@@ -2137,7 +2196,7 @@ private fun OneTimeCodeField(id: String, revision: String, session: VaultSession
                         )
                         if (current != null) {
                             Text(
-                                "${remaining}s",
+                                tr("{seconds}s", "seconds" to remaining),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = MaterialTheme.osm.mono,
                                 color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2146,7 +2205,7 @@ private fun OneTimeCodeField(id: String, revision: String, session: VaultSession
                         }
                     }
                 }
-                TextButton(onClick = { session.copyOneTimeCode(id) }, modifier = Modifier.testTag("copy-code")) { Text("Copy") }
+                TextButton(onClick = { session.copyOneTimeCode(id) }, modifier = Modifier.testTag("copy-code")) { Text(tr("Copy")) }
             }
             if (current != null) {
                 LinearProgressIndicator(
@@ -2176,25 +2235,30 @@ private fun Field(label: String, value: String, tag: String? = null, action: @Co
 @Composable
 private fun SyncLine(sync: SyncStatus?, session: VaultSession) {
     val text = when (sync?.state) {
-        null, SyncState.OFFLINE -> "Offline"
-        SyncState.SYNCING -> "Syncing…"
-        SyncState.REMOVED -> "Removed from the vault"
-        SyncState.ERROR -> "Last sync failed" + (sync.message?.let { " · $it" } ?: "")
+        null, SyncState.OFFLINE -> tr("Offline")
+        SyncState.SYNCING -> tr("Syncing…")
+        SyncState.REMOVED -> tr("Removed from the vault")
+        SyncState.ERROR -> tr("Last sync failed") + (sync.message?.let { " · $it" } ?: "")
         else -> sync.lastSyncedAt?.let {
-            "Synced " + DateUtils.getRelativeTimeSpanString(it.toLong() * 1000).toString().lowercase()
-        } ?: "Not synced yet"
+            tr("Synced {when}", "when" to DateUtils.getRelativeTimeSpanString(it.toLong() * 1000).toString().lowercase())
+        } ?: tr("Not synced yet")
     }
     val members = sync?.members?.toInt() ?: 0
+    val membersSuffix = when {
+        members <= 0 -> ""
+        members == 1 -> tr(" · {count} other device", "count" to members)
+        else -> tr(" · {count} other devices", "count" to members)
+    }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text + if (members > 0) " · $members other ${if (members == 1) "device" else "devices"}" else "",
+            text + membersSuffix,
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f).testTag("sync"),
         )
-        TextButton(onClick = session::syncNow) { Text("Sync now") }
+        TextButton(onClick = session::syncNow) { Text(tr("Sync now")) }
     }
 }

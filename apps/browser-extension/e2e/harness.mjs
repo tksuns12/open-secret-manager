@@ -551,6 +551,7 @@ async function chromiumWith({ home, accountHome, closers, host, registerHost, fo
     env,
     ignoreHTTPSErrors: true,
     args: [
+      "--lang=en-US",
       `--disable-extensions-except=${extensions}`,
       `--load-extension=${extensions}`,
       // Lets the tests press the extension's toolbar button.
@@ -716,7 +717,8 @@ async function firefoxWith({ home, accountHome, closers, host, registerHost, for
     .setPreference("network.proxy.allow_hijacking_localhost", true)
     // An http address stays http.
     .setPreference("dom.security.https_first", false)
-    .setPreference("dom.security.https_only_mode", false);
+    .setPreference("dom.security.https_only_mode", false)
+    .setPreference("intl.locale.requested", "en-US");
   // The argument lets the tests reach the browser's own interface, where
   // the toolbar button is.
   const service = new firefox.ServiceBuilder().setEnvironment(env).addArguments("--allow-system-access");

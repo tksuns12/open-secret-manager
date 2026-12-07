@@ -73,9 +73,9 @@ private fun decodeFrame(image: ImageProxy): String? {
 @Composable
 fun ScanInvitation(onInvitation: (String) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
     ScanQrCode(
-        title = "Scan the QR code",
-        prompt = "Point the camera at the QR code on your computer.",
-        invalidMessage = "That QR code is not an invitation",
+        title = tr("Scan the QR code"),
+        prompt = tr("Point the camera at the QR code on your computer."),
+        invalidMessage = tr("That QR code is not an invitation"),
         invalidTag = "scan-not-invitation",
         accepts = { it.startsWith(INVITATION_PREFIX) },
         onScanned = onInvitation,
@@ -91,9 +91,9 @@ fun ScanInvitation(onInvitation: (String) -> Unit, onCancel: () -> Unit, onFaile
 @Composable
 fun ScanTotpQr(onTotpUri: (String) -> Unit, onCancel: () -> Unit, onFailed: () -> Unit) {
     ScanQrCode(
-        title = "Scan 2FA QR code",
-        prompt = "Point the camera at the site's 2FA QR code.",
-        invalidMessage = "That QR code is not a one-time code",
+        title = tr("Scan 2FA QR code"),
+        prompt = tr("Point the camera at the site's 2FA QR code."),
+        invalidMessage = tr("That QR code is not a one-time code"),
         invalidTag = "scan-not-totp",
         accepts = ::isValidTotpUri,
         onScanned = onTotpUri,
@@ -128,7 +128,7 @@ private fun ScanQrCode(
                 modifier = Modifier.testTag(invalidTag),
             )
         }
-        OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("scan-cancel")) { Text("Cancel") }
+        OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("scan-cancel")) { Text(tr("Cancel")) }
     }
     DisposableEffect(lifecycleOwner) {
         val main = ContextCompat.getMainExecutor(context)

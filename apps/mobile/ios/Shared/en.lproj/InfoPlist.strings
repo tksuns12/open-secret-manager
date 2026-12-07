@@ -1,0 +1,4 @@
+/* Open Secret Manager — Info.plist usage descriptions (English) */
+"NSCameraUsageDescription" = "The camera reads the QR code of an invitation on your computer.";
+"NSFaceIDUsageDescription" = "Face ID unlocks the vault, once you turn it on at an unlock.";
+"NSLocalNetworkUsageDescription" = "The vault syncs with your other devices on this network.";

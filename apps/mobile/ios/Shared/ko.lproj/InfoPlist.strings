@@ -1,0 +1,4 @@
+/* Open Secret Manager — Info.plist usage descriptions (Korean) */
+"NSCameraUsageDescription" = "카메라를 사용하여 컴퓨터에 표시된 초대 QR 코드 또는 2단계 인증 QR 코드를 읽습니다.";
+"NSFaceIDUsageDescription" = "잠금 해제 시 활성화하면 Face ID로 보관함 잠금을 해제합니다.";
+"NSLocalNetworkUsageDescription" = "같은 네트워크에 있는 다른 기기와 보관함을 동기화합니다.";
