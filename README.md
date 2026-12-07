@@ -153,9 +153,9 @@ to keep and what to do in each case.
 ## Development
 
 The Rust workspace is the source of truth for security-sensitive behaviour.
-Every check the project has runs from one script, and only the Windows
-checks also run in CI (`.github/workflows/windows.yml`), so run it before a
-commit:
+GitHub Actions runs Linux, macOS, Windows, and CodeQL checks on every push and
+pull request (`.github/workflows/ci.yml`, `windows.yml`, `codeql.yml`), and
+`scripts/check.sh` runs the full local suite before a commit:
 
 ```text
 scripts/check.sh              # formatting, lints, all tests, both interfaces, licenses,
@@ -233,8 +233,10 @@ complete an independent security review.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report issues, run checks,
-and submit pull requests (including the automated testing policy), and
+See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, DCO sign-off,
+testing requirements, and pull requests, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+for community standards, [GOVERNANCE.md](GOVERNANCE.md) for project roles and
+decision-making, [ROADMAP.md](ROADMAP.md) for planned work and non-goals, and
 [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
 
 ## License
