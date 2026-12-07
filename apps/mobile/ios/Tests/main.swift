@@ -275,6 +275,39 @@ do {
     ))
     check(otherSiteSignIn.passkeys.isEmpty, "another site sees no passkeys from passkey.example")
 
+    // FIDO CXF 1.0 portable export and import round-trip through generated Swift bindings.
+    let folderURL = URL(fileURLWithPath: folder)
+    let cxfWithPk = folderURL.appendingPathComponent("ios-export.cxf.json")
+    let cxfNoPk = folderURL.appendingPathComponent("ios-export-no-pk.cxf.json")
+    check(fails({
+        try device.exportFidoCxfToFile(currentPassword: "wrong password", path: cxfWithPk.path, includePasskeys: true)
+    }) { if case .InvalidCredentials = $0 { true } else { false } }, "FIDO CXF export rejects a wrong password")
+    check(!FileManager.default.fileExists(atPath: cxfWithPk.path), "rejected FIDO CXF export leaves no file")
+    let exportedCxf = try device.exportFidoCxfToFile(currentPassword: password, path: cxfWithPk.path, includePasskeys: true)
+    check(exportedCxf.items >= 3 && exportedCxf.passkeys == 1 && exportedCxf.skippedPasskeys == 0, "FIDO CXF export includes live items and passkey")
+    check(fails({
+        try device.exportFidoCxfToFile(currentPassword: password, path: cxfWithPk.path, includePasskeys: true)
+    }) { if case .FileExists = $0 { true } else { false } }, "FIDO CXF export refuses to overwrite an existing file")
+    let exportedNoPk = try device.exportFidoCxfToFile(currentPassword: password, path: cxfNoPk.path, includePasskeys: false)
+    check(exportedNoPk.items == exportedCxf.items && exportedNoPk.passkeys == 0 && exportedNoPk.skippedPasskeys == 1, "FIDO CXF export omits passkeys when unchecked")
+    let beforeCxfCount = try device.items().count
+    let previewCxf = try device.previewFidoCxfFile(path: cxfWithPk.path, fileName: "ios-export.cxf.json")
+    check(previewCxf.file == "ios-export.cxf.json" && previewCxf.items == exportedCxf.items && previewCxf.passkeys == 1 && previewCxf.warnings.isEmpty, "FIDO CXF preview reads counts and passkeys without warnings")
+    check((try device.items().count) == beforeCxfCount, "FIDO CXF preview writes nothing until confirmed")
+    device.cancelImport()
+    check(fails({ try device.confirmImport() }) { if case .NoImport = $0 { true } else { false } }, "confirming after cancelImport returns NoImport")
+    _ = try device.previewFidoCxfFile(path: cxfWithPk.path, fileName: "ios-export.cxf.json")
+    let addedCxf = try device.confirmImport()
+    let afterCxfCount = try device.items().count
+    check(addedCxf == exportedCxf.items && afterCxfCount == beforeCxfCount + Int(addedCxf), "confirmImport adds all previewed CXF items")
+    check(fails({ try device.confirmImport() }) { if case .NoImport = $0 { true } else { false } }, "confirmImport is single-use")
+    let badCxf = folderURL.appendingPathComponent("bad.json")
+    try "not json".write(to: badCxf, atomically: true, encoding: .utf8)
+    check(fails({ try device.previewFidoCxfFile(path: badCxf.path, fileName: "bad.json") }) { if case .InvalidImport = $0 { true } else { false } }, "malformed CXF file returns InvalidImport")
+    try? FileManager.default.removeItem(at: cxfWithPk)
+    try? FileManager.default.removeItem(at: cxfNoPk)
+    try? FileManager.default.removeItem(at: badCxf)
+
     // The password changes, given the current one.
     let newPassword = "a new password for this phone"
     check(fails({ try device.changePassword(currentPassword: "not the password", newPassword: newPassword) }) { if case .InvalidCredentials = $0 { true } else { false } }, "a wrong current password changes nothing")

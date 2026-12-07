@@ -1,5 +1,7 @@
 import AuthenticationServices
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct RootView: View {
     @ObservedObject var model: VaultModel
@@ -9,13 +11,15 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, detail, history, deleted, password, editor }
+    private enum Route { case items, settings, detail, history, deleted, password, cxfImport, cxfExport, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
         if model.history != nil { return .history }
         if model.deleted != nil { return .deleted }
         if model.passwordChange { return .password }
+        if model.cxfImport { return .cxfImport }
+        if model.cxfExport { return .cxfExport }
         if model.detail != nil { return .detail }
         if model.settings { return .settings }
         return .items
@@ -28,6 +32,8 @@ struct RootView: View {
         case .history: return "History"
         case .deleted: return "Recently deleted"
         case .password: return "Change password"
+        case .cxfImport: return "Import FIDO CXF"
+        case .cxfExport: return "Export as FIDO CXF"
         default: return ""
         }
     }
@@ -40,6 +46,8 @@ struct RootView: View {
         case .history: (model.history?.detail.title ?? "Item", model.closeHistory)
         case .deleted: ("Settings", model.closeDeleted)
         case .password: ("Settings", model.closePasswordChange)
+        case .cxfImport: ("Settings", model.closeCxfImport)
+        case .cxfExport: ("Settings", model.closeCxfExport)
         case .items, .editor: nil
         }
     }
@@ -130,6 +138,10 @@ struct RootView: View {
                 if let deleted = model.deleted { DeletedList(model: model, deleted: deleted) }
             case .password:
                 PasswordChange(model: model)
+            case .cxfImport:
+                CxfImportScreen(model: model)
+            case .cxfExport:
+                CxfExportScreen(model: model)
             case .detail:
                 if let detail = model.detail { Detail(model: model, detail: detail) }
             case .settings:
@@ -466,6 +478,10 @@ private struct SettingsList: View {
             Section("Vault") {
                 row("Recently deleted", "Bring back what any device deleted", model.openDeleted)
                     .accessibilityIdentifier("recently-deleted")
+                row("Import FIDO CXF", "Bring in logins, passkeys, cards, and IDs from a CXF JSON file", model.openCxfImport)
+                    .accessibilityIdentifier("import-cxf")
+                row("Export as FIDO CXF", "Save an unencrypted FIDO CXF 1.0 JSON copy", model.openCxfExport)
+                    .accessibilityIdentifier("export-cxf")
                 row("Change this phone's password", "Only this phone's: other devices keep their own", model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
             }
@@ -907,6 +923,232 @@ private struct DeletedList: View {
                 .accessibilityIdentifier("confirm-empty-trash")
         } message: {
             Text("Remove all \(deleted.count) \(deleted.count == 1 ? "item" : "items") from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.")
+        }
+    }
+}
+
+private func describeCxfKinds(logins: UInt32, notes: UInt32, cards: UInt32, identities: UInt32) -> String {
+    let pairs: [(UInt32, String)] = [
+        (logins, "login"),
+        (notes, "secure note"),
+        (cards, "card"),
+        (identities, "identity"),
+    ]
+    return pairs.filter { $0.0 > 0 }.map { count, label in
+        if label == "identity" && count != 1 { return "\(count) identities" }
+        return count == 1 ? "\(count) \(label)" : "\(count) \(label)s"
+    }.joined(separator: ", ")
+}
+
+private struct CxfImportScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var picking = false
+
+    var body: some View {
+        List {
+            if let preview = model.importPreview {
+                let kinds = describeCxfKinds(
+                    logins: preview.logins,
+                    notes: preview.notes,
+                    cards: preview.cards,
+                    identities: preview.identities
+                )
+                let passkeys = preview.passkeys > 0
+                    ? " · \(preview.passkeys) \(preview.passkeys == 1 ? "passkey" : "passkeys")"
+                    : ""
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(preview.file).font(.headline)
+                        Text("\(preview.items) \(preview.items == 1 ? "item" : "items") to add\(kinds.isEmpty ? "" : ": \(kinds)")\(passkeys)")
+                            .font(.subheadline)
+                        if preview.already > 0 {
+                            Text("\(preview.already) \(preview.already == 1 ? "looks like an item" : "look like items") already in your vault (same website and username). They are added all the same.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("cxf-import-summary")
+                }
+                .listRowBackground(OSM.card)
+
+                if !preview.warnings.isEmpty {
+                    Section("\(preview.warnings.count) \(preview.warnings.count == 1 ? "entry was" : "entries were") skipped") {
+                        ForEach(Array(preview.warnings.prefix(20).enumerated()), id: \.offset) { _, warning in
+                            Text("Entry \(warning.row): \(warning.message)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if preview.warnings.count > 20 {
+                            Text("and \(preview.warnings.count - 20) more")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+                }
+
+                Section {
+                    Button("Add \(preview.items) \(preview.items == 1 ? "item" : "items")") {
+                        model.confirmCxfImport()
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("confirm-cxf-import")
+
+                    Button("Choose another file") {
+                        model.cancelCxfImportPreview()
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("cancel-cxf-import")
+                } footer: {
+                    Text("The export holds your secrets unencrypted. After importing, delete the file and empty your phone's trash.")
+                }
+                .listRowBackground(OSM.card)
+            } else {
+                Section {
+                    Button("Choose FIDO CXF file") { picking = true }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("choose-cxf-import")
+                } footer: {
+                    Text("Choose a FIDO Credential Exchange (CXF 1.0) JSON file exported from another password manager. It is read on this phone and nothing is added until you confirm.")
+                }
+                .listRowBackground(OSM.card)
+            }
+        }
+        .osmList()
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.json]) { result in
+            switch result {
+            case let .success(url):
+                model.previewCxfImport(url: url)
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct CxfExportScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var password = ""
+    @State private var includePasskeys = true
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Unencrypted file", systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.red)
+                    Text("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete the file and empty the trash.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("cxf-export-warning")
+            } footer: {
+                Text("Exports all live items (excluding Recently deleted) directly from native storage. For encrypted backups with history, use Back up on your computer.")
+            }
+            .listRowBackground(OSM.card)
+
+            Section {
+                Toggle("Include passkey private keys", isOn: $includePasskeys)
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("export-include-passkeys")
+                SecureField("Confirm this phone's password", text: $password)
+                    .textContentType(.password)
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("export-password")
+            }
+            .listRowBackground(OSM.card)
+
+            if let exported = model.lastExport {
+                let kinds = describeCxfKinds(
+                    logins: exported.logins,
+                    notes: exported.notes,
+                    cards: exported.cards,
+                    identities: exported.identities
+                )
+                let passkeyDetail = exported.passkeys > 0
+                    ? " · \(exported.passkeys) \(exported.passkeys == 1 ? "passkey" : "passkeys")"
+                    : exported.skippedPasskeys > 0
+                        ? " · \(exported.skippedPasskeys) \(exported.skippedPasskeys == 1 ? "passkey" : "passkeys") omitted"
+                        : ""
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Exported as FIDO CXF", systemImage: "checkmark.shield.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.good)
+                        Text("\(exported.items) \(exported.items == 1 ? "item" : "items")\(kinds.isEmpty ? "" : ": \(kinds)")\(passkeyDetail)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("cxf-export-summary")
+                }
+                .listRowBackground(OSM.card)
+            }
+
+            Section {
+                Button(model.lastExport != nil ? "Export another copy" : "Choose where to export") {
+                    let entered = password
+                    Task {
+                        if await model.startCxfExport(currentPassword: entered, includePasskeys: includePasskeys) {
+                            password = ""
+                        }
+                    }
+                }
+                .disabled(password.isEmpty || model.busy != nil)
+                .accessibilityIdentifier("start-cxf-export")
+            }
+            .listRowBackground(OSM.card)
+        }
+        .osmList()
+        .sheet(
+            isPresented: Binding(
+                get: { model.exportFileURL != nil },
+                set: { if !$0 { model.finishCxfExport(completed: false) } }
+            )
+        ) {
+            if let url = model.exportFileURL {
+                DocumentExportSheet(url: url) { completed in
+                    model.finishCxfExport(completed: completed)
+                }
+            }
+        }
+    }
+}
+
+private struct DocumentExportSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onFinish: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onFinish: onFinish)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let controller = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onFinish: (Bool) -> Void
+        private var finished = false
+
+        init(onFinish: @escaping (Bool) -> Void) {
+            self.onFinish = onFinish
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard !finished else { return }
+            finished = true
+            onFinish(true)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            guard !finished else { return }
+            finished = true
+            onFinish(false)
         }
     }
 }

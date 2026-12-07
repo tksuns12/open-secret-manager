@@ -57,6 +57,16 @@ final class VaultModel: ObservableObject {
     @Published private(set) var rowsChanged = false
     /// The screen that changes this phone's password is open.
     @Published private(set) var passwordChange = false
+    /// The FIDO CXF import screen is open.
+    @Published private(set) var cxfImport = false
+    /// Non-secret preview of a chosen FIDO CXF file awaiting confirmation.
+    @Published private(set) var importPreview: CxfImportSummary?
+    /// The FIDO CXF export screen is open.
+    @Published private(set) var cxfExport = false
+    /// Non-secret summary of the last completed FIDO CXF export.
+    @Published private(set) var lastExport: CxfExportSummary?
+    /// Temporary private file staged for iOS's document exporter sheet; wiped on completion, cancel, or lock.
+    @Published private(set) var exportFileURL: URL?
     /// The settings list is open: what is not about one item.
     @Published private(set) var settings = false
     let biometric = BiometricUnlock()
@@ -64,6 +74,8 @@ final class VaultModel: ObservableObject {
     private let queue = DispatchQueue(label: "org.opensecretmanager.device")
     private var device: Device?
     private var refresher: Task<Void, Never>?
+    private var pendingExportDir: URL?
+    private var pendingExportSummary: CxfExportSummary?
     /// Whether the vault, shown locked when the app opens or comes back,
     /// asks for a face or a finger at once: not after the owner's own Lock,
     /// and once only, so that a cancel leaves the button.
@@ -160,11 +172,17 @@ final class VaultModel: ObservableObject {
             history = nil
             deleted = nil
             passwordChange = false
+            cxfImport = false
+            importPreview = nil
+            cxfExport = false
+            lastExport = nil
+            clearPendingExport()
             settings = false
         }
     }
 
     private func openDevice() async {
+        Self.cleanupStaleCxfTemps()
         do {
             let folder = try DeviceFolder.url()
             #if DEBUG
@@ -232,6 +250,11 @@ final class VaultModel: ObservableObject {
             history = nil
             deleted = nil
             passwordChange = false
+            cxfImport = false
+            importPreview = nil
+            cxfExport = false
+            lastExport = nil
+            clearPendingExport()
             settings = false
             await call { $0.lock() }
         }
@@ -506,6 +529,203 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    func openCxfImport() {
+        cxfImport = true
+        importPreview = nil
+    }
+
+    func closeCxfImport() {
+        cxfImport = false
+        importPreview = nil
+        Task { await call(nil, { $0.cancelImport() }) }
+    }
+
+    /// Reads a chosen FIDO CXF JSON document via a bounded temporary copy (max 128 MiB),
+    /// parses it in Rust, immediately wipes the temp copy, and shows only non-secret counts.
+    func previewCxfImport(url: URL) {
+        Task {
+            guard let device else { return }
+            busy = "Reading FIDO CXF file…"
+            notice = nil
+            defer { busy = nil }
+            let fileName = url.lastPathComponent.isEmpty ? "export.cxf.json" : url.lastPathComponent
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-cxf-import-\(UUID().uuidString).json")
+            defer { Self.wipeAndRemove(temp) }
+            do {
+                let copied = try Self.copyBoundedSecurityScoped(from: url, to: temp, maxBytes: Self.maxImportBytes)
+                guard copied else {
+                    notice = "That file is too large to import (maximum 128 MiB)"
+                    return
+                }
+                let summary = try await onQueue {
+                    try device.previewFidoCxfFile(path: temp.path, fileName: fileName)
+                }
+                importPreview = summary
+            } catch {
+                notice = describe(error)
+                await refresh()
+            }
+        }
+    }
+
+    func cancelCxfImportPreview() {
+        importPreview = nil
+        Task { await call(nil, { $0.cancelImport() }) }
+    }
+
+    func confirmCxfImport() {
+        Task {
+            guard let added = await call("Importing…", invalidatesHealth: true, { try $0.confirmImport() }) else {
+                return
+            }
+            importPreview = nil
+            cxfImport = false
+            notice = "Imported \(added) \(added == 1 ? "item" : "items")"
+        }
+    }
+
+    func openCxfExport() {
+        clearPendingExport()
+        cxfExport = true
+        lastExport = nil
+    }
+
+    func closeCxfExport() {
+        clearPendingExport()
+        cxfExport = false
+        lastExport = nil
+    }
+
+    /// Verifies `currentPassword` and exports live items directly from Rust to a private
+    /// temporary file, then triggers iOS's document exporter sheet. Returns true on success
+    /// so the caller can clear its password field immediately.
+    func startCxfExport(currentPassword: String, includePasskeys: Bool) async -> Bool {
+        guard let device else { return false }
+        clearPendingExport()
+        busy = "Preparing export…"
+        notice = nil
+        defer { busy = nil }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osm-cxf-export-\(UUID().uuidString)", isDirectory: true)
+        let fileURL = dir.appendingPathComponent("Open Secret Manager \(Self.todayUtc()).cxf.json")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let summary = try await onQueue {
+                try device.exportFidoCxfToFile(
+                    currentPassword: currentPassword,
+                    path: fileURL.path,
+                    includePasskeys: includePasskeys
+                )
+            }
+            pendingExportDir = dir
+            pendingExportSummary = summary
+            exportFileURL = fileURL
+            return true
+        } catch MobileError.InvalidCredentials {
+            Self.wipeAndRemove(dir)
+            notice = "That is not this phone's current password · nothing was exported"
+            return false
+        } catch {
+            Self.wipeAndRemove(dir)
+            notice = describe(error)
+            await refresh()
+            return false
+        }
+    }
+
+    func finishCxfExport(completed: Bool) {
+        let summary = pendingExportSummary
+        clearPendingExport()
+        if completed, let summary {
+            lastExport = summary
+            notice = "Exported \(summary.items) \(summary.items == 1 ? "item" : "items") as FIDO CXF"
+        }
+    }
+
+    private func clearPendingExport() {
+        exportFileURL = nil
+        pendingExportSummary = nil
+        if let dir = pendingExportDir {
+            pendingExportDir = nil
+            Self.wipeAndRemove(dir)
+        }
+    }
+
+    private static let maxImportBytes: Int64 = 128 * 1024 * 1024
+
+    private static func copyBoundedSecurityScoped(from source: URL, to destination: URL, maxBytes: Int64) throws -> Bool {
+        let accessed = source.startAccessingSecurityScopedResource()
+        defer { if accessed { source.stopAccessingSecurityScopedResource() } }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        FileManager.default.createFile(
+            atPath: destination.path,
+            contents: nil,
+            attributes: [.posixPermissions: 0o600]
+        )
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        var total: Int64 = 0
+        while true {
+            guard var chunk = try input.read(upToCount: 8192), !chunk.isEmpty else { break }
+            defer { chunk.resetBytes(in: 0..<chunk.count) }
+            total += Int64(chunk.count)
+            if total > maxBytes { return false }
+            try output.write(contentsOf: chunk)
+        }
+        try output.synchronize()
+        return true
+    }
+
+    private static func wipeAndRemove(_ url: URL) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            if let children = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+                for child in children { wipeAndRemove(child) }
+            }
+        } else {
+            if let handle = try? FileHandle(forUpdating: url) {
+                let length = (try? handle.seekToEnd()) ?? 0
+                try? handle.seek(toOffset: 0)
+                let zeros = Data(count: 8192)
+                var remaining = length
+                while remaining > 0 {
+                    let count = Int(min(remaining, UInt64(zeros.count)))
+                    try? handle.write(contentsOf: zeros.prefix(count))
+                    remaining -= UInt64(count)
+                }
+                try? handle.synchronize()
+                try? handle.close()
+            }
+        }
+        try? fm.removeItem(at: url)
+    }
+
+    private static func cleanupStaleCxfTemps() {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: fm.temporaryDirectory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if name.hasPrefix("osm-cxf-export-") || name.hasPrefix("osm-cxf-import-") {
+                wipeAndRemove(entry)
+            }
+        }
+    }
+
+    private static func todayUtc() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
     /// A new password or passphrase from the shared generator, as the owner chose (`Generator`).
     func generatePassword() -> String {
         Generator.generate()
@@ -584,6 +804,11 @@ final class VaultModel: ObservableObject {
         history = nil
         deleted = nil
         passwordChange = false
+        cxfImport = false
+        importPreview = nil
+        cxfExport = false
+        lastExport = nil
+        clearPendingExport()
         settings = false
         if joinCode != nil {
             joinCode = nil

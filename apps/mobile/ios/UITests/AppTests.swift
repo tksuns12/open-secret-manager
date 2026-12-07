@@ -230,6 +230,32 @@ final class AppTests: UITestCase {
         XCTAssert(app.staticTexts["locked"].exists)
     }
 
+    func testFidoCxfExportAndImportScreensEnforceWarningAndPasswordCheck() {
+        let app = launchApp(vault: frozenVault)
+        unlock(in: app)
+        XCTAssert(app.buttons["item:Bank"].waitForExistence(timeout: 30))
+        app.buttons["settings"].tap()
+
+        // Import screen opens cleanly and returns to Settings.
+        app.buttons["import-cxf"].waitAndTap()
+        XCTAssert(app.buttons["choose-cxf-import"].waitForExistence(timeout: 15))
+        app.buttons["back"].tap()
+
+        // Export screen shows unencrypted warning and requires valid device password.
+        app.buttons["export-cxf"].waitAndTap()
+        XCTAssert(app.otherElements["cxf-export-warning"].waitForExistence(timeout: 15)
+            || app.staticTexts["Unencrypted file"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["start-cxf-export"].isEnabled)
+        let field = app.secureTextFields["export-password"]
+        field.waitAndTap()
+        field.typeText("not the password")
+        XCTAssertTrue(app.buttons["start-cxf-export"].isEnabled)
+        app.buttons["start-cxf-export"].tap()
+        XCTAssert(app.staticTexts["notice"].waitForLabel("That is not this phone's current password · nothing was exported"))
+        app.buttons["back"].tap()
+        XCTAssert(app.buttons["export-cxf"].waitForExistence(timeout: 15))
+    }
+
     func testALockedVaultUnlocksListsCopiesAndLocksWhenTheAppIsLeft() {
         let app = launchApp(vault: frozenVault)
         XCTAssert(app.staticTexts["locked"].waitForExistence(timeout: startTimeout))

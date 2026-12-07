@@ -105,6 +105,8 @@ import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.SaveActivity
 import org.opensecretmanager.vault.CardDraft
 import org.opensecretmanager.vault.CustomFieldDraft
+import org.opensecretmanager.vault.CxfExportSummary
+import org.opensecretmanager.vault.CxfImportSummary
 import org.opensecretmanager.vault.DeletedEntry
 import org.opensecretmanager.vault.HistoryEntry
 import org.opensecretmanager.vault.IdentityDraft
@@ -165,7 +167,7 @@ fun VaultScreen(
         remember(editor) { EditorFields(editor.detail, editor.draft, editor.generated) }
     }
     val atItems = fields == null && state.screen == Screen.UNLOCKED && state.detail == null && state.history == null &&
-        state.deleted == null && !state.passwordChange
+        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport
     val inSettings = atItems && place.settings
     // An item shown on its own, as after restoring one, is closed to the list, not to the settings it came from.
     LaunchedEffect(state.detail != null) { if (state.detail != null) place.settings = false }
@@ -179,6 +181,8 @@ fun VaultScreen(
                         fields == null && state.history != null -> "History"
                         fields == null && state.deleted != null -> "Recently deleted"
                         fields == null && state.passwordChange -> "Change password"
+                        fields == null && state.cxfImport -> "Import FIDO CXF"
+                        fields == null && state.cxfExport -> "Export as FIDO CXF"
                         inSettings -> "Settings"
                         fields == null -> null
                         state.editor?.detail == null -> "New item"
@@ -236,6 +240,8 @@ fun VaultScreen(
                         ?: state.history?.let { HistoryList(it, session) }
                         ?: state.deleted?.let { DeletedList(it, session) }
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
+                        ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
+                        ?: state.cxfExport.takeIf { it }?.let { CxfExportScreen(state, session) }
                         ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), session) }
                         ?: if (place.settings) SettingsScreen(state, session, place) else Items(state, session, place)
                     Screen.REMOVED -> Message(
@@ -684,6 +690,8 @@ private fun SettingsScreen(state: UiState, session: VaultSession, place: ListPla
         CardRows(
             listOf(
                 { SettingRow("Recently deleted", "Bring back what any device deleted", Modifier.clickable(onClick = session::openDeleted).testTag("recently-deleted")) { Chevron() } },
+                { SettingRow("Import FIDO CXF", "Bring in logins, passkeys, cards, and IDs from a CXF JSON file", Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
+                { SettingRow("Export as FIDO CXF", "Save an unencrypted FIDO CXF 1.0 JSON copy", Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
                 { SettingRow("Change this phone's password", null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
                 { Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { SyncLine(state.sync, session) } },
             ),
@@ -1283,6 +1291,210 @@ private fun DeletedList(deleted: List<DeletedEntry>, session: VaultSession) {
                 TextButton(onClick = { confirmingEmpty = false }) { Text("Keep") }
             },
         )
+    }
+}
+
+private fun describeCxfKinds(logins: UInt, notes: UInt, cards: UInt, identities: UInt): String =
+    listOf(
+        logins to "login",
+        notes to "secure note",
+        cards to "card",
+        identities to "identity",
+    )
+        .filter { (count, _) -> count > 0u }
+        .joinToString(", ") { (count, label) ->
+            when {
+                label == "identity" && count != 1u -> "$count identities"
+                count == 1u -> "$count $label"
+                else -> "$count ${label}s"
+            }
+        }
+
+@Composable
+private fun CxfImportScreen(state: UiState, session: VaultSession) {
+    BackHandler { session.closeCxfImport() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            session.previewCxfImport(uri)
+        } else {
+            session.endFilePicker()
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextButton(onClick = session::closeCxfImport, modifier = Modifier.testTag("back")) { Text("‹ Settings") }
+        val preview = state.importPreview
+        if (preview == null) {
+            Text(
+                "Choose a FIDO Credential Exchange (CXF 1.0) JSON file exported from another password manager. It is read on this phone and nothing is added until you confirm.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = {
+                    session.beginFilePicker()
+                    picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"))
+                },
+                enabled = state.busy == null,
+                modifier = Modifier.fillMaxWidth().testTag("choose-cxf-import"),
+            ) { Text("Choose FIDO CXF file") }
+        } else {
+            val kinds = describeCxfKinds(preview.logins, preview.notes, preview.cards, preview.identities)
+            val passkeySuffix = if (preview.passkeys > 0u) {
+                " · ${preview.passkeys} ${if (preview.passkeys == 1u) "passkey" else "passkeys"}"
+            } else {
+                ""
+            }
+            Card(Modifier.fillMaxWidth().testTag("cxf-import-summary")) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(preview.file, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${preview.items} ${if (preview.items == 1u) "item" else "items"} to add" +
+                            (if (kinds.isNotEmpty()) ": $kinds" else "") + passkeySuffix,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (preview.already > 0u) {
+                        Text(
+                            "${preview.already} ${if (preview.already == 1u) "looks like an item" else "look like items"} already in your vault (same website and username). They are added all the same.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (preview.warnings.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            "${preview.warnings.size} ${if (preview.warnings.size == 1) "entry was" else "entries were"} skipped:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        preview.warnings.take(20).forEach { warning ->
+                            Text(
+                                "Entry ${warning.row}: ${warning.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (preview.warnings.size > 20) {
+                            Text(
+                                "and ${preview.warnings.size - 20} more",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                "The export holds your secrets unencrypted. After importing, delete the file and empty your phone's trash.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = session::confirmCxfImport,
+                enabled = state.busy == null,
+                modifier = Modifier.fillMaxWidth().testTag("confirm-cxf-import"),
+            ) { Text("Add ${preview.items} ${if (preview.items == 1u) "item" else "items"}") }
+            OutlinedButton(
+                onClick = session::cancelCxfImportPreview,
+                enabled = state.busy == null,
+                modifier = Modifier.fillMaxWidth().testTag("cancel-cxf-import"),
+            ) { Text("Choose another file") }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun CxfExportScreen(state: UiState, session: VaultSession) {
+    BackHandler { session.closeCxfExport() }
+    var password by remember { mutableStateOf("") }
+    var includePasskeys by remember { mutableStateOf(true) }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        session.finishCxfExport(uri)
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextButton(onClick = session::closeCxfExport, modifier = Modifier.testTag("back")) { Text("‹ Settings") }
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.fillMaxWidth().testTag("cxf-export-warning"),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Unencrypted file",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    "FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete the file and empty the trash.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+        Text(
+            "Exports all live items (excluding Recently deleted) directly from native storage. For encrypted backups with history, use Back up on your computer.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = state.busy == null) { includePasskeys = !includePasskeys },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = includePasskeys,
+                onCheckedChange = { includePasskeys = it },
+                enabled = state.busy == null,
+                modifier = Modifier.testTag("export-include-passkeys"),
+            )
+            Text("Include passkey private keys", style = MaterialTheme.typography.bodyMedium)
+        }
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Confirm this phone's password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            enabled = state.busy == null,
+            modifier = Modifier.fillMaxWidth().testTag("export-password"),
+        )
+        state.lastExport?.let { exported ->
+            val kinds = describeCxfKinds(exported.logins, exported.notes, exported.cards, exported.identities)
+            val passkeyDetail = when {
+                exported.passkeys > 0u -> " · ${exported.passkeys} ${if (exported.passkeys == 1u) "passkey" else "passkeys"}"
+                exported.skippedPasskeys > 0u -> " · ${exported.skippedPasskeys} ${if (exported.skippedPasskeys == 1u) "passkey" else "passkeys"} omitted"
+                else -> ""
+            }
+            Card(Modifier.fillMaxWidth().testTag("cxf-export-summary")) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Exported as FIDO CXF", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${exported.items} ${if (exported.items == 1u) "item" else "items"}" +
+                            (if (kinds.isNotEmpty()) ": $kinds" else "") + passkeyDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = {
+                val entered = password
+                session.prepareCxfExport(entered, includePasskeys) { suggestedName ->
+                    password = ""
+                    saver.launch(suggestedName)
+                }
+            },
+            enabled = password.isNotEmpty() && state.busy == null,
+            modifier = Modifier.fillMaxWidth().testTag("start-cxf-export"),
+        ) { Text(if (state.lastExport != null) "Export another copy" else "Choose where to export") }
+        Spacer(Modifier.height(24.dp))
     }
 }
 

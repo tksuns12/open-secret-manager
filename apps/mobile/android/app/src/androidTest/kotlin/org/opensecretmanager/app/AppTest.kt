@@ -269,6 +269,33 @@ class AppTest {
     }
 
     @Test
+    fun fidoCxfExportAndImportScreensEnforceWarningAndPasswordCheck() {
+        withTheFrozenVault()
+        waitFor("locked")
+        compose.onNodeWithTag("password").performTextInput(password)
+        compose.onNodeWithTag("unlock").performClick()
+        waitFor("item:Bank")
+
+        compose.onNodeWithTag("settings").performClick()
+        compose.onNodeWithTag("import-cxf").performClick()
+        waitFor("choose-cxf-import")
+        compose.onNodeWithTag("back").performClick()
+
+        compose.onNodeWithTag("export-cxf").performClick()
+        waitFor("cxf-export-warning")
+        compose.onNodeWithTag("start-cxf-export").assertIsNotEnabled()
+        compose.onNodeWithTag("export-include-passkeys").performClick()
+        compose.onNodeWithTag("export-password").performTextInput("not the password")
+        compose.onNodeWithTag("start-cxf-export").performClick()
+        compose.waitUntilAtLeastOneExists(
+            hasText("That is not this phone's current password · nothing was exported"),
+            30_000,
+        )
+        compose.onNodeWithTag("back").performClick()
+        waitFor("export-cxf")
+    }
+
+    @Test
     fun recordsTakenOutOfTheFileAreSaidAfterUnlockingUntilConfirmed() {
         // The format 8 fixture with the first version of Mail taken out
         // (prepare.sh makes it).

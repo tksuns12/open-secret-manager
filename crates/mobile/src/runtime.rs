@@ -34,11 +34,12 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    CardDetail, CardFill, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail,
-    IdentityFill, IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
-    IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
-    PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth,
-    RebasedEdit, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
+    CardDetail, CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState,
+    DraftGuard, HistoryEntry, IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion,
+    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
+    ItemDraft, ItemSummary, MobileError, OneTimeCode, PasskeyCaller, PasskeyChoice,
+    PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword,
+    SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -58,6 +59,8 @@ const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(120);
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// While online, how often it syncs without being asked.
 const SYNC_INTERVAL: Duration = Duration::from_secs(60);
+/// Maximum size of an imported FIDO CXF JSON file (128 MiB), matching desktop.
+const MAX_IMPORT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MIN_PASSWORD_CHARS: usize = 12;
 
 struct Control {
@@ -121,6 +124,9 @@ pub(crate) struct Runtime {
     directory: PathBuf,
     port: u16,
     vault: Mutex<Option<Vault>>,
+    /// Parsed FIDO CXF import awaiting owner confirmation; cleared on lock.
+    /// Lock order: always acquire `vault` before `pending_import`.
+    pending_import: Mutex<Option<osm_vault_core::ImportPreview>>,
     peers: Mutex<PeerStore>,
     addresses: AddressBook,
     control: Mutex<Option<Arc<Control>>>,
@@ -247,6 +253,7 @@ impl Runtime {
         Ok(Self {
             port,
             vault: Mutex::new(vault),
+            pending_import: Mutex::new(None),
             peers: Mutex::new(peers),
             addresses,
             control: Mutex::new(None),
@@ -305,9 +312,11 @@ impl Runtime {
     }
 
     pub(crate) async fn lock(&self) {
-        if let Some(vault) = self.vault.lock().await.as_mut() {
+        let mut vault = self.vault.lock().await;
+        if let Some(vault) = vault.as_mut() {
             vault.lock();
         }
+        self.pending_import.lock().await.take();
     }
 
     pub(crate) async fn change_password(
@@ -665,6 +674,167 @@ impl Runtime {
             self.sync_soon().await;
         }
         Ok(u32::try_from(dismissed).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) async fn export_fido_cxf_to_file(
+        &self,
+        current_password: &str,
+        path: &std::path::Path,
+        include_passkeys: bool,
+    ) -> Result<CxfExportSummary, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let summary = vault
+            .export_fido_cxf(
+                current_password,
+                path,
+                osm_vault_core::CxfExportOptions { include_passkeys },
+            )
+            .map_err(|error| match error {
+                osm_vault_core::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                    MobileError::FileExists
+                }
+                other => other.into(),
+            })?;
+        Ok(CxfExportSummary {
+            items: u32::try_from(summary.items).unwrap_or(u32::MAX),
+            logins: u32::try_from(summary.logins).unwrap_or(u32::MAX),
+            notes: u32::try_from(summary.notes).unwrap_or(u32::MAX),
+            cards: u32::try_from(summary.cards).unwrap_or(u32::MAX),
+            identities: u32::try_from(summary.identities).unwrap_or(u32::MAX),
+            passkeys: u32::try_from(summary.passkeys).unwrap_or(u32::MAX),
+            skipped_passkeys: u32::try_from(summary.skipped_passkeys).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub(crate) async fn preview_fido_cxf_file(
+        &self,
+        path: &std::path::Path,
+        file_name: &str,
+    ) -> Result<CxfImportSummary, MobileError> {
+        use std::io::Read as _;
+
+        let file = std::fs::File::open(path).map_err(|error| MobileError::InvalidImport {
+            reason: format!("the file cannot be read: {error}"),
+        })?;
+        let meta = file
+            .metadata()
+            .map_err(|error| MobileError::InvalidImport {
+                reason: format!("the file cannot be read: {error}"),
+            })?;
+        if !meta.is_file() {
+            return Err(MobileError::InvalidImport {
+                reason: "the chosen path is not a regular file".into(),
+            });
+        }
+        if meta.len() > MAX_IMPORT_FILE_BYTES {
+            return Err(MobileError::InvalidImport {
+                reason: "the file is too large to be an export of logins".into(),
+            });
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(MAX_IMPORT_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| MobileError::InvalidImport {
+                reason: format!("the file cannot be read: {error}"),
+            })?;
+        if bytes.len() as u64 > MAX_IMPORT_FILE_BYTES {
+            return Err(MobileError::InvalidImport {
+                reason: "the file is too large to be an export of logins".into(),
+            });
+        }
+        let preview =
+            osm_vault_core::preview_import(osm_vault_core::ImportFormat::FidoCxfJson, &bytes)?;
+        let vault = self.vault.lock().await;
+        let existing = vault.as_ref().ok_or(MobileError::NoVault)?.list()?;
+        let count = |kind: ItemKind| -> u32 {
+            u32::try_from(
+                preview
+                    .items()
+                    .iter()
+                    .filter(|item| item.kind == kind)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX)
+        };
+        let passkeys = u32::try_from(
+            preview
+                .items()
+                .iter()
+                .map(|item| item.passkeys.len())
+                .sum::<usize>(),
+        )
+        .unwrap_or(u32::MAX);
+        let already = u32::try_from(
+            preview
+                .items()
+                .iter()
+                .filter(|item| {
+                    existing.iter().any(|known| {
+                        known.kind == item.kind
+                            && known.url.trim() == item.url.trim()
+                            && known.username.trim() == item.username.trim()
+                            && (!item.url.trim().is_empty() || !item.username.trim().is_empty())
+                    })
+                })
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let display_name = if file_name.trim().is_empty() {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            file_name.trim().to_owned()
+        };
+        let summary = CxfImportSummary {
+            file: display_name,
+            items: u32::try_from(preview.valid_count()).unwrap_or(u32::MAX),
+            logins: count(ItemKind::Login),
+            notes: count(ItemKind::SecureNote),
+            cards: count(ItemKind::Card),
+            identities: count(ItemKind::Identity),
+            passkeys,
+            already,
+            warnings: preview
+                .warnings()
+                .iter()
+                .map(|warning| ImportWarning {
+                    row: u32::try_from(warning.row).unwrap_or(u32::MAX),
+                    message: warning.message.clone(),
+                })
+                .collect(),
+        };
+        // Store while still holding `self.vault` so a concurrent lock cannot
+        // clear `pending_import` before this preview is installed.
+        *self.pending_import.lock().await = Some(preview);
+        Ok(summary)
+    }
+
+    pub(crate) async fn confirm_import(self: &Arc<Self>) -> Result<u32, MobileError> {
+        let added = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if !vault.is_unlocked() {
+                return Err(MobileError::Locked);
+            }
+            let preview = self
+                .pending_import
+                .lock()
+                .await
+                .take()
+                .ok_or(MobileError::NoImport)?;
+            vault.confirm_import(preview)?.len()
+        };
+        if added > 0 {
+            self.sync_soon().await;
+        }
+        Ok(u32::try_from(added).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) async fn cancel_import(&self) {
+        self.pending_import.lock().await.take();
     }
 
     /// After a change here, online: syncs at once rather than at the next

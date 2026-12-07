@@ -200,6 +200,35 @@ class DeviceTest {
             assertEquals(24, generatePassword(defaultPasswordOptions().copy(length = 24u)).length)
             assertEquals(5, generatePassphrase(defaultPassphraseOptions()).split("-").size)
 
+            // FIDO CXF 1.0 portable export and import round-trip through Kotlin bindings.
+            val cxfFile = File(folder, "mobile-export.cxf.json")
+            fails<MobileException.InvalidCredentials> {
+                device.exportFidoCxfToFile("wrong password", cxfFile.path, true)
+            }
+            assertFalse(cxfFile.exists())
+            val exported = device.exportFidoCxfToFile(password, cxfFile.path, true)
+            assertTrue(exported.items >= 2u)
+            fails<MobileException.FileExists> {
+                device.exportFidoCxfToFile(password, cxfFile.path, true)
+            }
+            val beforeImport = device.items().size
+            val preview = device.previewFidoCxfFile(cxfFile.path, "mobile-export.cxf.json")
+            assertEquals("mobile-export.cxf.json", preview.file)
+            assertEquals(exported.items, preview.items)
+            assertTrue(preview.warnings.isEmpty())
+            assertEquals(beforeImport, device.items().size)
+            device.cancelImport()
+            fails<MobileException.NoImport> { device.confirmImport() }
+            device.previewFidoCxfFile(cxfFile.path, "mobile-export.cxf.json")
+            val added = device.confirmImport()
+            assertEquals(exported.items, added)
+            assertEquals(beforeImport + added.toInt(), device.items().size)
+            fails<MobileException.NoImport> { device.confirmImport() }
+            val badCxf = File(folder, "bad.json").apply { writeText("not json") }
+            fails<MobileException.InvalidImport> { device.previewFidoCxfFile(badCxf.path, "bad.json") }
+            cxfFile.delete()
+            badCxf.delete()
+
             // A copy of a vault is not a device of its vault's devices.
             fails<MobileException.Network> { device.goOnline() }
             assertEquals(SyncState.OFFLINE, device.syncStatus().state)

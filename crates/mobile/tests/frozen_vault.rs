@@ -2006,3 +2006,146 @@ fn mobile_custom_fields_edit_rebase_and_trash_purge() {
     assert!(device.deleted_items().unwrap().is_empty());
     assert_eq!(device.empty_trash().unwrap(), 0);
 }
+
+#[test]
+fn mobile_fido_cxf_export_and_import_round_trip_with_password_and_lock_boundaries() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let with_passkeys = out_dir.path().join("mobile-export.cxf.json");
+    let without_passkeys = out_dir.path().join("mobile-no-pk.cxf.json");
+
+    // Locked vault refuses export and preview.
+    assert!(matches!(
+        device.export_fido_cxf_to_file(
+            PASSWORD.into(),
+            with_passkeys.to_string_lossy().into_owned(),
+            true,
+        ),
+        Err(MobileError::Locked)
+    ));
+    assert!(!with_passkeys.exists());
+
+    device.unlock(PASSWORD.into()).unwrap();
+
+    // Add a login with a passkey so we test both passkey inclusion and exclusion.
+    let created_pk = device
+        .ios_create_passkey(
+            osm_mobile::IosPasskeyRegistrationRequest {
+                rp_id: "example.test".into(),
+                user_handle: b"mobile-cxf-user".to_vec(),
+                user_name: "alice@example.test".into(),
+                client_data_hash: vec![3_u8; 32],
+                algorithms: vec![-7],
+                exclude_credential_ids: Vec::new(),
+                verification: osm_mobile::PasskeyVerification::Preferred,
+            },
+            true,
+            None,
+        )
+        .unwrap();
+    assert!(!created_pk.credential_id.is_empty());
+
+    // Wrong password refuses without creating a file.
+    assert!(matches!(
+        device.export_fido_cxf_to_file(
+            "wrong password".into(),
+            with_passkeys.to_string_lossy().into_owned(),
+            true,
+        ),
+        Err(MobileError::InvalidCredentials)
+    ));
+    assert!(!with_passkeys.exists());
+
+    // Export with passkeys succeeds and never overwrites an existing file.
+    let exported = device
+        .export_fido_cxf_to_file(
+            PASSWORD.into(),
+            with_passkeys.to_string_lossy().into_owned(),
+            true,
+        )
+        .unwrap();
+    assert!(exported.items >= 3);
+    assert_eq!(exported.passkeys, 1);
+    assert_eq!(exported.skipped_passkeys, 0);
+    assert!(matches!(
+        device.export_fido_cxf_to_file(
+            PASSWORD.into(),
+            with_passkeys.to_string_lossy().into_owned(),
+            true,
+        ),
+        Err(MobileError::FileExists)
+    ));
+
+    // Export without passkeys omits passkey private keys.
+    let no_pk = device
+        .export_fido_cxf_to_file(
+            PASSWORD.into(),
+            without_passkeys.to_string_lossy().into_owned(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(no_pk.items, exported.items);
+    assert_eq!(no_pk.passkeys, 0);
+    assert_eq!(no_pk.skipped_passkeys, 1);
+
+    // Preview reports counts, passkeys, and duplicates without writing yet.
+    let before_count = device.items().unwrap().len();
+    let preview = device
+        .preview_fido_cxf_file(
+            with_passkeys.to_string_lossy().into_owned(),
+            "mobile-export.cxf.json".into(),
+        )
+        .unwrap();
+    assert_eq!(preview.file, "mobile-export.cxf.json");
+    assert_eq!(preview.items, exported.items);
+    assert_eq!(preview.passkeys, 1);
+    assert!(preview.already >= 2);
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(device.items().unwrap().len(), before_count);
+
+    // Locking drops the pending import preview.
+    device.lock();
+    device.unlock(PASSWORD.into()).unwrap();
+    assert!(matches!(
+        device.confirm_import(),
+        Err(MobileError::NoImport)
+    ));
+
+    // Preview + cancel drops the preview without writing.
+    device
+        .preview_fido_cxf_file(
+            without_passkeys.to_string_lossy().into_owned(),
+            "mobile-no-pk.cxf.json".into(),
+        )
+        .unwrap();
+    device.cancel_import();
+    assert!(matches!(
+        device.confirm_import(),
+        Err(MobileError::NoImport)
+    ));
+
+    // Preview + confirm imports all items into the vault cleanly.
+    device
+        .preview_fido_cxf_file(
+            with_passkeys.to_string_lossy().into_owned(),
+            "mobile-export.cxf.json".into(),
+        )
+        .unwrap();
+    let added = device.confirm_import().unwrap();
+    assert_eq!(added, exported.items);
+    assert_eq!(device.items().unwrap().len(), before_count + added as usize);
+    // Confirmation is single-use.
+    assert!(matches!(
+        device.confirm_import(),
+        Err(MobileError::NoImport)
+    ));
+
+    // Malformed file returns InvalidImport without panicking.
+    let bad_path = out_dir.path().join("bad.json");
+    std::fs::write(&bad_path, b"not json at all").unwrap();
+    assert!(matches!(
+        device.preview_fido_cxf_file(bad_path.to_string_lossy().into_owned(), "bad.json".into(),),
+        Err(MobileError::InvalidImport { .. })
+    ));
+}

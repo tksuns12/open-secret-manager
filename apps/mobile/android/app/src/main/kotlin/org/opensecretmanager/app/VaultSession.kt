@@ -1,12 +1,20 @@
 package org.opensecretmanager.app
 
 import android.content.Context
+import android.net.Uri
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -32,6 +40,8 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.CardFill
+import org.opensecretmanager.vault.CxfExportSummary
+import org.opensecretmanager.vault.CxfImportSummary
 import org.opensecretmanager.vault.DeletedEntry
 import org.opensecretmanager.vault.AndroidKeystore
 import org.opensecretmanager.vault.Device
@@ -79,6 +89,14 @@ data class UiState(
     val rowsChanged: Boolean = false,
     /** The screen that changes this phone's password is open. */
     val passwordChange: Boolean = false,
+    /** The FIDO CXF import screen is open. */
+    val cxfImport: Boolean = false,
+    /** Non-secret preview of a chosen FIDO CXF file awaiting confirmation. */
+    val importPreview: CxfImportSummary? = null,
+    /** The FIDO CXF export screen is open. */
+    val cxfExport: Boolean = false,
+    /** Non-secret summary of the last completed FIDO CXF export. */
+    val lastExport: CxfExportSummary? = null,
     /**
      * How many times the vault was locked since the app started: what the
      * screens keep of it, a search for one, is let go of at each, even one
@@ -141,6 +159,12 @@ class VaultSession(private val context: Context, private val folder: File) {
     internal val healthChecksForTests = AtomicInteger(0)
     /** Locks the vault once the time it stays unlocked for has run out. */
     private var lockLater: Job? = null
+    /** Protects the private staged CXF export file while Android's system file picker is open. */
+    private val pendingExportLock = Any()
+    private var pendingExportFile: File? = null
+    private var pendingExportSummary: CxfExportSummary? = null
+    /** True while this app is waiting for Android's SAF file picker to return. */
+    @Volatile private var awaitingFilePicker = false
     /**
      * The same for a vault that became unlocked while the app was away from
      * the screen ([lockIfUnlockedAway]). Under [calls].
@@ -180,6 +204,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     private val opened = CompletableDeferred<Unit>()
 
     init {
+        cleanupStaleCxfTemps()
         scope.launch {
             for (work in calls) runCatching { work() }
         }
@@ -425,6 +450,10 @@ class VaultSession(private val context: Context, private val folder: File) {
                 history = current.history.takeIf { screen == Screen.UNLOCKED },
                 deleted = current.deleted.takeIf { screen == Screen.UNLOCKED },
                 passwordChange = current.passwordChange && screen == Screen.UNLOCKED,
+                cxfImport = current.cxfImport && screen == Screen.UNLOCKED,
+                importPreview = current.importPreview.takeIf { screen == Screen.UNLOCKED },
+                cxfExport = current.cxfExport && screen == Screen.UNLOCKED,
+                lastExport = current.lastExport.takeIf { screen == Screen.UNLOCKED },
                 rowsChanged = screen == Screen.UNLOCKED && device.rowsChanged(),
             )
         }
@@ -529,13 +558,21 @@ class VaultSession(private val context: Context, private val folder: File) {
     /** Locks the vault, and lets go of what the screens held of it. Under [calls]. */
     private fun lockVault(device: Device) {
         PendingSave.clear()
+        awaitingFilePicker = false
+        clearPendingExport()
         device.lock()
         synchronized(stateLock) {
             unlockedNow = false
             lockAt = null
             lockEpoch.incrementAndGet()
         }
-        _state.update { it.copy(detail = null, editor = null, history = null, deleted = null, passwordChange = false, locks = it.locks + 1) }
+        _state.update {
+            it.copy(
+                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                locks = it.locks + 1,
+            )
+        }
     }
 
     /** Locks an unlocked vault: not one being joined. Under [calls]. */
@@ -568,7 +605,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             it.copy(
                 screen = Screen.LOCKED, items = emptyList(), attention = emptyMap(), detail = null, editor = null, history = null,
-                deleted = null, passwordChange = false, rowsChanged = false,
+                deleted = null, passwordChange = false, cxfImport = false, importPreview = null,
+                cxfExport = false, lastExport = null, rowsChanged = false,
             )
         }
     }
@@ -765,6 +803,227 @@ class VaultSession(private val context: Context, private val folder: File) {
             "$removed ${if (removed == 1u) "item" else "items"} removed from Recently deleted"
         }
         _state.update { it.copy(deleted = remaining, notice = message) }
+    }
+
+    fun openCxfImport() {
+        _state.update { it.copy(cxfImport = true, importPreview = null) }
+    }
+
+    fun closeCxfImport() {
+        awaitingFilePicker = false
+        _state.update { it.copy(cxfImport = false, importPreview = null) }
+        run(null) { device?.cancelImport() }
+    }
+
+    fun beginFilePicker() {
+        awaitingFilePicker = true
+    }
+
+    fun endFilePicker() {
+        awaitingFilePicker = false
+    }
+
+    /** Copies a chosen SAF document into a private cache file (bounded to 128 MiB),
+     * parses it inside Rust without keeping plaintext in Kotlin, wipes the temp copy,
+     * and publishes only the non-secret summary for confirmation. */
+    fun previewCxfImport(uri: Uri) = run("Reading FIDO CXF file…") {
+        awaitingFilePicker = false
+        val dev = device ?: throw MobileException.NoVault()
+        val displayName = displayNameOf(uri) ?: "export.cxf.json"
+        val temp = File(context.cacheDir, "cxf-import-${UUID.randomUUID()}.json")
+        try {
+            val copied = copyBoundedFromUri(uri, temp, MAX_IMPORT_BYTES)
+            if (!copied) {
+                _state.update { it.copy(notice = "That file is too large to import (maximum 128 MiB)") }
+                return@run
+            }
+            val summary = dev.previewFidoCxfFile(temp.path, displayName)
+            _state.update { it.copy(cxfImport = true, importPreview = summary) }
+        } finally {
+            wipeAndDelete(temp)
+        }
+    }
+
+    fun cancelCxfImportPreview() {
+        _state.update { it.copy(importPreview = null) }
+        run(null) { device?.cancelImport() }
+    }
+
+    fun confirmCxfImport() = run("Importing…", invalidatesHealth = true) {
+        val dev = device ?: throw MobileException.NoVault()
+        val added = dev.confirmImport()
+        _state.update {
+            it.copy(
+                cxfImport = false,
+                importPreview = null,
+                notice = "Imported $added ${if (added == 1u) "item" else "items"}",
+            )
+        }
+        refresh()
+    }
+
+    fun openCxfExport() {
+        clearPendingExport()
+        _state.update { it.copy(cxfExport = true, lastExport = null) }
+    }
+
+    fun closeCxfExport() {
+        awaitingFilePicker = false
+        clearPendingExport()
+        _state.update { it.copy(cxfExport = false, lastExport = null) }
+    }
+
+    /** Verifies [currentPassword] and writes FIDO CXF JSON directly from Rust to a private
+     * temp file before launching Android's SAF CreateDocument picker. */
+    fun prepareCxfExport(
+        currentPassword: String,
+        includePasskeys: Boolean,
+        onReady: (String) -> Unit,
+    ) = run("Preparing export…") {
+        val dev = device ?: throw MobileException.NoVault()
+        clearPendingExport()
+        val temp = File(context.cacheDir, "cxf-export-${UUID.randomUUID()}.json")
+        try {
+            val summary = dev.exportFidoCxfToFile(currentPassword, temp.path, includePasskeys)
+            synchronized(pendingExportLock) {
+                pendingExportFile = temp
+                pendingExportSummary = summary
+            }
+            awaitingFilePicker = true
+            val suggestedName = "Open Secret Manager ${todayUtc()}.cxf.json"
+            withContext(Dispatchers.Main) { onReady(suggestedName) }
+        } catch (error: MobileException.InvalidCredentials) {
+            wipeAndDelete(temp)
+            _state.update { it.copy(notice = "That is not this phone's current password · nothing was exported") }
+        } catch (error: Exception) {
+            wipeAndDelete(temp)
+            throw error
+        }
+    }
+
+    /** Copies the staged private CXF export file to the SAF [uri] chosen by the owner
+     * (or discards it if cancelled), then immediately wipes and deletes the temp file. */
+    fun finishCxfExport(uri: Uri?) {
+        awaitingFilePicker = false
+        val staged: Pair<File, CxfExportSummary>? = synchronized(pendingExportLock) {
+            val file = pendingExportFile
+            val summary = pendingExportSummary
+            pendingExportFile = null
+            pendingExportSummary = null
+            if (file != null && summary != null) file to summary else null
+        }
+        if (staged == null) return
+        val (temp, summary) = staged
+        if (uri == null) {
+            scope.launch { wipeAndDelete(temp) }
+            return
+        }
+        run("Writing export…") {
+            val buffer = ByteArray(8192)
+            try {
+                val out = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("could not open destination file")
+                out.use { output ->
+                    temp.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        lastExport = summary,
+                        notice = "Exported ${summary.items} ${if (summary.items == 1u) "item" else "items"} as FIDO CXF",
+                    )
+                }
+            } finally {
+                buffer.fill(0)
+                wipeAndDelete(temp)
+            }
+        }
+    }
+
+    private fun displayNameOf(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index)?.trim()?.takeIf { it.isNotEmpty() } else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    private fun copyBoundedFromUri(uri: Uri, destination: File, maxBytes: Long): Boolean {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw MobileException.InvalidImport("the chosen file could not be opened")
+        val buffer = ByteArray(8192)
+        var total = 0L
+        try {
+            input.use { stream ->
+                destination.outputStream().use { output ->
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return false
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            return true
+        } finally {
+            buffer.fill(0)
+        }
+    }
+
+    private fun clearPendingExport() {
+        val file = synchronized(pendingExportLock) {
+            val old = pendingExportFile
+            pendingExportFile = null
+            pendingExportSummary = null
+            old
+        }
+        if (file != null) wipeAndDelete(file)
+    }
+
+    private fun cleanupStaleCxfTemps() {
+        runCatching {
+            context.cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && (file.name.startsWith("cxf-export-") || file.name.startsWith("cxf-import-"))) {
+                    wipeAndDelete(file)
+                }
+            }
+        }
+    }
+
+    private fun wipeAndDelete(file: File) {
+        runCatching {
+            if (file.exists() && file.isFile) {
+                val zeros = ByteArray(8192)
+                RandomAccessFile(file, "rw").use { raf ->
+                    var remaining = raf.length()
+                    raf.seek(0)
+                    while (remaining > 0) {
+                        val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                        raf.write(zeros, 0, chunk)
+                        remaining -= chunk
+                    }
+                    raf.fd.sync()
+                }
+            }
+        }
+        runCatching { file.delete() }
+    }
+
+    private fun todayUtc(): String {
+        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        formatter.timeZone = TimeZone.getTimeZone("UTC")
+        return formatter.format(Date())
     }
 
     /** A new password or passphrase from the shared generator, as the owner chose ([Generator]). */
@@ -1093,7 +1352,10 @@ class VaultSession(private val context: Context, private val folder: File) {
         askAtOnce.set(true)
         foreground?.cancel()
         foreground = null
-        val stay = StayUnlocked.millis(context)
+        val stay = maxOf(
+            StayUnlocked.millis(context),
+            if (awaitingFilePicker) FILE_PICKER_GRACE_MS else 0L,
+        )
         val atOnce = stay <= 0
         val deadline = if (stay > 0) SystemClock.elapsedRealtime() + stay else null
         val bgEpoch = synchronized(stateLock) {
@@ -1153,6 +1415,8 @@ class VaultSession(private val context: Context, private val folder: File) {
      */
     fun onScreenOff() {
         OtherFieldService.cancel()
+        awaitingFilePicker = false
+        clearPendingExport()
         askAtOnce.set(true)
         if (StayUnlocked.throughScreenOff(context)) return
         PendingSave.clear()
@@ -1208,6 +1472,12 @@ class VaultSession(private val context: Context, private val folder: File) {
 
         /** The most often the passwords are checked again with nothing the owner did and no change of the list. */
         const val HEALTH_EVERY_MS = 60_000L
+
+        /** Bounded grace period while Android's system SAF file picker covers MainActivity. */
+        const val FILE_PICKER_GRACE_MS = 60_000L
+
+        /** Maximum size of an imported FIDO CXF JSON file (128 MiB), matching desktop. */
+        const val MAX_IMPORT_BYTES = 128L * 1024L * 1024L
     }
 
     private fun describe(error: MobileException): String = when (error) {
@@ -1240,6 +1510,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.ChangedElsewhere -> "This item changed since you opened it · open it again"
         is MobileException.InConflict -> "Two devices changed this item at once · choose a version on your computer"
         is MobileException.NotEditableHere -> "Identities are edited on your computer"
+        is MobileException.InvalidImport -> error.reason
+        is MobileException.NoImport -> "Choose an export file first"
+        is MobileException.FileExists -> "A file of that name is already there"
         is MobileException.Network -> "Could not reach your other devices · ${error.reason}"
         is MobileException.Storage -> "Something went wrong on this phone · ${error.reason}"
         is MobileException.KeystoreUnavailable -> "This phone's keystore did not answer · try again"

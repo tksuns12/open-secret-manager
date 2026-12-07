@@ -112,6 +112,15 @@ pub enum MobileError {
     /// Reserved for item kinds edited on a computer only.
     #[error("that kind of item is edited on a computer")]
     NotEditableHere,
+    /// A file chosen to import is not a supported export or cannot be read.
+    #[error("{reason}")]
+    InvalidImport { reason: String },
+    /// Confirmed an import when none was chosen or after the vault locked.
+    #[error("choose an export file first")]
+    NoImport,
+    /// Export destination already exists and is never overwritten.
+    #[error("a file of that name is already there")]
+    FileExists,
     // Not `message`: in Kotlin every exception has one already.
     #[error("{reason}")]
     Network { reason: String },
@@ -163,6 +172,7 @@ impl From<osm_vault_core::Error> for MobileError {
             Error::OriginMismatch => Self::NotForThisPage,
             Error::UserVerificationRequired => Self::NotVerified,
             Error::InvalidItem(reason) => Self::InvalidItem { reason },
+            Error::InvalidImport(reason) => Self::InvalidImport { reason },
             Error::Conflict { .. } => Self::ChangedElsewhere,
             Error::Unresolved => Self::InConflict,
             error => Self::Storage {
@@ -1192,6 +1202,41 @@ pub struct CardNumberCheck {
     pub passes: bool,
 }
 
+/// Non-secret summary of a FIDO CXF 1.0 portable export written to disk.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CxfExportSummary {
+    pub items: u32,
+    pub logins: u32,
+    pub notes: u32,
+    pub cards: u32,
+    pub identities: u32,
+    pub passkeys: u32,
+    pub skipped_passkeys: u32,
+}
+
+/// An entry in an imported export file that was skipped, with why. No secret.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportWarning {
+    pub row: u32,
+    pub message: String,
+}
+
+/// What a FIDO CXF 1.0 import would add, shown before the owner confirms. No secret.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CxfImportSummary {
+    pub file: String,
+    pub items: u32,
+    pub logins: u32,
+    pub notes: u32,
+    pub cards: u32,
+    pub identities: u32,
+    pub passkeys: u32,
+    /// Items with the same kind, website, and username as one already in the vault;
+    /// added as items of their own all the same.
+    pub already: u32,
+    pub warnings: Vec<ImportWarning>,
+}
+
 /// A short-lived one-time code with its time step and remaining seconds.
 /// Never carries the underlying TOTP secret.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
@@ -1921,6 +1966,48 @@ impl Device {
     /// returns how many were dismissed.
     pub fn empty_trash(&self) -> Result<u32, MobileError> {
         self.tokio.block_on(self.inner.empty_trash())
+    }
+
+    /// Verifies `current_password` and exports all live vault items as
+    /// unencrypted FIDO CXF 1.0 JSON directly to `path` (`0600`, `create_new`)
+    /// without returning plaintext across the FFI boundary.
+    pub fn export_fido_cxf_to_file(
+        &self,
+        current_password: String,
+        path: String,
+        include_passkeys: bool,
+    ) -> Result<CxfExportSummary, MobileError> {
+        let current_password = Zeroizing::new(current_password);
+        self.tokio.block_on(self.inner.export_fido_cxf_to_file(
+            &current_password,
+            std::path::Path::new(&path),
+            include_passkeys,
+        ))
+    }
+
+    /// Reads and validates a FIDO CXF 1.0 JSON file at `path` (bounded to
+    /// 128 MiB), keeps the parsed items in native memory until confirmed or
+    /// locked, and returns only non-secret counts and warnings.
+    pub fn preview_fido_cxf_file(
+        &self,
+        path: String,
+        file_name: String,
+    ) -> Result<CxfImportSummary, MobileError> {
+        self.tokio.block_on(
+            self.inner
+                .preview_fido_cxf_file(std::path::Path::new(&path), &file_name),
+        )
+    }
+
+    /// Commits the previously previewed FIDO CXF import into the vault as new
+    /// items, returns how many were added, and schedules sync if online.
+    pub fn confirm_import(&self) -> Result<u32, MobileError> {
+        self.tokio.block_on(self.inner.confirm_import())
+    }
+
+    /// Drops any unconfirmed import preview from memory.
+    pub fn cancel_import(&self) {
+        self.tokio.block_on(self.inner.cancel_import())
     }
 
     /// Connects to the inviting device from an invitation and returns the
