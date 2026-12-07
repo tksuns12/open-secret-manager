@@ -495,14 +495,17 @@ async fn the_control_plane_runs_between_devices_over_pinned_tls() {
     }
 
     // The removed device comes back: its certificate is no longer accepted,
-    // so it can neither announce itself nor disturb the others.
+    // so it can neither announce itself nor disturb the others. Restarting A
+    // also starts its OpenRaft background task, which may already dial both
+    // surviving voters B and C and learn its removal before the explicit
+    // announce calls below run.
     a.restart(VAULT).await;
     a.listen().await;
-    assert!(!a.endpoint.told_removed());
     for device in [&b, &c] {
         // Each remaining voter answers Removed; quorum confirmation settles
         // once both surviving voters have refused A (the first alone returns
-        // NotAMember until the second confirms removal).
+        // NotAMember until the second confirms removal, or Removed at once if
+        // A's background Raft RPCs already received both refusals).
         assert!(matches!(
             a.endpoint.announce(device.id, device.pin()).await,
             Err(Error::Removed | Error::NotAMember)
