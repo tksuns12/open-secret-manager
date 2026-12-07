@@ -15,18 +15,18 @@
     "test:app": "node --test --test-concurrency=1 \"e2e/*.test.mjs\""
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "playwright": "^1.63.0",
-    "selenium-webdriver": "^4.50.0",
+    "playwright": "^1.65.2",
+    "selenium-webdriver": "^4.54.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.3"
   }
