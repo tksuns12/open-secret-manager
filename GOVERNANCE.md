@@ -55,8 +55,7 @@ with repository triage, code review, and release permissions, updating
   service dependency. Any community member can verify builds or fork and
   continue development immediately if needed.
 - **Maintainer continuity:** Because the project currently has a single active
-  maintainer, the project cannot yet claim a bus factor of 2 or more. The
-  maintainer keeps an offline recovery/succession procedure for GitHub
-  administration, browser store listings, and release signing material so
-  control can be transferred cleanly rather than lost; adding a second active
-  co-maintainer is tracked on [`ROADMAP.md`](ROADMAP.md).
+  maintainer (`@tksuns12`), it does not yet have a bus factor of 2 or an
+  established co-admin / offline account-and-key succession arrangement. Adding
+  a second active co-maintainer or documented continuity plan is tracked on
+  [`ROADMAP.md`](ROADMAP.md).
