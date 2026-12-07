@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, ArrowDownToLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
-import type { ArchivedItem, ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
 
 const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
@@ -121,6 +121,7 @@ function App() {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   // An item's history, while it is open.
   const [history, setHistory] = useState<{ id: string; title: string; versions: HistoryEntry[] } | null>(null);
   // The items deleted, while that list is open.
@@ -249,7 +250,7 @@ function App() {
     return true;
   }
   function showLocked() {
-    setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false); setArchivesOpen(false); setImportOpen(false); setShown(null); setHistory(null); setDeleted(null);
+    setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false); setArchivesOpen(false); setImportOpen(false); setExportOpen(false); setShown(null); setHistory(null); setDeleted(null);
     setGeneratorOpen(false); setDevicesOpen(false); setBackupOpen(false); setBrowserOpen(false); setSettingsOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
@@ -977,7 +978,7 @@ function App() {
         <header className="topbar"><div className="breadcrumbs"><span>Personal vault</span><ChevronRight size={15} /><strong>{filter}</strong></div><div className="top-actions"><button className={`sync-status ${syncLabel(sync).tone}`} onClick={() => setDevicesOpen(true)} disabled={devicesUnavailable} title={sync.message ?? undefined}><span className="status-dot" />{syncLabel(sync).text}</button><button className="icon-button" title="Lock vault" onClick={lock}><LockKeyhole size={18} /></button></div></header>
         <div className="workspace">
           <div className="list-column">
-            <div className="list-heading"><div><p className="eyebrow">{filter.toUpperCase()}</p><h1>{visible.length} <span>items</span></h1></div><button className="icon-button bordered" title="Import" onClick={() => setImportOpen(true)} disabled={locked}><ArrowDownToLine size={17} /></button></div>
+            <div className="list-heading"><div><p className="eyebrow">{filter.toUpperCase()}</p><h1>{visible.length} <span>items</span></h1></div><div className="list-heading-actions"><button className="icon-button bordered" title="Import" onClick={() => setImportOpen(true)} disabled={locked}><ArrowDownToLine size={17} /></button><button className="icon-button bordered" title="Export" onClick={() => setExportOpen(true)} disabled={locked}><ArrowUpFromLine size={17} /></button></div></div>
             {!locked && backupAge?.due && <div className="backup-reminder"><HardDriveDownload size={13} /><span>{backupAge.days === null ? "No backup of this vault yet" : `Last backup ${backupAge.days} days ago, from ${backupAge.device ? `device ${backupAge.device}` : "this computer"}`}</span><button onClick={() => setBackupOpen(true)} disabled={previewMode}>Back up</button></div>}
             {!locked && held.length > 0 && <div className="conflict-banner held-banner"><CircleAlert size={16} /><div><strong>{held.length} {held.length === 1 ? "change is" : "changes are"} held for review</strong><span>Written by a device that is not one of this vault's devices. Not part of your vault until you decide.</span></div><button className="conflict-action" onClick={() => setHeldOpen(true)}>Review</button></div>}
             <label className="search-box"><Search size={17} /><input ref={searchRef} aria-label="Search vault" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your vault" /><kbd>⌘ K</kbd></label>
@@ -1004,6 +1005,7 @@ function App() {
       {deleted && !locked && <div className="modal-backdrop" onClick={() => setDeleted(null)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">DELETED</p><h2>Recently deleted</h2></div><button className="icon-button" aria-label="Close" onClick={() => setDeleted(null)}><X size={18} /></button></div><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, `${item.title} restored`)} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} /></div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">SETTINGS</p><h2>On this computer</h2></div><button className="icon-button" aria-label="Close" onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><SettingsPanel minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} /></div></div>}
       {importOpen && !locked && <div className="modal-backdrop" onClick={closeImport}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">IMPORT</p><h2>Bring in logins from another app</h2></div><button className="icon-button" aria-label="Close" onClick={closeImport}><X size={18} /></button></div><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></div></div>}
+      {exportOpen && !locked && <div className="modal-backdrop" onClick={() => setExportOpen(false)}><div className="generator-modal entry-editor" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">EXPORT</p><h2>Export as FIDO CXF</h2></div><button className="icon-button" aria-label="Close" onClick={() => setExportOpen(false)}><X size={18} /></button></div><ExportPanel onOpenBackup={previewMode ? undefined : () => { setExportOpen(false); setBackupOpen(true); }} onNotice={setNotice} /></div></div>}
       {fill && !locked && <div className="modal-backdrop"><div className="generator-modal entry-editor" role="dialog" aria-label={fill.passkey ? "A passkey" : fill.card ? "Fill a card" : fill.identity ? "Fill an identity" : "Fill a login"}><div className="modal-head"><div><p className="eyebrow">ASKED BY {fill.browser.toUpperCase()}</p><h2 className="fill-origin">{fill.passkey ? fill.passkey.ceremony === "create" ? `Save a passkey for ${fill.passkey.rpId}` : `Sign in to ${fill.passkey.rpId} with a passkey` : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? `Make a strong password for ${fill.origin}` : `Fill ${fill.card ? "a card" : fill.identity ? "an identity" : "a login"} into ${fill.origin}`}</h2></div></div>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</div></div>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"}><ShieldCheck size={15} />{notice}</div>}
     </main>
@@ -2388,6 +2390,62 @@ function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => 
     </div>
     <p className="review-hint">The export holds your passwords unencrypted. Once they are here, delete it and empty the trash.</p>
     <div className="form-actions"><button className="generate-button" disabled={busy} onClick={() => void confirm()}>Add {summary.items} {summary.items === 1 ? "item" : "items"}</button><button className="secondary" disabled={busy} onClick={() => { setSummary(null); void bridge.cancelImport().catch(() => {}); }}>Choose another</button></div>
+  </div>;
+}
+
+/**
+ * Exports all live vault items as unencrypted FIDO CXF 1.0 JSON directly from
+ * native code after confirming this device's vault password. No exported secret
+ * ever crosses into the window.
+ */
+function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => void; onNotice: (text: string) => void }) {
+  const [password, setPassword] = useState("");
+  const [includePasskeys, setIncludePasskeys] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exported, setExported] = useState<ExportedCxf | null>(null);
+
+  async function runExport() {
+    if (!password || exporting) return;
+    setExporting(true);
+    try {
+      const result = await bridge.exportFidoCxf(password, includePasskeys);
+      setPassword("");
+      if (result) setExported(result);
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === "invalid_credentials") {
+        onNotice("That is not this device's current password · nothing was exported");
+      } else if (code === "exists") {
+        onNotice("A file of that name is already there · an existing file is never replaced, so choose another name");
+      } else {
+        onNotice(commandMessage(error, "The vault could not be exported"));
+      }
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const kinds = exported
+    ? ([[exported.logins, "login"], [exported.notes, "secure note"], [exported.cards, "card"], [exported.identities, "identity"]] as const)
+      .filter(([count]) => count > 0)
+      .map(([count, kind]) => `${count} ${kind === "identity" && count !== 1 ? "identities" : count === 1 ? kind : `${kind}s`}`)
+      .join(", ")
+    : "";
+  const passkeyDetail = exported
+    ? exported.passkeys > 0
+      ? ` · ${exported.passkeys} ${exported.passkeys === 1 ? "passkey" : "passkeys"}`
+      : exported.skippedPasskeys > 0
+        ? ` · ${exported.skippedPasskeys} ${exported.skippedPasskeys === 1 ? "passkey" : "passkeys"} omitted`
+        : ""
+    : "";
+
+  return <div className="entry-form" aria-label="Export vault as FIDO CXF">
+    <div className="conflict-banner"><CircleAlert size={16} /><div><strong>Unencrypted file</strong><span>FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete it and empty the trash.</span></div></div>
+    <p className="review-hint">Exports all live items (excluding Recently deleted) directly from native storage with owner-only permissions. For an encrypted backup with full history, use Back up instead.{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>Open Back up</button></>}</p>
+    <label className="check-row"><input type="checkbox" checked={includePasskeys} disabled={exporting} onChange={(event) => setIncludePasskeys(event.target.checked)} /> Include passkey private keys</label>
+    <label>Confirm this device's password<input aria-label="Current device password for export" type="password" placeholder="Current device password" value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void runExport(); }} /></label>
+    {exported && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>Exported as FIDO CXF</strong><span>{exported.path}</span><span>{exported.items} {exported.items === 1 ? "item" : "items"}{kinds ? `: ${kinds}` : ""}{passkeyDetail}</span></div></div>}
+    <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password} onClick={() => void runExport()}>{exporting ? "Exporting…" : exported ? "Export another copy" : "Choose where to export"}</button></div>
   </div>;
 }
 

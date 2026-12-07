@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -604,6 +604,27 @@ export const bridge: DesktopBridge = {
   },
   putUnreadableAway: () => nativeOnly("put_unreadable_away"),
   saveBackup: () => nativeOnly("save_backup"),
+  async exportFidoCxf(currentPassword, includePasskeys) {
+    const invoke = native();
+    if (invoke) return (await invoke("export_fido_cxf", { currentPassword, includePasskeys })) as ExportedCxf | null;
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    if (currentPassword === "exists") throw { code: "exists", message: "a file of that name is already there" };
+    const logins = previewEntries.filter((entry) => entry.kind === "login").length;
+    const notes = previewEntries.filter((entry) => entry.kind === "secure_note").length;
+    const cards = previewEntries.filter((entry) => entry.kind === "card").length;
+    const identities = previewEntries.filter((entry) => entry.kind === "identity").length;
+    const totalPasskeys = previewEntries.reduce((sum, entry) => sum + (entry.passkeys ?? 0), 0);
+    return {
+      path: "Open Secret Manager preview.cxf.json",
+      items: previewEntries.length,
+      logins,
+      notes,
+      cards,
+      identities,
+      passkeys: includePasskeys ? totalPasskeys : 0,
+      skippedPasskeys: includePasskeys ? 0 : totalPasskeys,
+    };
+  },
   /** The preview's last backup was 45 days ago with `?backup-due`, there is none with `?no-backup`, and it is recent otherwise. */
   async backupAge() {
     const invoke = native();

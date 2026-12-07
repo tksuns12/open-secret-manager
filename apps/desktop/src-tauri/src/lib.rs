@@ -9,6 +9,9 @@ mod biometric;
 mod browser;
 #[cfg(all(test, unix))]
 mod browser_tests;
+mod export;
+#[cfg(test)]
+mod export_tests;
 mod history;
 mod idle;
 mod import;
@@ -1738,6 +1741,7 @@ pub fn run() {
             backup::choose_backup,
             backup::restore_backup,
             backup::reset_password,
+            export::export_fido_cxf,
             change_password,
             network::sync_status,
             network::sync_now,

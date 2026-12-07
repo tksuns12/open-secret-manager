@@ -725,3 +725,61 @@ fn bitwarden_import_handles_extreme_year_and_restore_preserves_write_fence() {
         Err(Error::EpochPending)
     ));
 }
+
+proptest! {
+    #[test]
+    fn fido_cxf_export_and_import_round_trip_arbitrary_items(
+        kind_idx in 0_u8..4,
+        title in "[A-Za-z0-9][A-Za-z0-9 _.-]{0,30}",
+        username in "[A-Za-z0-9@._-]{0,30}",
+        password in "[A-Za-z0-9!@#$%^&*_-]{0,40}",
+        notes in "[A-Za-z0-9 \n.,_-]{0,60}",
+        custom_key in "[A-Za-z][A-Za-z0-9 _-]{0,20}",
+        custom_val in "[A-Za-z0-9!@#_-]{1,30}",
+        tag in "[A-Za-z0-9_-]{1,16}",
+        favorite in any::<bool>(),
+    ) {
+        let kind = match kind_idx {
+            0 => crate::ItemKind::Login,
+            1 => crate::ItemKind::SecureNote,
+            2 => crate::ItemKind::Card,
+            _ => crate::ItemKind::Identity,
+        };
+        let mut item = Item::new(title.clone());
+        item.kind = kind;
+        item.favorite = favorite;
+        item.notes = notes.clone();
+        item.tags = vec![tag.clone()];
+        if kind == crate::ItemKind::Login {
+            item.username = username.clone();
+            item.password = password.clone();
+            item.url = "https://example.test/login".into();
+        }
+        // Avoid colliding with canonical card/identity expiry or trimmed duplicates.
+        let safe_key = format!("Extra-{}", custom_key.trim());
+        item.custom_fields.insert(safe_key.clone(), custom_val.clone());
+
+        let (bytes, summary) = crate::export_fido_cxf_bytes(
+            std::slice::from_ref(&item),
+            "test-account",
+            1_700_000_000,
+            crate::CxfExportOptions::default(),
+        ).unwrap();
+        prop_assert_eq!(summary.items, 1);
+
+        let preview = crate::preview_import(crate::ImportFormat::FidoCxfJson, &bytes).unwrap();
+        prop_assert_eq!(preview.valid_count(), 1);
+        let rt = &preview.items()[0];
+        prop_assert_eq!(rt.kind, kind);
+        prop_assert_eq!(&rt.title, &title);
+        prop_assert_eq!(rt.favorite, favorite);
+        prop_assert_eq!(&rt.notes, &notes);
+        prop_assert_eq!(&rt.tags, &vec![tag]);
+        prop_assert_eq!(rt.custom_fields.get(&safe_key).map(String::as_str), Some(custom_val.as_str()));
+        if kind == crate::ItemKind::Login {
+            prop_assert_eq!(&rt.username, &username);
+            prop_assert_eq!(&rt.password, &password);
+            prop_assert_eq!(&rt.url, "https://example.test/login");
+        }
+    }
+}

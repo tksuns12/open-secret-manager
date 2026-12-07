@@ -4,7 +4,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use osm_vault_core::{preview_import, totp_code, ImportFormat};
+use osm_vault_core::{
+    export_fido_cxf_bytes, preview_import, totp_code, CxfExportOptions, ImportFormat,
+};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&which, bytes)) = data.split_first() else {
@@ -27,7 +29,14 @@ fuzz_target!(|data: &[u8]| {
             let _ = preview_import(ImportFormat::OnePasswordCsv, bytes);
         }
         5 => {
-            let _ = preview_import(ImportFormat::FidoCxfJson, bytes);
+            if let Ok(preview) = preview_import(ImportFormat::FidoCxfJson, bytes) {
+                let _ = export_fido_cxf_bytes(
+                    preview.items(),
+                    "fuzz",
+                    1_700_000_000,
+                    CxfExportOptions::default(),
+                );
+            }
         }
         _ => {
             if let Ok(text) = std::str::from_utf8(bytes) {

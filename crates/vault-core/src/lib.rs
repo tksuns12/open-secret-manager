@@ -3,6 +3,7 @@
 pub mod card;
 mod crypto;
 mod error;
+mod export;
 pub mod health;
 pub mod identity;
 mod import;
@@ -14,6 +15,7 @@ mod wordlist;
 
 pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
+pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
 pub use import::preview_import;
 pub use model::{
     normalize_tags, BackupCheck, DeletedItem, FillCredentials, ForkReport, HistoryVersion,

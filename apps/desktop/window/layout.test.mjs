@@ -102,6 +102,10 @@ const DIALOGS = [
     await page.getByRole("button", { name: /Bitwarden/ }).click();
     await page.getByLabel("What the import adds").waitFor();
   }],
+  ["the FIDO CXF export", "", async (page) => {
+    await page.getByTitle("Export").click();
+    await page.getByLabel("Export vault as FIDO CXF").waitFor();
+  }],
   ["the held changes", "?held", (page) => page.locator(".held-banner").getByRole("button", { name: "Review" }).click()],
   ["the devices", "?devices", (page) => page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click()],
   ["an item's versions in conflict", "?conflict", async (page) => {

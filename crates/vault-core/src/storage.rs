@@ -1583,13 +1583,13 @@ impl Vault {
         Ok(())
     }
 
-    pub fn change_password(&mut self, current_password: &str, new_password: &str) -> Result<()> {
-        let root_key = self.key()?.clone();
-        let current_key = derive_password_key(
-            current_password,
-            &self.header.password_salt,
-            self.header.kdf,
-        )?;
+    /// Verifies `password` against this device's wrapped root key while the
+    /// vault is unlocked. Returns [`Error::Locked`] if the vault is locked or
+    /// [`Error::InvalidCredentials`] if `password` does not match.
+    pub fn verify_password(&self, password: &str) -> Result<()> {
+        let _ = self.key()?;
+        let current_key =
+            derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
         decrypt(
             &current_key,
             &self.header.password_nonce,
@@ -1597,6 +1597,12 @@ impl Vault {
             &self.header.password_wrapped_key,
         )
         .map_err(|_| Error::InvalidCredentials)?;
+        Ok(())
+    }
+
+    pub fn change_password(&mut self, current_password: &str, new_password: &str) -> Result<()> {
+        self.verify_password(current_password)?;
+        let root_key = self.key()?.clone();
         self.store_password(new_password, &root_key)
     }
 
@@ -2612,27 +2618,35 @@ impl Vault {
         }
         // Written beside its place and moved there once complete, so a crash
         // never leaves a part of a backup that looks like one.
+        write_new_private_file(path.as_ref(), &encoded)
+    }
+
+    /// Exports all live (non-deleted) vault items to `path` as unencrypted
+    /// FIDO CXF 1.0 JSON after verifying this device's vault password.
+    ///
+    /// Written atomically via a private (`0600`) temporary file and never
+    /// overwrites an existing file at `path`.
+    pub fn export_fido_cxf(
+        &self,
+        password: &str,
+        path: impl AsRef<Path>,
+        options: crate::CxfExportOptions,
+    ) -> Result<crate::CxfExportSummary> {
+        self.verify_password(password)?;
         let path = path.as_ref();
         if path.symlink_metadata().is_ok() {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
         }
-        let partial = partial_path(path);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        let summaries = self.list()?;
+        let mut items = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            items.push(self.get(&summary.id)?.item);
         }
-        let written = options
-            .open(&partial)
-            .and_then(|mut file| file.write_all(&encoded).and_then(|_| file.sync_all()))
-            .and_then(|()| move_into_place(&partial, path));
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&partial);
-            return Err(error.into());
-        }
-        Ok(())
+        let account_id = encode(&self.header.vault_id);
+        let (bytes, summary) =
+            crate::export::export_fido_cxf_bytes(&items, &account_id, now(), options)?;
+        write_new_private_file(path, &bytes)?;
+        Ok(summary)
     }
 
     /// Reads back a backup this device wrote, with its own key: it must be
@@ -3673,6 +3687,32 @@ fn move_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(folder) = to.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         // Not every system can sync a folder; the move itself is done.
         let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
+}
+
+/// Atomically writes `bytes` to a brand-new private file at `path` (`0600` on
+/// Unix) via a random sibling partial file, refusing to overwrite anything
+/// already at `path` (including symlinks).
+fn write_new_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if path.symlink_metadata().is_ok() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    let partial = partial_path(path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&partial)
+        .and_then(|mut file| file.write_all(bytes).and_then(|_| file.sync_all()))
+        .and_then(|()| move_into_place(&partial, path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error.into());
     }
     Ok(())
 }

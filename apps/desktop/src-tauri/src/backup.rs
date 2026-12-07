@@ -57,7 +57,7 @@ fn now() -> u64 {
 }
 
 /// Today's date as the calendar has it in UTC, for a file's name.
-fn today() -> String {
+pub(crate) fn today() -> String {
     date_of((now() / 86_400) as i64)
 }
 

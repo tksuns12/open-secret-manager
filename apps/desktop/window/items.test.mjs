@@ -1015,3 +1015,43 @@ test("import dialog offers FIDO CXF alongside other password manager formats", a
   await page.getByRole("button", { name: "Choose another" }).click();
   assert.deepEqual(errors, []);
 });
+
+test("FIDO CXF export warns about plaintext, requires password confirmation, and toggles passkeys", async () => {
+  const { page, errors } = await window.open();
+  await page.getByTitle("Export").click();
+  const panel = page.getByLabel("Export vault as FIDO CXF");
+  await panel.waitFor();
+  await panel.getByText("Unencrypted file").waitFor();
+
+  const submit = panel.getByRole("button", { name: /Choose where to export/ });
+  assert.equal(await submit.isDisabled(), true);
+
+  // Wrong password is refused with a clear notice and produces no exported banner.
+  const passwordInput = panel.getByLabel("Current device password for export");
+  await passwordInput.fill("wrong");
+  await submit.click();
+  await toast(page).filter({ hasText: "That is not this device's current password · nothing was exported" }).waitFor();
+  assert.equal(await panel.locator(".saved-banner").count(), 0);
+
+  // Existing destination path refuses to overwrite.
+  await passwordInput.fill("exists");
+  await submit.click();
+  await toast(page).filter({ hasText: "A file of that name is already there" }).waitFor();
+
+  // Valid password exports with passkeys included and clears the password input.
+  await passwordInput.fill("correct horse battery staple");
+  await submit.click();
+  const saved = panel.locator(".saved-banner");
+  await saved.waitFor();
+  assert.match(await saved.textContent(), /6 items: 4 logins, 1 secure note, 1 card · 1 passkey/);
+  assert.equal(await passwordInput.inputValue(), "");
+
+  // Unchecking passkeys reports omitted passkey count.
+  await panel.getByLabel("Include passkey private keys").uncheck();
+  await passwordInput.fill("correct horse battery staple");
+  await panel.getByRole("button", { name: "Export another copy" }).click();
+  await saved.getByText(/1 passkey omitted/).waitFor();
+  assert.equal(await passwordInput.inputValue(), "");
+
+  assert.deepEqual(errors, []);
+});

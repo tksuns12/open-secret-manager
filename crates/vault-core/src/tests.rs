@@ -5089,3 +5089,470 @@ fn fido_cxf_import_reads_passkeys_logins_totp_cards_identities_notes_and_rejects
     let err = preview_import(ImportFormat::FidoCxfJson, secret_bad).unwrap_err();
     assert!(!err.to_string().contains("TOP_SECRET_PASSWORD_DO_NOT_LEAK"));
 }
+
+#[test]
+fn fido_cxf_export_round_trips_all_item_kinds_passkeys_totp_tags_and_custom_fields() {
+    use crate::ItemKind;
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use p256::{elliptic_curve::Generate, pkcs8::EncodePrivateKey, SecretKey};
+
+    let dir = tempdir().unwrap();
+    let (mut vault, _) = Vault::create(dir.path().join("vault.db"), "vault-pass-123").unwrap();
+
+    // verify_password checks unlocked state and password match.
+    vault.verify_password("vault-pass-123").unwrap();
+    assert!(matches!(
+        vault.verify_password("wrong-password"),
+        Err(Error::InvalidCredentials)
+    ));
+
+    // 1. Login with passkey, SHA-256 8-digit 60s TOTP, notes, custom fields, favorite, tags.
+    let sk = SecretKey::generate();
+    let pkcs8 = sk.to_pkcs8_der().unwrap();
+    let passkey_b64 = Base64UrlUnpadded::encode_string(pkcs8.as_bytes());
+    let pk = crate::passkey::imported(
+        b"cred-export-0001",
+        "github.com",
+        b"user-handle-0001",
+        "octocat",
+        "The Octocat",
+        pkcs8.as_bytes(),
+        1_700_000_000,
+        7,
+    )
+    .unwrap();
+    let mut gh = Item::new("GitHub");
+    gh.username = "octocat".into();
+    gh.password = "gh-super-secret-pw".into();
+    gh.url = "https://github.com/login".into();
+    gh.totp_secret = Some(
+        "otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60"
+            .into(),
+    );
+    gh.notes = "Primary GitHub login".into();
+    gh.favorite = true;
+    gh.tags = vec!["Dev".into(), "Work".into()];
+    gh.custom_fields
+        .insert("Recovery PIN".into(), "9988".into());
+    gh.passkeys.push(pk);
+    let expected_gh_totp = crate::totp_code_with_ttl(gh.totp_secret.as_deref().unwrap(), 115)
+        .unwrap()
+        .code
+        .clone();
+    vault.put(gh).unwrap();
+
+    // 2. Login with bare SHA-1 Base32 TOTP.
+    let mut mail = Item::new("Fastmail");
+    mail.username = "ada@example.test".into();
+    mail.password = "mail-secret".into();
+    mail.url = "https://app.fastmail.com".into();
+    mail.totp_secret = Some("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP".into());
+    mail.tags = vec!["work".into()];
+    vault.put(mail).unwrap();
+
+    // 3. Minimal URL-only login (still preserves ItemKind::Login).
+    let mut url_only = Item::new("Bookmark Login");
+    url_only.url = "https://portal.example.test".into();
+    vault.put(url_only).unwrap();
+
+    // 4. Card with canonical fields, PIN, Valid from, extra custom field, notes, tag.
+    let mut card = Item::new("Everyday Visa");
+    card.kind = ItemKind::Card;
+    card.custom_fields
+        .insert(crate::card::CARDHOLDER.into(), "Ada Lovelace".into());
+    card.custom_fields
+        .insert(crate::card::NUMBER.into(), "4111111111114242".into());
+    card.custom_fields
+        .insert(crate::card::BRAND.into(), "Visa".into());
+    card.custom_fields
+        .insert(crate::card::SECURITY_CODE.into(), "789".into());
+    card.custom_fields
+        .insert(crate::card::EXPIRY_MONTH.into(), "09".into());
+    card.custom_fields
+        .insert(crate::card::EXPIRY_YEAR.into(), "2031".into());
+    card.custom_fields.insert("PIN".into(), "1357".into());
+    card.custom_fields
+        .insert("Valid from".into(), "2026-01".into());
+    card.custom_fields
+        .insert("Bank phone".into(), "+1-800-555-0199".into());
+    card.notes = "Main credit card".into();
+    card.tags = vec!["Finance".into()];
+    vault.put(card).unwrap();
+
+    // 5. Full Identity including Address line 3, all 3 gov IDs, Document number, extra field.
+    let mut ident = Item::new("Ada Identity");
+    ident.kind = ItemKind::Identity;
+    ident
+        .custom_fields
+        .insert(crate::identity::TITLE.into(), "Dr.".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::FIRST_NAME.into(), "Ada".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::MIDDLE_NAME.into(), "Augusta".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::LAST_NAME.into(), "Lovelace".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::COMPANY.into(), "Analytical Engine".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::EMAIL.into(), "ada@example.test".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::PHONE.into(), "+44 20 7946 0958".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::ADDRESS_1.into(), "12 St James's Sq".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::ADDRESS_2.into(), "Suite 4".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::ADDRESS_3.into(), "Westminster".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::CITY.into(), "London".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::STATE.into(), "Greater London".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::POSTAL_CODE.into(), "SW1Y 4LB".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::COUNTRY.into(), "GB".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::SSN.into(), "123-45-6789".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::PASSPORT_NUMBER.into(), "P-987654".into());
+    ident
+        .custom_fields
+        .insert(crate::identity::LICENSE_NUMBER.into(), "DL-444".into());
+    ident
+        .custom_fields
+        .insert("Document number".into(), "ID-007".into());
+    ident
+        .custom_fields
+        .insert("Tax ID".into(), "TAX-991".into());
+    ident.notes = "Personal identity".into();
+    vault.put(ident).unwrap();
+
+    // 6. Empty identity (preserves ItemKind::Identity).
+    let mut empty_ident = Item::new("Draft Identity");
+    empty_ident.kind = ItemKind::Identity;
+    vault.put(empty_ident).unwrap();
+
+    // 7. Secure note with body + custom field.
+    let mut note = Item::new("Safe Combo");
+    note.kind = ItemKind::SecureNote;
+    note.notes = "Left 12, Right 34".into();
+    note.custom_fields
+        .insert("Location".into(), "Hall closet".into());
+    vault.put(note).unwrap();
+
+    // 8. Empty secure note.
+    let mut empty_note = Item::new("Blank Note");
+    empty_note.kind = ItemKind::SecureNote;
+    vault.put(empty_note).unwrap();
+
+    // 9. Deleted item — must NOT appear in live CXF export.
+    let mut deleted = Item::new("Deleted Secret");
+    deleted.password = "deleted-never-export".into();
+    let del_rev = vault.put(deleted).unwrap();
+    vault.delete(&del_rev.item_id, &del_rev.revision).unwrap();
+
+    // Wrong password refuses without creating a file.
+    let wrong_path = dir.path().join("wrong.cxf.json");
+    assert!(matches!(
+        vault.export_fido_cxf("wrong", &wrong_path, crate::CxfExportOptions::default()),
+        Err(Error::InvalidCredentials)
+    ));
+    assert!(!wrong_path.exists());
+
+    // Export with passkeys included.
+    let out_path = dir.path().join("export.cxf.json");
+    let summary = vault
+        .export_fido_cxf(
+            "vault-pass-123",
+            &out_path,
+            crate::CxfExportOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        summary,
+        crate::CxfExportSummary {
+            items: 8,
+            logins: 3,
+            notes: 2,
+            cards: 1,
+            identities: 2,
+            passkeys: 1,
+            skipped_passkeys: 0,
+        }
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let bytes = std::fs::read(&out_path).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(!text.contains("deleted-never-export"));
+    assert!(text.contains(&passkey_b64));
+
+    // Validate top-level CXF 1.0 structure.
+    let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(raw["version"]["major"], 1);
+    assert_eq!(raw["version"]["minor"], 0);
+    assert_eq!(raw["exporter"], "Open Secret Manager");
+    assert_eq!(raw["accounts"].as_array().unwrap().len(), 1);
+    assert!(raw["accounts"][0]["collections"].as_array().unwrap().len() >= 3);
+
+    // Lossless round-trip back through preview_import(FidoCxfJson).
+    let preview = preview_import(ImportFormat::FidoCxfJson, &bytes).unwrap();
+    assert_eq!(preview.warnings().len(), 0);
+    assert_eq!(preview.valid_count(), 8);
+
+    let by_title = |title: &str| {
+        preview
+            .items()
+            .iter()
+            .find(|item| item.title == title)
+            .unwrap_or_else(|| panic!("missing round-tripped item {title}"))
+    };
+
+    let gh_rt = by_title("GitHub");
+    assert_eq!(gh_rt.kind, ItemKind::Login);
+    assert_eq!(gh_rt.username, "octocat");
+    assert_eq!(gh_rt.password, "gh-super-secret-pw");
+    assert_eq!(gh_rt.url, "https://github.com/login");
+    assert!(gh_rt.favorite);
+    assert_eq!(gh_rt.tags, vec!["Dev", "Work"]);
+    assert_eq!(gh_rt.notes, "Primary GitHub login");
+    assert_eq!(
+        gh_rt.custom_fields.get("Recovery PIN").map(String::as_str),
+        Some("9988")
+    );
+    let gh_totp_rt = crate::totp_code_with_ttl(gh_rt.totp_secret.as_deref().unwrap(), 115).unwrap();
+    assert_eq!(gh_totp_rt.code, expected_gh_totp);
+    assert_eq!(gh_totp_rt.period, 60);
+    assert_eq!(gh_rt.passkeys.len(), 1);
+    assert_eq!(gh_rt.passkeys[0].rp_id, "github.com");
+    assert_eq!(gh_rt.passkeys[0].user_name, "octocat");
+    assert_eq!(gh_rt.passkeys[0].user_display_name, "The Octocat");
+    assert_eq!(gh_rt.passkeys[0].created_at, 1_700_000_000);
+    assert_eq!(gh_rt.passkeys[0].sign_count, 7);
+    assert!(!gh_rt.passkeys[0]
+        .assert(&[9_u8; 32], true, 1_800_000_000)
+        .unwrap()
+        .signature
+        .is_empty());
+
+    let mail_rt = by_title("Fastmail");
+    assert_eq!(mail_rt.kind, ItemKind::Login);
+    assert_eq!(
+        mail_rt.totp_secret.as_deref(),
+        Some("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")
+    );
+    assert_eq!(mail_rt.tags, vec!["work"]);
+
+    let url_rt = by_title("Bookmark Login");
+    assert_eq!(url_rt.kind, ItemKind::Login);
+    assert_eq!(url_rt.url, "https://portal.example.test");
+
+    let card_rt = by_title("Everyday Visa");
+    assert_eq!(card_rt.kind, ItemKind::Card);
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::NUMBER)
+            .map(String::as_str),
+        Some("4111111111114242")
+    );
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::CARDHOLDER)
+            .map(String::as_str),
+        Some("Ada Lovelace")
+    );
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::BRAND)
+            .map(String::as_str),
+        Some("Visa")
+    );
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::SECURITY_CODE)
+            .map(String::as_str),
+        Some("789")
+    );
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::EXPIRY_MONTH)
+            .map(String::as_str),
+        Some("09")
+    );
+    assert_eq!(
+        card_rt
+            .custom_fields
+            .get(crate::card::EXPIRY_YEAR)
+            .map(String::as_str),
+        Some("2031")
+    );
+    assert_eq!(
+        card_rt.custom_fields.get("PIN").map(String::as_str),
+        Some("1357")
+    );
+    assert_eq!(
+        card_rt.custom_fields.get("Valid from").map(String::as_str),
+        Some("2026-01")
+    );
+    assert_eq!(
+        card_rt.custom_fields.get("Bank phone").map(String::as_str),
+        Some("+1-800-555-0199")
+    );
+    assert_eq!(card_rt.notes, "Main credit card");
+    assert_eq!(card_rt.tags, vec!["Finance"]);
+
+    let ident_rt = by_title("Ada Identity");
+    assert_eq!(ident_rt.kind, ItemKind::Identity);
+    assert_eq!(
+        ident_rt
+            .custom_fields
+            .get(crate::identity::ADDRESS_3)
+            .map(String::as_str),
+        Some("Westminster")
+    );
+    assert_eq!(
+        ident_rt
+            .custom_fields
+            .get(crate::identity::SSN)
+            .map(String::as_str),
+        Some("123-45-6789")
+    );
+    assert_eq!(
+        ident_rt
+            .custom_fields
+            .get(crate::identity::PASSPORT_NUMBER)
+            .map(String::as_str),
+        Some("P-987654")
+    );
+    assert_eq!(
+        ident_rt
+            .custom_fields
+            .get(crate::identity::LICENSE_NUMBER)
+            .map(String::as_str),
+        Some("DL-444")
+    );
+    assert_eq!(
+        ident_rt
+            .custom_fields
+            .get("Document number")
+            .map(String::as_str),
+        Some("ID-007")
+    );
+    assert_eq!(
+        ident_rt.custom_fields.get("Tax ID").map(String::as_str),
+        Some("TAX-991")
+    );
+    assert_eq!(ident_rt.notes, "Personal identity");
+
+    assert_eq!(by_title("Draft Identity").kind, ItemKind::Identity);
+
+    let note_rt = by_title("Safe Combo");
+    assert_eq!(note_rt.kind, ItemKind::SecureNote);
+    assert_eq!(note_rt.notes, "Left 12, Right 34");
+    assert_eq!(
+        note_rt.custom_fields.get("Location").map(String::as_str),
+        Some("Hall closet")
+    );
+    assert_eq!(by_title("Blank Note").kind, ItemKind::SecureNote);
+
+    // Export with passkeys excluded omits private key bytes and counts skipped_passkeys.
+    let no_pk_path = dir.path().join("no-passkeys.cxf.json");
+    let no_pk_summary = vault
+        .export_fido_cxf(
+            "vault-pass-123",
+            &no_pk_path,
+            crate::CxfExportOptions {
+                include_passkeys: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(no_pk_summary.passkeys, 0);
+    assert_eq!(no_pk_summary.skipped_passkeys, 1);
+    let no_pk_bytes = std::fs::read(&no_pk_path).unwrap();
+    let no_pk_text = String::from_utf8(no_pk_bytes.clone()).unwrap();
+    assert!(!no_pk_text.contains(&passkey_b64));
+    let no_pk_preview = preview_import(ImportFormat::FidoCxfJson, &no_pk_bytes).unwrap();
+    let gh_no_pk = no_pk_preview
+        .items()
+        .iter()
+        .find(|item| item.title == "GitHub")
+        .unwrap();
+    assert!(gh_no_pk.passkeys.is_empty());
+    assert_eq!(gh_no_pk.password, "gh-super-secret-pw");
+
+    // Existing file is never overwritten.
+    let err = vault
+        .export_fido_cxf(
+            "vault-pass-123",
+            &out_path,
+            crate::CxfExportOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert_eq!(std::fs::read(&out_path).unwrap(), bytes);
+
+    // Locked vault refuses both verify_password and export_fido_cxf.
+    vault.lock();
+    assert!(matches!(
+        vault.verify_password("vault-pass-123"),
+        Err(Error::Locked)
+    ));
+    let locked_path = dir.path().join("locked.cxf.json");
+    assert!(matches!(
+        vault.export_fido_cxf(
+            "vault-pass-123",
+            &locked_path,
+            crate::CxfExportOptions::default()
+        ),
+        Err(Error::Locked)
+    ));
+    assert!(!locked_path.exists());
+
+    // Empty vault exports valid CXF 1.0 JSON with 0 items.
+    let (empty_vault, _) = Vault::create(dir.path().join("empty.db"), "empty-pass-123").unwrap();
+    let empty_path = dir.path().join("empty.cxf.json");
+    let empty_summary = empty_vault
+        .export_fido_cxf(
+            "empty-pass-123",
+            &empty_path,
+            crate::CxfExportOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(empty_summary.items, 0);
+    let empty_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&empty_path).unwrap()).unwrap();
+    assert_eq!(empty_json["version"]["major"], 1);
+    assert_eq!(
+        empty_json["accounts"][0]["items"].as_array().unwrap().len(),
+        0
+    );
+}

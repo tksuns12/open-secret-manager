@@ -62,6 +62,10 @@ fn values_that_hold_secrets_print_none_of_them() {
     let pending = PendingDevice::generate();
     secrets.extend(forms(&pending.recipient_secret()[..]));
     let revisions = vault.encrypted_revisions().unwrap();
+    let export_path = dir.path().join("hygiene.cxf.json");
+    let export_summary = vault
+        .export_fido_cxf(PASSWORD, &export_path, crate::CxfExportOptions::default())
+        .unwrap();
     for printed in [
         format!("{vault:?}"),
         format!("{item:?}"),
@@ -72,6 +76,7 @@ fn values_that_hold_secrets_print_none_of_them() {
         format!("{pending:?}"),
         format!("{recovery:?}"),
         format!("{revisions:?}"),
+        format!("{export_summary:?}"),
         format!("{:?}", RecoveryKey::parse(&recovery.to_string()).unwrap()),
         format!("{:?}", vault.unlock_session()),
     ] {
@@ -106,6 +111,16 @@ fn errors_repeat_no_secret() {
     errors.push(
         vault
             .change_password(MARKER, "another password")
+            .unwrap_err(),
+    );
+    errors.push(vault.verify_password(MARKER).unwrap_err());
+    errors.push(
+        vault
+            .export_fido_cxf(
+                MARKER,
+                dir.path().join("nope.cxf.json"),
+                crate::CxfExportOptions::default(),
+            )
             .unwrap_err(),
     );
     errors.push(RecoveryKey::parse(&format!("OSM-RK1-{MARKER}")).unwrap_err());
@@ -162,5 +177,5 @@ fn errors_repeat_no_secret() {
     for error in &errors {
         assert_hidden(&format!("{error} {error:?}"), &secrets);
     }
-    assert_eq!(errors.len(), 12);
+    assert_eq!(errors.len(), 14);
 }

@@ -214,17 +214,27 @@ fn truncate_hotp(digest: &[u8], digits: u32) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TotpAlgorithm {
+pub(crate) enum TotpAlgorithm {
     Sha1,
     Sha256,
     Sha512,
 }
 
-struct TotpConfig {
-    secret: String,
-    digits: u32,
-    period: u64,
-    algorithm: TotpAlgorithm,
+impl TotpAlgorithm {
+    pub(crate) const fn cxf_name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+            Self::Sha512 => "sha512",
+        }
+    }
+}
+
+pub(crate) struct TotpConfig {
+    pub(crate) secret: String,
+    pub(crate) digits: u32,
+    pub(crate) period: u64,
+    pub(crate) algorithm: TotpAlgorithm,
 }
 
 impl Drop for TotpConfig {
@@ -233,7 +243,7 @@ impl Drop for TotpConfig {
     }
 }
 
-fn parse_totp(value: &str) -> Result<TotpConfig> {
+pub(crate) fn parse_totp(value: &str) -> Result<TotpConfig> {
     if !value.starts_with("otpauth://") {
         return Ok(TotpConfig {
             secret: value.to_owned(),

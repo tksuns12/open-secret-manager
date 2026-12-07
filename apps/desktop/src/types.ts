@@ -405,6 +405,18 @@ export type SavedBackup = {
   held: number;
 };
 
+/** Non-secret summary of a FIDO CXF 1.0 portable export written to disk. */
+export type ExportedCxf = {
+  path: string;
+  items: number;
+  logins: number;
+  notes: number;
+  cards: number;
+  identities: number;
+  passkeys: number;
+  skippedPasskeys: number;
+};
+
 /** What restoring a backup as a new vault produced. */
 export type Restored = {
   /** The new vault's recovery key, shown once. */
@@ -615,6 +627,8 @@ export type DesktopBridge = {
   putUnreadableAway: () => Promise<string>;
   /** Asks where to save a backup and saves it; `null` if the owner closed the dialog. */
   saveBackup: () => Promise<SavedBackup | null>;
+  /** Confirms this device's current password, asks where to export, and writes unencrypted FIDO CXF 1.0 JSON directly from native code; `null` if cancelled. */
+  exportFidoCxf: (currentPassword: string, includePasskeys: boolean) => Promise<ExportedCxf | null>;
   /** How long the unlocked vault has gone without a backup from this device. */
   backupAge: () => Promise<BackupAge>;
   /** Asks for a backup to restore; resolves to its file name, or `null`. The path stays with the shell. */
