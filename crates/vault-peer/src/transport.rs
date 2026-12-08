@@ -29,7 +29,7 @@ use rustls::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         Resumption,
     },
-    crypto::{ring, verify_tls13_signature, CryptoProvider},
+    crypto::{verify_tls13_signature, CryptoProvider},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
     server::{
         danger::{ClientCertVerified, ClientCertVerifier},
@@ -1149,12 +1149,7 @@ pub(crate) fn server_name() -> ServerName<'static> {
 }
 
 fn provider() -> Arc<CryptoProvider> {
-    // rustls 0.23.48+ deprecated `ring::default_provider()` because `ring` lacks
-    // PQ key exchange; we intentionally stay on `ring` (avoiding `aws-lc-rs`
-    // CMake/C++ dependencies in reproducible/F-Droid builds) until a pure-Rust
-    // PQ provider is adopted.
-    #[allow(deprecated)]
-    Arc::new(ring::default_provider())
+    Arc::new(crate::pq::tls_crypto_provider())
 }
 
 fn cert_resolver(identity: &TransportIdentity) -> Result<Arc<rustls::sign::SingleCertAndKey>> {
@@ -1188,7 +1183,14 @@ pub(crate) fn server_config(
     identity: &TransportIdentity,
     clients: ClientPolicy,
 ) -> Result<Arc<ServerConfig>> {
-    let provider = provider();
+    server_config_with_provider(identity, clients, provider())
+}
+
+pub(crate) fn server_config_with_provider(
+    identity: &TransportIdentity,
+    clients: ClientPolicy,
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<ServerConfig>> {
     let resolver = cert_resolver(identity)?;
     let mut config = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -1207,7 +1209,14 @@ pub(crate) fn client_config(
     identity: &TransportIdentity,
     server_pin: [u8; 32],
 ) -> Result<Arc<ClientConfig>> {
-    let provider = provider();
+    client_config_with_provider(identity, server_pin, provider())
+}
+
+pub(crate) fn client_config_with_provider(
+    identity: &TransportIdentity,
+    server_pin: [u8; 32],
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<ClientConfig>> {
     let resolver = cert_resolver(identity)?;
     let mut config = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])

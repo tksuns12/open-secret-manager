@@ -12,6 +12,7 @@ workspace = true
 base64ct = { version = "1.8.3", features = ["alloc"] }
 getrandom = "0.3.4"
 if-addrs = "0.13"
+libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
 osm-vault-core = { path = "../vault-core" }
 osm-vault-membership = { path = "../vault-membership" }
 osm-vault-sync = { path = "../vault-sync" }

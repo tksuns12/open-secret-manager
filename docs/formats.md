@@ -170,7 +170,7 @@ A device that already holds a copy of the vault, paired before vaults had a cont
 
 ### Member transport (Phase 4, milestone 4, stages 1 and 2)
 
-`osm_vault_peer::MemberEndpoint` is one device's end of the connections between a vault's devices, over the same TLS 1.3 settings as pairing: mandatory client certificates, pins in both directions, no resumption. One listener serves two channels, the control plane's RPCs and revision sync, chosen by the first frame.
+`osm_vault_peer::MemberEndpoint` is one device's end of the connections between a vault's devices, over the same TLS 1.3 settings as pairing: mandatory client certificates, pins in both directions, no resumption, and (since 2026-12-08) RFC 10024 hybrid post-quantum key exchange (`X25519MLKEM768`, `libcrux-ml-kem` ML-KEM-768 + `ring` X25519 via `osm_vault_peer::tls_crypto_provider`) preferred first with 1-RTT fallback to classical `X25519`/`SECP384R1` for earlier builds. One listener serves two channels, the control plane's RPCs and revision sync, chosen by the first frame.
 
 **Whose certificate is accepted.** The server decides at every handshake, from the node's `Directory`: the devices its own log names (before genesis, the nodes of the committed membership and of the latest membership in the log; since 2026-11-25, after it, the enrolled members by their signed records; and a pending, uncancelled enrollment), plus devices a member introduced, minus every removed device. The pin is mapped back to a device ID, and a pin that two accepted devices share maps to neither. A client dials only the pin that membership records for its target. A removed device's certificate also completes the handshake, but only so that its `Open` can be answered with `Removed`; nothing it sends is taken in.
 

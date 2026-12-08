@@ -43,4 +43,11 @@ ignore = [
     # Rust (and macOS/Android/iOS are arm64), so the affected backend is never
     # compiled into any release.
     "RUSTSEC-2026-0620",
+    # proc-macro-error2 2.0.1 is marked unmaintained. It appears in Cargo.lock
+    # solely through libcrux-intrinsics's `[target."cfg(hax)".dependencies]`
+    # (core-models 0.0.7 -> hax-lib 0.3.7 -> hax-lib-macros 0.3.7), which is
+    # only used during Cryspen's formal-verification extraction (`cfg(hax)`).
+    # `cargo tree -i proc-macro-error2` confirms it is never compiled or linked
+    # into any target build; remove once core-models updates to hax-lib 0.4+.
+    "RUSTSEC-2026-0173",
 ]

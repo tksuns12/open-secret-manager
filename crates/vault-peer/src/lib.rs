@@ -20,6 +20,7 @@ mod local;
 mod members;
 mod pairing;
 mod peers;
+mod pq;
 mod relay;
 mod session;
 mod transport;
@@ -45,6 +46,7 @@ pub use pairing::{
     VerifiedCommit, MAX_INVITATION_TTL_SECS, PAIRING_WIRE_VERSION,
 };
 pub use peers::{KeyKept, Peer, PeerStore, TransportIdentity};
+pub use pq::tls_crypto_provider;
 pub use relay::{serve_relay, Relay, RelayCode, RELAY_PROTOCOL_VERSION};
 pub use session::{SyncMessage, SyncReport, SyncSession, PROTOCOL_VERSION};
 pub use transport::{
