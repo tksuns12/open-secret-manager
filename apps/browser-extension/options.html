@@ -5,21 +5,46 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Secret Manager</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+  :root {
+    color-scheme: light dark;
+    font: 14px/1.5 system-ui, sans-serif;
+    --muted-fg: #55514a;
+    --focus-ring: #6b491c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --muted-fg: #c2bcb2;
+      --focus-ring: #f0c47f;
+    }
+  }
   body { max-width: 36rem; margin: 24px auto; padding: 0 16px; }
   h1 { font-size: 18px; }
-  label { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; }
+  label { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; cursor: pointer; }
   input { margin-top: 4px; }
   p { margin: 8px 0; }
-  #state { color: GrayText; }
+  #state { color: var(--muted-fg); }
+  :is(input, button, a):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
-<h1 data-i18n="extName">Open Secret Manager</h1>
-<label><input type="checkbox" id="all-sites"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
-<p data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
-<p data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
-<p id="state" aria-live="polite"></p>
+<main>
+  <h1 data-i18n="extName">Open Secret Manager</h1>
+  <label><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
+  <p id="all-sites-on-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
+  <p id="all-sites-off-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
+  <p id="state" role="status" aria-live="polite" aria-atomic="true"></p>
+</main>
 <script src="options.js"></script>
 </body>
 </html>

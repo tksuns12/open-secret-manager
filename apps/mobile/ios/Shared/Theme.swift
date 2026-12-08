@@ -32,7 +32,7 @@ enum OSM {
     /// What a row or a card sits on.
     static let card = Color(light: 0xF1EBDD, dark: 0x1B1916)
     static let hairline = Color(light: 0xDDD5C4, dark: 0x2D2A25)
-    static let good = Color(light: 0x4F7D35, dark: 0x86B768)
+    static let good = Color(light: 0x3E6A26, dark: 0x86B768)
 
     /// The tint behind an item's mark, and the colour of the mark, by kind.
     static func kind(_ kind: ItemKind) -> (tint: Color, ink: Color) {

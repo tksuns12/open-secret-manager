@@ -167,7 +167,11 @@ private struct Message: View {
     var body: some View {
         VStack(spacing: 12) {
             BrandMark(size: 56)
-            Text(title).font(.title2.bold()).multilineTextAlignment(.center).accessibilityIdentifier("message")
+            Text(title)
+                .font(.title2.bold())
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("message")
             if let detail { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center) }
         }
         .padding(24)
@@ -196,7 +200,7 @@ private struct JoinStart: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 BrandMark(size: 44)
-                Text("Join your vault").font(.largeTitle.bold())
+                Text("Join your vault").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if InvitationScanner.available {
                     Text("On your computer, open Devices, choose Invite a device, and pick a phone. Scan the QR code it shows, or paste the invitation here.")
                         .foregroundStyle(.secondary)
@@ -243,7 +247,7 @@ private struct JoinConfirm: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Compare the codes").font(.largeTitle.bold())
+                Text("Compare the codes").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Text("Your computer shows a code too. Continue only if they are identical.")
                     .foregroundStyle(.secondary)
                 Text(model.joinCode ?? "")
@@ -526,7 +530,10 @@ private struct SettingsList: View {
                     Text(help).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
@@ -567,7 +574,7 @@ private struct Detail: View {
             Section {
                 HStack(spacing: 14) {
                     ItemAvatar(title: detail.title, kind: detail.kind, size: 52)
-                    Text(detail.title).font(.title2.bold())
+                    Text(detail.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4))
@@ -1497,10 +1504,12 @@ private struct ItemEditor: View {
                     HStack {
                         TextField("MM", text: $expiryMonth)
                             .keyboardType(.numberPad)
+                            .accessibilityLabel(L("Expiry month"))
                             .accessibilityIdentifier("edit-expiry-month")
-                        Text("/")
+                        Text("/").accessibilityHidden(true)
                         TextField("YYYY", text: $expiryYear)
                             .keyboardType(.numberPad)
+                            .accessibilityLabel(L("Expiry year"))
                             .accessibilityIdentifier("edit-expiry-year")
                     }
                     SecureField(detail?.card?.hasSecurityCode == true ? L("Unchanged") : L("Security code"), text: $securityCode)
@@ -1749,6 +1758,7 @@ private struct OneTimeCodeRow: View {
             if live != nil {
                 ProgressView(value: min(max(Double(remaining) / period, 0), 1))
                     .tint(remaining <= 5 ? .red : OSM.accent)
+                    .accessibilityHidden(true)
             }
         }
         .task(id: "\(id):\(revision)") {

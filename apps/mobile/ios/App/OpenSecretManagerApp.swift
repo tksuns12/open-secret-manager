@@ -41,7 +41,10 @@ private struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Color(uiColor: .systemBackground).ignoresSafeArea()
-            Image(systemName: "lock.shield").font(.system(size: 56)).foregroundStyle(.secondary)
+            Image(systemName: "lock.shield")
+                .font(.system(size: 56))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
         }
     }
 }

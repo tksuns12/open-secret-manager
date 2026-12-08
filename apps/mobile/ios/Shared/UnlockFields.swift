@@ -12,7 +12,10 @@ struct UnlockFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             BrandMark(size: 44)
-            Text("Vault locked").font(.largeTitle.bold()).accessibilityIdentifier("locked")
+            Text("Vault locked")
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("locked")
             SecureField("This phone's password", text: $password)
                 .osmField()
                 .submitLabel(.go)
@@ -52,6 +55,7 @@ struct BusyCover: View {
             ProgressView()
             Text(what).accessibilityIdentifier("busy")
         }
+        .accessibilityElement(children: .combine)
         .padding(24)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }

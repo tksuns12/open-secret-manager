@@ -73,7 +73,7 @@ private val Light = lightColorScheme(
     surface = Color(0xFFFAF7F0),
     onSurface = Color(0xFF1C1914),
     surfaceVariant = Color(0xFFF0EADD),
-    onSurfaceVariant = Color(0xFF6B6459),
+    onSurfaceVariant = Color(0xFF5D574D),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFF6F1E6),
     surfaceContainer = Color(0xFFF1EBDD),
@@ -144,7 +144,7 @@ private val LightExtras = OsmExtras(
     note = Color(0xFF3F6B5E), noteTint = Color(0xFFDDEBE5),
     card = Color(0xFF2F5F85), cardTint = Color(0xFFDCEAF5),
     identity = Color(0xFF5B4A8A), identityTint = Color(0xFFE7E0F4),
-    good = Color(0xFF4F7D35),
+    good = Color(0xFF3E6A26),
 )
 
 val LocalOsm = staticCompositionLocalOf { DarkExtras }

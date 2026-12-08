@@ -86,7 +86,11 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
@@ -189,7 +193,7 @@ fun VaultScreen(
                         else -> tr("Edit item")
                     }
                     if (heading != null) {
-                        Text(heading, style = MaterialTheme.typography.titleLarge)
+                        Text(heading, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                     } else if (state.screen == Screen.UNLOCKED) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BrandMark(26.dp)
@@ -307,7 +311,7 @@ internal fun Message(title: String, detail: String? = null) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         BrandMark(56.dp)
         Spacer(Modifier.height(16.dp))
-        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("message"))
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() }.testTag("message"))
         detail?.let {
             Spacer(Modifier.height(8.dp))
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -357,7 +361,7 @@ private fun JoinStart(state: UiState, session: VaultSession) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         BrandMark(44.dp)
-        Text(tr("Join your vault"), style = MaterialTheme.typography.headlineMedium)
+        Text(tr("Join your vault"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
         Text(
             if (hasCamera) {
                 tr("On your computer, open Devices, choose Invite a device, and pick a phone. Scan the QR code it shows, or paste the invitation here.")
@@ -402,7 +406,7 @@ private fun JoinConfirm(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(tr("Compare the codes"), style = MaterialTheme.typography.headlineMedium)
+        Text(tr("Compare the codes"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
         Text(
             tr("Your computer shows a code too. Continue only if they are identical."),
             style = MaterialTheme.typography.bodyMedium,
@@ -474,7 +478,12 @@ private fun PasswordChange(state: UiState, session: VaultSession) {
             again.isNotEmpty() && again != new -> tr("The two passwords differ")
             else -> null
         }?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("password-problem"))
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("password-problem"),
+            )
         }
         Text(
             tr(
@@ -521,7 +530,7 @@ internal fun Unlock(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BrandMark(72.dp)
-        Text(tr("Vault locked"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.testTag("locked"))
+        Text(tr("Vault locked"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() }.testTag("locked"))
         Text(
             tr("Enter this phone's password to open your vault."),
             style = MaterialTheme.typography.bodyMedium,
@@ -529,13 +538,14 @@ internal fun Unlock(
         )
         SecretField(password, { password = it }, tr("This phone's password"), "password")
         if (biometric.available && !biometric.enabled) {
+            val rememberBiometricLabel = tr("Unlock with a fingerprint next time")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
                     checked = keepForFingerprint,
                     onCheckedChange = { keepForFingerprint = it },
-                    modifier = Modifier.testTag("remember-biometric"),
+                    modifier = Modifier.semantics { contentDescription = rememberBiometricLabel }.testTag("remember-biometric"),
                 )
-                Text(tr("Unlock with a fingerprint next time"))
+                Text(rememberBiometricLabel)
             }
         }
         Button(
@@ -784,14 +794,15 @@ private fun StayUnlockedChoice() {
 private fun BackgroundSyncSwitch() {
     val context = LocalContext.current
     var on by remember { mutableStateOf(BackgroundSync.enabled(context)) }
-    SettingRow(tr("Sync now and then while the app is closed")) {
+    val label = tr("Sync now and then while the app is closed")
+    SettingRow(label) {
         Switch(
             checked = on,
             onCheckedChange = {
                 on = it
                 BackgroundSync.set(context, it)
             },
-            modifier = Modifier.testTag("background-sync"),
+            modifier = Modifier.semantics { contentDescription = label }.testTag("background-sync"),
         )
     }
 }
@@ -869,7 +880,7 @@ private fun RowsChanged(session: VaultSession) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.fillMaxWidth().testTag("rows-changed"),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("rows-changed"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -955,10 +966,14 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
         TextButton(onClick = session::close, modifier = Modifier.testTag("back")) { Text(tr("‹ All items")) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             ItemAvatar(detail.title, detail.kind, 56.dp)
-            Text(detail.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Text(detail.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).semantics { heading() })
         }
         if (detail.conflict) {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
                 Text(
                     tr("Two devices changed this at once. Choose which version to keep on your computer."),
                     style = MaterialTheme.typography.bodyMedium,
@@ -1495,6 +1510,7 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val includePasskeysLabel = tr("Include passkey private keys")
         Row(
             Modifier.fillMaxWidth().clickable(enabled = state.busy == null) { includePasskeys = !includePasskeys },
             verticalAlignment = Alignment.CenterVertically,
@@ -1503,9 +1519,9 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
                 checked = includePasskeys,
                 onCheckedChange = { includePasskeys = it },
                 enabled = state.busy == null,
-                modifier = Modifier.testTag("export-include-passkeys"),
+                modifier = Modifier.semantics { contentDescription = includePasskeysLabel }.testTag("export-include-passkeys"),
             )
-            Text(tr("Include passkey private keys"), style = MaterialTheme.typography.bodyMedium)
+            Text(includePasskeysLabel, style = MaterialTheme.typography.bodyMedium)
         }
         OutlinedTextField(
             value = password,
@@ -1756,12 +1772,19 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (detail != null) Text(detail.title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
+        if (detail != null) {
+            Text(
+                detail.title,
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
+            )
+        }
         if (changedElsewhere.isNotEmpty()) {
             Column(
                 Modifier.fillMaxWidth()
                     .background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.medium)
                     .padding(16.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .testTag("changed-elsewhere"),
             ) {
                 Text(
@@ -1882,13 +1905,14 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
                 ) { Text(tr("Scan 2FA QR code")) }
             }
             if (detail?.hasOneTimeCode == true) {
+                val removeCodeLabel = tr("Remove the one-time code")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = fields.removeCode,
                         onCheckedChange = { fields.removeCode = it },
-                        modifier = Modifier.testTag("remove-code"),
+                        modifier = Modifier.semantics { contentDescription = removeCodeLabel }.testTag("remove-code"),
                     )
-                    Text(tr("Remove the one-time code"))
+                    Text(removeCodeLabel)
                 }
             }
         }
@@ -1904,9 +1928,14 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
             modifier = Modifier.fillMaxWidth().testTag("edit-notes"),
         )
         Card {
+            val favoriteLabel = tr("Favorite")
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = fields.favorite, onCheckedChange = { fields.favorite = it }, modifier = Modifier.testTag("edit-favorite"))
-                Text(tr("Favorite"), style = MaterialTheme.typography.bodyLarge)
+                Checkbox(
+                    checked = fields.favorite,
+                    onCheckedChange = { fields.favorite = it },
+                    modifier = Modifier.semantics { contentDescription = favoriteLabel }.testTag("edit-favorite"),
+                )
+                Text(favoriteLabel, style = MaterialTheme.typography.bodyLarge)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -1921,7 +1950,7 @@ private fun CustomFieldsEditor(fields: EditorFields) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(tr("Custom fields"), style = MaterialTheme.typography.titleSmall)
+        Text(tr("Custom fields"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
         TextButton(
             onClick = { fields.addCustomField() },
             modifier = Modifier.testTag("add-custom-field"),
@@ -1990,7 +2019,7 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
             tr("This number fails a card number's check: a digit may be mistyped. It is saved as typed."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.testTag("number-check"),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("number-check"),
         )
     }
     TextButton(onClick = { fields.showNumber = !fields.showNumber }, modifier = Modifier.testTag("show-number")) {
@@ -2029,13 +2058,14 @@ private fun CardEditor(fields: EditorFields, detail: ItemDetail?) {
         modifier = Modifier.fillMaxWidth().testTag("edit-security-code"),
     )
     if (stored?.hasSecurityCode == true) {
+        val removeSecurityCodeLabel = tr("Remove the security code")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = fields.removeSecurityCode,
                 onCheckedChange = { fields.removeSecurityCode = it },
-                modifier = Modifier.testTag("remove-security-code"),
+                modifier = Modifier.semantics { contentDescription = removeSecurityCodeLabel }.testTag("remove-security-code"),
             )
-            Text(tr("Remove the security code"))
+            Text(removeSecurityCodeLabel)
         }
     }
     // Untouched, the brand is the one a new number names, or else the stored one.
@@ -2120,9 +2150,14 @@ private fun IdentitySecretField(
         modifier = Modifier.fillMaxWidth().testTag(fieldTag),
     )
     if (hasStored) {
+        val removeLabel = tr("Remove {label}", "label" to label)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = removing, onCheckedChange = onRemovingChange, modifier = Modifier.testTag(removeTag))
-            Text(tr("Remove {label}", "label" to label))
+            Checkbox(
+                checked = removing,
+                onCheckedChange = onRemovingChange,
+                modifier = Modifier.semantics { contentDescription = removeLabel }.testTag(removeTag),
+            )
+            Text(removeLabel)
         }
     }
 }
@@ -2211,7 +2246,7 @@ private fun OneTimeCodeField(id: String, revision: String, session: VaultSession
                 LinearProgressIndicator(
                     progress = { progress },
                     color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(end = 8.dp).clearAndSetSemantics { },
                 )
             }
         }

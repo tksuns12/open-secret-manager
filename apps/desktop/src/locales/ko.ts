@@ -916,6 +916,12 @@ export const KO_MESSAGES = {
   "Generate new passphrase": "새 암호구 생성",
   "Generate new password": "새 비밀번호 생성",
   "Use this password": "이 비밀번호 사용",
+
+  // Accessibility landmarks & navigation
+  "Skip to main content": "본문으로 건너뛰기",
+  "Vault navigation": "볼트 탐색",
+  "Breadcrumb": "현재 위치",
+  "Vault items": "볼트 항목",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

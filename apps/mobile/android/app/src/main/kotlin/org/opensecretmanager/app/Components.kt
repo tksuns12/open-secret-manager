@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,7 +34,7 @@ import org.opensecretmanager.vault.ItemKind
 /** The shield with a keyhole, as the app's icon draws it, in [tint]. */
 @Composable
 fun BrandMark(size: Dp, tint: Color = MaterialTheme.colorScheme.primary) {
-    Canvas(Modifier.size(size)) {
+    Canvas(Modifier.size(size).clearAndSetSemantics { }) {
         val w = this.size.width
         val h = this.size.height
         val shield = Path().apply {
@@ -94,7 +96,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
         text.uppercase(),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+        modifier = modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp).semantics { heading() },
     )
 }
 

@@ -202,7 +202,7 @@ private struct SaveChoices: View {
             } else {
                 if !model.candidates.isEmpty {
                     Divider()
-                    Text("Update a login").font(.headline)
+                    Text("Update a login").font(.headline).accessibilityAddTraits(.isHeader)
                     ForEach(model.candidates, id: \.id) { candidate in
                         let label = candidate.username.isEmpty
                             ? L("Update the password of %@", candidate.title)
@@ -214,7 +214,9 @@ private struct SaveChoices: View {
                     }
                 }
                 Divider()
-                Text(model.candidates.isEmpty ? L("Save a new login") : L("Or save a new login")).font(.headline)
+                Text(model.candidates.isEmpty ? L("Save a new login") : L("Or save a new login"))
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 TextField("Title", text: titleBinding)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("save-title")
@@ -438,6 +440,7 @@ private struct PasskeyTargetRow: View {
             HStack(spacing: 12) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(selected ? OSM.accent : .secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.body)
                     if let subtitle {
@@ -449,6 +452,7 @@ private struct PasskeyTargetRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
         Divider()
     }
@@ -465,12 +469,13 @@ private struct PasskeySignInChoices: View {
                 Explanation(title: L("Passkey request refused"), detail: error)
             } else if let signIn = model.passkeyAssertion {
                 if !signIn.passkeys.isEmpty {
-                    Text("Passkeys").font(.headline)
+                    Text("Passkeys").font(.headline).accessibilityAddTraits(.isHeader)
                     ForEach(signIn.passkeys, id: \.credentialId) { choice in
                         Button { model.signInWithPasskey(choice) } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.badge.key.fill")
                                     .foregroundStyle(OSM.accent)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(choice.title).font(.body)
                                     let account = [choice.userName, choice.userDisplayName]
@@ -508,7 +513,7 @@ private struct PasskeySignInChoices: View {
                 }()
                 if showLogins {
                     if hasPasskeys {
-                        Text("Passwords").font(.headline)
+                        Text("Passwords").font(.headline).accessibilityAddTraits(.isHeader)
                     }
                     Logins(model: model)
                 }
@@ -579,7 +584,7 @@ private struct GenerateLoginChoices: View {
             }
             if !model.generateCandidates.isEmpty {
                 Divider()
-                Text("Update a login").font(.headline)
+                Text("Update a login").font(.headline).accessibilityAddTraits(.isHeader)
                 ForEach(model.generateCandidates, id: \.id) { candidate in
                     let label = candidate.username.isEmpty
                         ? L("Update the password of %@ & fill", candidate.title)
@@ -591,7 +596,9 @@ private struct GenerateLoginChoices: View {
                 }
             }
             Divider()
-            Text(model.generateCandidates.isEmpty ? L("Save as a new login") : L("Or save as a new login")).font(.headline)
+            Text(model.generateCandidates.isEmpty ? L("Save as a new login") : L("Or save as a new login"))
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             TextField("Title", text: titleBinding)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("generate-title")

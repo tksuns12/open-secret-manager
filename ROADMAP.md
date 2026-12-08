@@ -56,8 +56,9 @@ surface. The project explicitly does **not** intend to:
 2. **Internationalization (i18n) and accessibility:** Expand zero-dependency
    localization beyond the initial English (`en`) and Korean (`ko`) catalogs
    shipped across Desktop, Browser Extension, Android, and iOS to additional
-   languages, and perform structured keyboard-only and screen-reader
-   (VoiceOver, TalkBack, NVDA/Orca) accessibility checks.
+   languages, and complement the shipped WAI-ARIA, keyboard focus-trap, mobile
+   heading/live-region semantics, and automated WCAG 2.1 AA contrast checks
+   with live manual screen-reader sessions (VoiceOver, TalkBack, NVDA/Orca).
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
    independent co-maintainer/reviewer so pull requests have two-person review
    (`bus_factor >= 2`, `two_person_review >= 50%`), add per-file SPDX
