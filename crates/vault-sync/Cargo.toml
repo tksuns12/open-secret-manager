@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
 getrandom = "0.3.4"
-hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
 libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
 rusqlite = { version = "0.41.1", default-features = false }
 sha2 = "0.10.9"
