@@ -261,10 +261,10 @@ Hello prompts are implemented and built/tested in CI
 Windows desktop; live interactive Touch ID prompts on a packaged macOS
 `.app` (for vault unlock and passkeys) were not driven by an automated
 test; the backup screens and the system's file dialogs were driven in the
-real app only on Linux; the desktop app (`desktop-v0.2.1`,
+real app only on Linux; the desktop app (`desktop-v0.3.0`,
 macOS/Linux/Windows), browser extension (`0.1.4` live on Chrome Web Store and
 Firefox Add-ons), and signed Android APK
-(`android-v0.2.1`, GitHub and F-Droid) are released, while the iOS app has no release and has run only
+(`android-v0.3.0`, GitHub and F-Droid) are released, while the iOS app has no release and has run only
 in a simulator (live Safari/app WebAuthn passkeys and physical-camera QR
 scans on iPhone and Android remain untested on real phones); portable FIDO CXF 1.0 JSON export (with password confirmation and optional passkey private keys) and bounded FIDO CXF import are implemented across `vault-core`, Desktop, Android (SAF), and iOS (document picker), while encrypted FIDO CXP protocol transfer is not yet implemented; the iOS app's AutoFill tests pass
 on the iOS 26.5 simulator only with AutoFill turned on by the script, as
