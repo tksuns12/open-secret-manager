@@ -1,0 +1,1 @@
+Adds pure-Rust post-quantum hybrid security via Cryspen libcrux-ml-kem: RFC 10024 X25519MLKEM768 TLS 1.3 key exchange, OSK2 hybrid X25519 + ML-KEM-768 epoch-key envelopes, and Pairing Wire v3 (update desktop and phone together for pairing). Also adds English/Korean localization and WCAG 2.1 AA accessibility improvements.
