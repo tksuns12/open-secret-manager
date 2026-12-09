@@ -22,6 +22,11 @@ pub struct DeviceNode {
     pub transport_pin: [u8; 32],
     /// HPKE (X25519) public key that epoch keys are sealed to.
     pub recipient_key: [u8; 32],
+    /// Post-quantum ML-KEM-768 encapsulation key (1,184 bytes) for hybrid
+    /// `OSK2` epoch-key envelopes. Absent for classical-only (`OSK1`)
+    /// enrollments and frozen pre-PQ fixtures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_recipient_key: Option<Vec<u8>>,
 }
 
 /// The next epoch key, introduced by a removal and sealed to every enrolled
@@ -83,6 +88,14 @@ pub enum ControlRequest {
         device: DeviceId,
         envelopes: Vec<Vec<u8>>,
     },
+    /// Registers this device's post-quantum ML-KEM-768 encapsulation key
+    /// (1,184 bytes) so future epoch keys are sealed to it with hybrid `OSK2`
+    /// envelopes. Accepted once per enrolled device that does not yet have one.
+    RegisterPqKey { pq_recipient_key: Vec<u8> },
+    /// Rotates the vault to the next key epoch without changing membership,
+    /// sealing the new epoch key to every enrolled member. Takes effect
+    /// immediately once committed.
+    RotateKey { rotation: Rotation },
 }
 
 /// A control-plane command with its authorization context. The state
@@ -183,13 +196,28 @@ impl SignedRequest {
                 node,
                 votes,
             }) => {
-                // Without a vote under a tag of its own, so that neither kind
-                // of enrollment can pass for the other.
-                message.push(if *votes { 2 } else { 6 });
-                message.extend_from_slice(&device.to_be_bytes());
-                message.extend_from_slice(&node.public_key);
-                message.extend_from_slice(&node.transport_pin);
-                message.extend_from_slice(&node.recipient_key);
+                match &node.pq_recipient_key {
+                    None => {
+                        // Without a vote under a tag of its own, so that neither kind
+                        // of enrollment can pass for the other.
+                        message.push(if *votes { 2 } else { 6 });
+                        message.extend_from_slice(&device.to_be_bytes());
+                        message.extend_from_slice(&node.public_key);
+                        message.extend_from_slice(&node.transport_pin);
+                        message.extend_from_slice(&node.recipient_key);
+                    }
+                    Some(pq_key) => {
+                        // Post-quantum enrollments use distinct tags (7 voting,
+                        // 8 non-voting) and length-prefix the ML-KEM-768 key so
+                        // classical frozen enrollments remain byte-identical.
+                        message.push(if *votes { 7 } else { 8 });
+                        message.extend_from_slice(&device.to_be_bytes());
+                        message.extend_from_slice(&node.public_key);
+                        message.extend_from_slice(&node.transport_pin);
+                        message.extend_from_slice(&node.recipient_key);
+                        push_bytes(&mut message, pq_key);
+                    }
+                }
             }
             ControlRequest::ProposeChange(MembershipChange::Remove { device, rotation }) => {
                 message.push(3);
@@ -211,6 +239,20 @@ impl SignedRequest {
                 message.extend_from_slice(&device.to_be_bytes());
                 push_len(&mut message, envelopes.len());
                 for envelope in envelopes {
+                    push_bytes(&mut message, envelope);
+                }
+            }
+            ControlRequest::RegisterPqKey { pq_recipient_key } => {
+                message.push(9);
+                push_bytes(&mut message, pq_recipient_key);
+            }
+            ControlRequest::RotateKey { rotation } => {
+                message.push(10);
+                message.extend_from_slice(&rotation.epoch.to_be_bytes());
+                message.extend_from_slice(&rotation.check);
+                push_len(&mut message, rotation.envelopes.len());
+                for (recipient, envelope) in &rotation.envelopes {
+                    message.extend_from_slice(&recipient.to_be_bytes());
                     push_bytes(&mut message, envelope);
                 }
             }

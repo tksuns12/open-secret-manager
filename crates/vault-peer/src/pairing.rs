@@ -33,7 +33,10 @@ use osm_vault_core::{
 use osm_vault_membership::{
     device_id_from_bytes, device_id_to_bytes, ControlState, DeviceNode, SignedRequest,
 };
-use osm_vault_sync::{DeviceId, HpkeKeyPair, InvitationStore, InvitationToken, VaultId};
+use osm_vault_sync::{
+    DeviceId, HpkePublicKey, InvitationStore, InvitationToken, PqRecipientPublicKey,
+    RecipientKeyPair, VaultId,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -49,8 +52,11 @@ const PAIRING_VERSION: u8 = 1;
 /// An invitation that also carries the relay the inviter is reached by.
 const PAIRING_VERSION_WITH_RELAY: u8 = 2;
 /// Version of the live pairing wire handshake (3-flight commit-before-reveal
-/// binding both nonces, `voting`, and the invitation's relay).
-pub const PAIRING_WIRE_VERSION: u8 = 2;
+/// binding both nonces, `voting`, the joiner's ML-KEM-768 post-quantum
+/// recipient key, and the invitation's relay).
+pub const PAIRING_WIRE_VERSION: u8 = 3;
+#[cfg(test)]
+const PAIRING_WIRE_V2: u8 = 2;
 const INVITATION_PREFIX: &str = "OSM-PAIR1-";
 const MAX_INVITATION_CODE_LEN: usize = 512;
 const MAX_ADDRESSES: usize = 4;
@@ -277,9 +283,39 @@ impl std::fmt::Debug for JoinRequest {
     }
 }
 
-/// Flight 1 of pairing wire v2: sent by the joiner before seeing the
-/// inviter's nonce, committing to its own secret nonce and to the relay
-/// carried by the invitation.
+/// Version 2 join commit (retained only for decoding frozen v2 fixtures and
+/// fuzzing; live pairing uses [`JoinCommit`] under protocol version 3).
+#[derive(Serialize, Deserialize)]
+pub struct JoinCommitV2 {
+    version: u8,
+    vault_id: [u8; 32],
+    token: [u8; 32],
+    joiner_device_id: [u8; 16],
+    joiner_public_key: [u8; 32],
+    joiner_hpke_key: [u8; 32],
+    joiner_transport_pin: [u8; 32],
+    joiner_commit: [u8; 32],
+    relay_binding: [u8; 32],
+    signature: Vec<u8>,
+}
+
+impl Drop for JoinCommitV2 {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
+impl std::fmt::Debug for JoinCommitV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinCommitV2")
+            .field("joiner_device_id", &self.joiner_device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Flight 1 of pairing wire v3: sent by the joiner before seeing the
+/// inviter's nonce, committing to its own secret nonce, its ML-KEM-768
+/// post-quantum recipient key, and the relay carried by the invitation.
 #[derive(Serialize, Deserialize)]
 pub struct JoinCommit {
     version: u8,
@@ -288,6 +324,9 @@ pub struct JoinCommit {
     joiner_device_id: [u8; 16],
     joiner_public_key: [u8; 32],
     joiner_hpke_key: [u8; 32],
+    /// FIPS 203 ML-KEM-768 encapsulation key (1,184 bytes) for hybrid `OSK2`
+    /// epoch-key envelopes.
+    joiner_pq_key: Vec<u8>,
     /// SHA-256 of the joiner's TLS certificate. The inviter checks it
     /// against the certificate the connection presented.
     joiner_transport_pin: [u8; 32],
@@ -295,7 +334,7 @@ pub struct JoinCommit {
     joiner_commit: [u8; 32],
     /// Commitment to the relay carried by the invitation (or its absence).
     relay_binding: [u8; 32],
-    /// Joiner's pairing signature over `commit_message(&pre_transcript)`.
+    /// Joiner's pairing signature over `commit_message_v3(&pre_transcript)`.
     signature: Vec<u8>,
 }
 
@@ -326,6 +365,11 @@ impl JoinCommit {
     #[cfg(test)]
     pub(crate) fn tamper_relay_binding(&mut self) {
         self.relay_binding[0] ^= 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tamper_pq_key_invalid(&mut self) {
+        self.joiner_pq_key.fill(0xff);
     }
 }
 
@@ -490,7 +534,7 @@ impl VerifiedCommit {
         ) {
             return Err(Error::ProtocolViolation);
         }
-        let transcript = transcript_v2(
+        let transcript = transcript_v3(
             &self.pre_transcript,
             &self.inviter_nonce,
             &reveal.joiner_nonce,
@@ -514,7 +558,7 @@ pub struct JoinReview {
 impl JoinReview {
     /// The short code to compare with the joiner's screen.
     pub fn sas(&self) -> String {
-        short_code_v2(&self.transcript)
+        short_code_v3(&self.transcript)
     }
 
     pub fn joiner_device_id(&self) -> [u8; 16] {
@@ -531,6 +575,7 @@ impl JoinReview {
             public_key: self.commit.joiner_public_key,
             transport_pin: self.commit.joiner_transport_pin,
             recipient_key: self.commit.joiner_hpke_key,
+            pq_recipient_key: Some(self.commit.joiner_pq_key.clone()),
         }
     }
 }
@@ -617,6 +662,11 @@ pub fn review_commit(
     if commit.vault_id != vault.vault_id() {
         return Err(Error::VaultMismatch);
     }
+    if HpkePublicKey::from_bytes(commit.joiner_hpke_key).is_err()
+        || PqRecipientPublicKey::from_bytes(&commit.joiner_pq_key).is_err()
+    {
+        return Err(Error::ProtocolViolation);
+    }
     let token = InvitationToken::from_bytes(commit.token);
     if invitations.check(&token, now)? != VaultId(vault.vault_id()) {
         return Err(Error::VaultMismatch);
@@ -625,7 +675,7 @@ pub fn review_commit(
         return Err(Error::ProtocolViolation);
     }
     let (inviter_id, inviter_key) = own_identity(vault)?;
-    let pre_transcript = pre_transcript_v2(
+    let pre_transcript = pre_transcript_v3(
         &Inviter {
             vault_id: &commit.vault_id,
             device_id: &inviter_id,
@@ -637,7 +687,7 @@ pub fn review_commit(
     );
     verify_pairing_signature(
         &commit.joiner_public_key,
-        &commit_message(&pre_transcript),
+        &commit_message_v3(&pre_transcript),
         &commit.signature,
     )
     .map_err(|_| Error::InvalidSignature)?;
@@ -725,7 +775,8 @@ pub struct PendingJoiner {
     device_id: [u8; 16],
     public_key: [u8; 32],
     recipient_key: [u8; 32],
-    pending: Option<(PendingDevice, HpkeKeyPair)>,
+    pq_recipient_key: Vec<u8>,
+    pending: Option<(PendingDevice, RecipientKeyPair)>,
     transport_pin: [u8; 32],
     pre_transcript: [u8; 32],
     joiner_nonce: Zeroizing<[u8; 32]>,
@@ -752,7 +803,7 @@ impl PendingJoiner {
             return Err(Error::UnsupportedVersion);
         }
         let voting = challenge.voting();
-        let transcript = transcript_v2(
+        let transcript = transcript_v3(
             &self.pre_transcript,
             &challenge.inviter_nonce,
             &self.joiner_nonce,
@@ -768,6 +819,7 @@ impl PendingJoiner {
                 device_id: self.device_id,
                 public_key: self.public_key,
                 recipient_key: self.recipient_key,
+                pq_recipient_key: self.pq_recipient_key,
                 pending: self.pending,
                 transport_pin: self.transport_pin,
                 transcript,
@@ -784,12 +836,14 @@ pub struct Joiner {
     invitation: Invitation,
     device_id: [u8; 16],
     public_key: [u8; 32],
-    /// The device's long-lived HPKE recipient key.
+    /// The device's long-lived classical HPKE recipient key.
     recipient_key: [u8; 32],
+    /// The device's long-lived post-quantum ML-KEM-768 encapsulation key.
+    pq_recipient_key: Vec<u8>,
     /// The identity of a device that has no vault yet, with the recipient
-    /// key pair derived from the secret its vault will keep. `None` for a
+    /// key bundle derived from the secret its vault will keep. `None` for a
     /// device joining with the vault it already has.
-    pending: Option<(PendingDevice, HpkeKeyPair)>,
+    pending: Option<(PendingDevice, RecipientKeyPair)>,
     transport_pin: [u8; 32],
     transcript: [u8; 32],
     voting: Voting,
@@ -809,20 +863,22 @@ impl Joiner {
         now: u64,
     ) -> Result<(PendingJoiner, JoinCommit)> {
         let device = PendingDevice::generate();
-        let hpke = HpkeKeyPair::from_secret(&device.recipient_secret());
+        let recipient = RecipientKeyPair::from_secret(&device.recipient_secret());
         let (device_id, public_key) = (device.device_id(), device.public_key());
-        let recipient_key = hpke.public().as_bytes();
+        let recipient_key = recipient.classical_public().as_bytes();
+        let pq_recipient_key = recipient.pq_public().as_bytes().to_vec();
         let signer = |message: &[u8]| Ok(device.sign_pairing(message));
         let mut started = Self::begin(
             invitation,
             device_id,
             public_key,
             recipient_key,
+            pq_recipient_key,
             transport_pin,
             now,
             signer,
         )?;
-        started.0.pending = Some((device, hpke));
+        started.0.pending = Some((device, recipient));
         Ok(started)
     }
 
@@ -839,23 +895,26 @@ impl Joiner {
             return Err(Error::VaultMismatch);
         }
         let (device_id, public_key) = own_identity(vault)?;
-        let recipient = HpkeKeyPair::from_secret(&*vault.recipient_secret()?);
+        let recipient = RecipientKeyPair::from_secret(&*vault.recipient_secret()?);
         Self::begin(
             invitation,
             device_id,
             public_key,
-            recipient.public().as_bytes(),
+            recipient.classical_public().as_bytes(),
+            recipient.pq_public().as_bytes().to_vec(),
             transport_pin,
             now,
             |message| Ok(vault.sign_pairing(message)?),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         invitation: Invitation,
         device_id: [u8; 16],
         public_key: [u8; 32],
         recipient_key: [u8; 32],
+        pq_recipient_key: Vec<u8>,
         transport_pin: [u8; 32],
         now: u64,
         sign: impl FnOnce(&[u8]) -> Result<[u8; 64]>,
@@ -874,12 +933,13 @@ impl Joiner {
             joiner_device_id: device_id,
             joiner_public_key: public_key,
             joiner_hpke_key: recipient_key,
+            joiner_pq_key: pq_recipient_key.clone(),
             joiner_transport_pin: transport_pin,
             joiner_commit,
             relay_binding,
             signature: Vec::new(),
         };
-        let pre_transcript = pre_transcript_v2(
+        let pre_transcript = pre_transcript_v3(
             &Inviter {
                 vault_id: &body.vault_id,
                 device_id: &body.inviter_device_id,
@@ -889,13 +949,14 @@ impl Joiner {
             },
             &commit,
         );
-        commit.signature = sign(&commit_message(&pre_transcript))?.to_vec();
+        commit.signature = sign(&commit_message_v3(&pre_transcript))?.to_vec();
         Ok((
             PendingJoiner {
                 invitation,
                 device_id,
                 public_key,
                 recipient_key,
+                pq_recipient_key,
                 pending: None,
                 transport_pin,
                 pre_transcript,
@@ -1051,6 +1112,7 @@ impl Joiner {
         let recorded = state.enrolled_node(me).ok_or(Error::EnrollmentPending)?;
         if recorded.public_key != self.public_key
             || recorded.recipient_key != self.recipient_key
+            || recorded.pq_recipient_key.as_deref() != Some(self.pq_recipient_key.as_slice())
             || recorded.transport_pin != self.transport_pin
             || state.authors.get(&me) != Some(&self.public_key)
             || state.votes(me) != (self.voting == Voting::Votes)
@@ -1061,9 +1123,9 @@ impl Joiner {
     }
 
     /// Verifies the grant and creates this device's vault at `path` from
-    /// committed control state: its epoch keys come from the envelopes
-    /// sealed to it, each checked against the committed key check, and its
-    /// authors and removed devices from the state. Call with
+    /// committed control state: its epoch keys come from the hybrid `OSK2`
+    /// envelopes sealed to it, each checked against the committed key check,
+    /// and its authors and removed devices from the state. Call with
     /// `owner_confirmed` only after the owner compared the short codes.
     /// Fails with `EnrollmentPending` until [`Joiner::enrolled`] holds.
     pub fn finish_enrollment(
@@ -1076,14 +1138,17 @@ impl Joiner {
     ) -> Result<Vault> {
         self.check_enrolled(grant, owner_confirmed, state)?;
         // A device that joins with its own vault finishes in place.
-        let (device, hpke) = self.pending.ok_or(Error::ProtocolViolation)?;
+        let (device, recipient) = self.pending.ok_or(Error::ProtocolViolation)?;
         let vault_id = self.invitation.body.vault_id;
         let me = device_id_from_bytes(self.device_id);
         let sealed = state.envelopes.get(&me).ok_or(Error::EnrollmentPending)?;
         let epoch_keys = (1..=state.epoch)
             .map(|epoch| {
                 let envelope = sealed.get(&epoch).ok_or(Error::EnrollmentPending)?;
-                let key = control::open(&vault_id, epoch, self.public_key, &hpke, envelope)?;
+                // Pairing wire v3 always registers an ML-KEM-768 key, so refuse
+                // any classical OSK1 downgrade.
+                let key =
+                    control::open_hybrid(&vault_id, epoch, self.public_key, &recipient, envelope)?;
                 if state.epoch_checks.get(&epoch) != Some(&epoch_key_check(&vault_id, epoch, &key))
                 {
                     return Err(Error::EpochKeyMismatch);
@@ -1135,7 +1200,7 @@ impl Joiner {
 
     /// The short code to compare with the inviter's screen.
     pub fn sas(&self) -> String {
-        short_code_v2(&self.transcript)
+        short_code_v3(&self.transcript)
     }
 
     pub fn device_id(&self) -> [u8; 16] {
@@ -1218,9 +1283,9 @@ fn transcript(inviter: &Inviter<'_>, request: &JoinRequest) -> [u8; 32] {
         .into()
 }
 
-/// Flight 1 pre-transcript binding both identities, the invitation token, the
-/// joiner's nonce commitment, and the invitation's relay.
-fn pre_transcript_v2(inviter: &Inviter<'_>, commit: &JoinCommit) -> [u8; 32] {
+/// Flight 1 pre-transcript (wire v2 frozen fixture).
+#[cfg(test)]
+fn pre_transcript_v2(inviter: &Inviter<'_>, commit: &JoinCommitV2) -> [u8; 32] {
     let token_digest = Sha256::new()
         .chain_update(b"osm-pairing-token-v2\0")
         .chain_update(inviter.token)
@@ -1242,8 +1307,35 @@ fn pre_transcript_v2(inviter: &Inviter<'_>, commit: &JoinCommit) -> [u8; 32] {
         .into()
 }
 
-/// Final pairing wire v2 transcript binding both nonces and the joiner's
-/// `voting` role after commit-before-reveal.
+/// Flight 1 pre-transcript for wire v3: binds both identities, the invitation
+/// token, the joiner's ML-KEM-768 post-quantum recipient key, the joiner's
+/// nonce commitment, and the invitation's relay.
+fn pre_transcript_v3(inviter: &Inviter<'_>, commit: &JoinCommit) -> [u8; 32] {
+    let token_digest = Sha256::new()
+        .chain_update(b"osm-pairing-token-v3\0")
+        .chain_update(inviter.token)
+        .finalize();
+    Sha256::new()
+        .chain_update(b"osm-pairing-pre-transcript-v3\0")
+        .chain_update(inviter.vault_id)
+        .chain_update(inviter.device_id)
+        .chain_update(inviter.public_key)
+        .chain_update(inviter.transport_pin)
+        .chain_update(token_digest)
+        .chain_update(commit.joiner_device_id)
+        .chain_update(commit.joiner_public_key)
+        .chain_update(commit.joiner_hpke_key)
+        .chain_update((commit.joiner_pq_key.len() as u64).to_be_bytes())
+        .chain_update(&commit.joiner_pq_key)
+        .chain_update(commit.joiner_transport_pin)
+        .chain_update(commit.joiner_commit)
+        .chain_update(commit.relay_binding)
+        .finalize()
+        .into()
+}
+
+/// Final pairing wire v2 transcript (frozen fixture).
+#[cfg(test)]
 fn transcript_v2(
     pre_transcript: &[u8; 32],
     inviter_nonce: &[u8; 32],
@@ -1252,6 +1344,24 @@ fn transcript_v2(
 ) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"osm-pairing-transcript-v2\0")
+        .chain_update(pre_transcript)
+        .chain_update(inviter_nonce)
+        .chain_update(joiner_nonce)
+        .chain_update([u8::from(voting == Voting::Votes)])
+        .finalize()
+        .into()
+}
+
+/// Final pairing wire v3 transcript binding both nonces and the joiner's
+/// `voting` role after commit-before-reveal.
+fn transcript_v3(
+    pre_transcript: &[u8; 32],
+    inviter_nonce: &[u8; 32],
+    joiner_nonce: &[u8; 32],
+    voting: Voting,
+) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"osm-pairing-transcript-v3\0")
         .chain_update(pre_transcript)
         .chain_update(inviter_nonce)
         .chain_update(joiner_nonce)
@@ -1287,8 +1397,15 @@ fn request_message(transcript: &[u8; 32]) -> Vec<u8> {
     message
 }
 
+#[cfg(test)]
 fn commit_message(pre_transcript: &[u8; 32]) -> Vec<u8> {
     let mut message = b"join-commit-v2\0".to_vec();
+    message.extend_from_slice(pre_transcript);
+    message
+}
+
+fn commit_message_v3(pre_transcript: &[u8; 32]) -> Vec<u8> {
+    let mut message = b"join-commit-v3\0".to_vec();
     message.extend_from_slice(pre_transcript);
     message
 }
@@ -1304,10 +1421,21 @@ fn short_code(transcript: &[u8; 32]) -> String {
     format!("{:03} {:03}", value / 1000, value % 1000)
 }
 
-/// Six decimal digits derived from the wire v2 commit-before-reveal transcript.
+/// Six decimal digits (v2 frozen fixture).
+#[cfg(test)]
 fn short_code_v2(transcript: &[u8; 32]) -> String {
     let digest = Sha256::new()
         .chain_update(b"osm-pairing-sas-v2\0")
+        .chain_update(transcript)
+        .finalize();
+    let value = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{:03} {:03}", value / 1000, value % 1000)
+}
+
+/// Six decimal digits derived from the wire v3 commit-before-reveal transcript.
+fn short_code_v3(transcript: &[u8; 32]) -> String {
+    let digest = Sha256::new()
+        .chain_update(b"osm-pairing-sas-v3\0")
         .chain_update(transcript)
         .finalize();
     let value = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;

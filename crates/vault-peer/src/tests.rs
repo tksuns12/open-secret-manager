@@ -463,7 +463,22 @@ fn pairing_rejects_replay_expiry_tampering_and_unconfirmed_codes() {
         Err(Error::InvalidSignature)
     ));
 
-    // A tampered relay binding or bad nonce reveal is refused.
+    // A tampered relay binding, invalid ML-KEM-768 key, or bad nonce reveal is refused.
+    let (_, commit) = Joiner::start(Invitation::decode(&code).unwrap(), JOINER_PIN, NOW).unwrap();
+    let mut bad_pq: JoinCommit = over_wire(&commit);
+    bad_pq.tamper_pq_key_invalid();
+    assert!(matches!(
+        review_commit(
+            &a.vault,
+            &a.invitations,
+            &mut a.peers,
+            bad_pq,
+            Voting::Votes,
+            None,
+            NOW,
+        ),
+        Err(Error::ProtocolViolation)
+    ));
     let (_, commit) = Joiner::start(Invitation::decode(&code).unwrap(), JOINER_PIN, NOW).unwrap();
     let mut bad_relay: JoinCommit = over_wire(&commit);
     bad_relay.tamper_relay_binding();

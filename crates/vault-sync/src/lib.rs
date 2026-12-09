@@ -17,7 +17,10 @@ mod store_version;
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use error::{Error, Result};
 pub use hpke_keys::{
-    open_epoch_key, seal_epoch_key, EpochKeyEnvelope, HpkeKeyPair, HpkePrivateKey, HpkePublicKey,
+    open_epoch_key, open_epoch_key_for, open_epoch_key_hybrid, seal_epoch_key,
+    seal_epoch_key_hybrid, EpochKeyEnvelope, HpkeKeyPair, HpkePrivateKey, HpkePublicKey,
+    PqRecipientKeyPair, PqRecipientPrivateKey, PqRecipientPublicKey, RecipientKeyPair,
+    PQ_RECIPIENT_PUBLIC_KEY_LEN,
 };
 pub use inbox::{
     ApplyError, ApplyReport, InboxDisposition, InboxStatus, LockedInbox, ReceiveOutcome,

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ed25519_dalek::VerifyingKey;
 use openraft::{EntryPayload, LogId, StoredMembership};
-use osm_vault_sync::{EpochKeyEnvelope, HpkePublicKey};
+use osm_vault_sync::{EpochKeyEnvelope, HpkePublicKey, PqRecipientPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -136,6 +136,16 @@ pub struct ControlState {
     /// like `genesis_request`.
     #[serde(skip)]
     pub(crate) removal_requests: BTreeMap<u64, SignedRequest>,
+    /// For each device that registered its ML-KEM-768 recipient key via
+    /// `ControlRequest::RegisterPqKey`, the signed request. In memory only,
+    /// rebuilt from the log.
+    #[serde(skip)]
+    pub(crate) pq_key_requests: BTreeMap<DeviceId, SignedRequest>,
+    /// For each epoch a key-only rotation (`ControlRequest::RotateKey`)
+    /// introduced, the signed request with its epoch key check. In memory
+    /// only, rebuilt from the log.
+    #[serde(skip)]
+    pub(crate) rotation_requests: BTreeMap<u64, SignedRequest>,
     /// For each device whose enrollment was accepted as pending,
     /// [`Self::authority_digest`] of the state just before it. In memory
     /// only, like `genesis_request`.
@@ -167,6 +177,11 @@ pub(crate) fn change_of(request: &ControlRequest) -> [u8; 32] {
             digest.update(node.transport_pin);
             digest.update(node.recipient_key);
             digest.update([u8::from(*votes)]);
+            if let Some(pq_key) = &node.pq_recipient_key {
+                digest.update([1]);
+                digest.update((pq_key.len() as u64).to_be_bytes());
+                digest.update(pq_key);
+            }
         }
         ControlRequest::ProposeChange(MembershipChange::Remove { device, rotation }) => {
             digest.update([3]);
@@ -181,6 +196,15 @@ pub(crate) fn change_of(request: &ControlRequest) -> [u8; 32] {
             digest.update([5]);
             digest.update(device.to_be_bytes());
             digest.update((envelopes.len() as u64).to_be_bytes());
+        }
+        ControlRequest::RegisterPqKey { pq_recipient_key } => {
+            digest.update([6]);
+            digest.update((pq_recipient_key.len() as u64).to_be_bytes());
+            digest.update(pq_recipient_key);
+        }
+        ControlRequest::RotateKey { rotation } => {
+            digest.update([7]);
+            digest.update(rotation.epoch.to_be_bytes());
         }
     }
     digest.finalize().into()
@@ -249,6 +273,26 @@ impl ControlState {
             .map(|(epoch, signed)| (*epoch, signed))
     }
 
+    /// The signed `RegisterPqKey` request by which `device` registered its
+    /// post-quantum ML-KEM-768 encapsulation key, if it registered one after
+    /// founding or enrollment.
+    pub fn pq_key_request(&self, device: DeviceId) -> Option<&SignedRequest> {
+        self.pq_key_requests.get(&device)
+    }
+
+    /// The signed `RotateKey` request that introduced `epoch`, if it came from
+    /// a membership-preserving key rotation.
+    pub fn rotation_request(&self, epoch: u64) -> Option<&SignedRequest> {
+        self.rotation_requests.get(&epoch)
+    }
+
+    /// Every signed `RotateKey` request kept, by the epoch it introduced.
+    pub fn rotation_requests(&self) -> impl Iterator<Item = (u64, &SignedRequest)> {
+        self.rotation_requests
+            .iter()
+            .map(|(epoch, signed)| (*epoch, signed))
+    }
+
     /// [`Self::authority_digest`] of the state as it was when `device`'s
     /// enrollment was accepted as pending: what its inviter's grant names.
     pub fn enrollment_authority(&self, device: DeviceId) -> Option<[u8; 32]> {
@@ -292,7 +336,7 @@ impl ControlState {
             .filter(|(device, _)| **device != joiner)
             .collect();
         digest.update((enrolled.len() as u64).to_be_bytes());
-        for (device, node) in enrolled {
+        for (device, node) in &enrolled {
             digest.update(device.to_be_bytes());
             digest.update(node.public_key);
             digest.update(node.transport_pin);
@@ -302,6 +346,26 @@ impl ControlState {
         for (device, remover) in &self.removed {
             digest.update(device.to_be_bytes());
             digest.update(remover.to_be_bytes());
+        }
+        // When any enrolled member (besides `joiner`) holds a post-quantum
+        // recipient key, bind those keys under a trailing domain-separated
+        // section. When none do, the digest stays byte-identical to v1.
+        let pq_enrolled: Vec<(DeviceId, &[u8])> = enrolled
+            .iter()
+            .filter_map(|(device, node)| {
+                node.pq_recipient_key
+                    .as_deref()
+                    .map(|pq_key| (**device, pq_key))
+            })
+            .collect();
+        if !pq_enrolled.is_empty() {
+            digest.update(b"osm-pairing-authority-pq-v1\0");
+            digest.update((pq_enrolled.len() as u64).to_be_bytes());
+            for (device, pq_key) in pq_enrolled {
+                digest.update(device.to_be_bytes());
+                digest.update((pq_key.len() as u64).to_be_bytes());
+                digest.update(pq_key);
+            }
         }
         digest.finalize().into()
     }
@@ -551,6 +615,10 @@ impl ControlState {
             ControlRequest::ProposeChange(change) => self.propose(signed, change),
             ControlRequest::CancelEnrollment { request_id } => self.cancel(request_id),
             ControlRequest::GrantKeys { device, envelopes } => self.grant(*device, envelopes),
+            ControlRequest::RegisterPqKey { pq_recipient_key } => {
+                self.register_pq_key(signed, pq_recipient_key)
+            }
+            ControlRequest::RotateKey { rotation } => self.rotate_key(signed, rotation),
         };
         match result {
             Ok(()) => Outcome::Accepted,
@@ -591,6 +659,11 @@ impl ControlState {
             let Some(node) = self.node(voter) else {
                 return Err(invalid("a voter has no node record"));
             };
+            if node.pq_recipient_key.is_some() {
+                return Err(invalid(
+                    "post-quantum recipient keys must be registered by a signed request",
+                ));
+            }
             match author_keys.get(&voter) {
                 Some(listed) if *listed != node.public_key => {
                     return Err(invalid("an author's key differs from its voter key"))
@@ -643,6 +716,10 @@ impl ControlState {
                 }
                 if VerifyingKey::from_bytes(&node.public_key).is_err()
                     || HpkePublicKey::from_bytes(node.recipient_key).is_err()
+                    || node
+                        .pq_recipient_key
+                        .as_deref()
+                        .is_some_and(|key| PqRecipientPublicKey::from_bytes(key).is_err())
                 {
                     return Err(invalid("invalid device keys"));
                 }
@@ -739,6 +816,8 @@ impl ControlState {
 
     /// The envelope is for this vault and `epoch`, and is sealed to
     /// `device`'s signed enrollment keys (never an unsigned membership entry).
+    /// When `device` has a registered ML-KEM-768 recipient key, hybrid `OSK2`
+    /// is mandatory (downgrading to `OSK1` is rejected).
     fn check_envelope(
         &self,
         device: DeviceId,
@@ -757,6 +836,65 @@ impl ControlState {
         {
             return Err(invalid("envelope is not sealed to that device and epoch"));
         }
+        match &node.pq_recipient_key {
+            Some(pq_key) => {
+                let expected = PqRecipientPublicKey::from_bytes(pq_key)
+                    .map_err(|_| invalid("invalid post-quantum recipient key"))?;
+                if envelope.pq_recipient_key_digest() != Some(expected.digest()) {
+                    return Err(invalid(
+                        "envelope must use hybrid post-quantum encryption for this device",
+                    ));
+                }
+            }
+            None => {
+                if envelope.is_hybrid_pq() {
+                    return Err(invalid(
+                        "hybrid post-quantum envelope for a device without a post-quantum key",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn register_pq_key(
+        &mut self,
+        signed: &SignedRequest,
+        pq_recipient_key: &[u8],
+    ) -> Result<(), Rejection> {
+        if !self.is_active_member(signed.requester) {
+            return Err(invalid("device is being removed"));
+        }
+        PqRecipientPublicKey::from_bytes(pq_recipient_key)
+            .map_err(|_| invalid("invalid post-quantum recipient key"))?;
+        let Some(node) = self.enrolled_nodes.get_mut(&signed.requester) else {
+            return Err(Rejection::Unauthorized);
+        };
+        if node.pq_recipient_key.is_some() {
+            return Err(invalid("device already has a post-quantum recipient key"));
+        }
+        node.pq_recipient_key = Some(pq_recipient_key.to_vec());
+        self.pq_key_requests
+            .insert(signed.requester, signed.clone());
+        Ok(())
+    }
+
+    fn rotate_key(&mut self, signed: &SignedRequest, rotation: &Rotation) -> Result<(), Rejection> {
+        if self.pending.is_some() {
+            return Err(Rejection::ChangeInProgress);
+        }
+        if !self.is_uniform() {
+            return Err(invalid("membership change is in progress"));
+        }
+        let members = self.members();
+        self.check_rotation(rotation, &members)?;
+        self.epoch = rotation.epoch;
+        self.epoch_checks.insert(rotation.epoch, rotation.check);
+        for (recipient, envelope) in &rotation.envelopes {
+            self.record_key(*recipient, rotation.epoch, envelope.clone());
+        }
+        self.rotation_requests
+            .insert(rotation.epoch, signed.clone());
         Ok(())
     }
 

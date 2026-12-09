@@ -32,6 +32,7 @@ fn node(device: DeviceId) -> DeviceNode {
         public_key: key(device).verifying_key().to_bytes(),
         transport_pin: [device as u8; 32],
         recipient_key: hpke(device).public().as_bytes(),
+        pq_recipient_key: None,
     }
 }
 

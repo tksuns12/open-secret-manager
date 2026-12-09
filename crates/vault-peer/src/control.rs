@@ -19,15 +19,23 @@ use osm_vault_membership::{
     DeviceNode, MembershipChange, Outcome, Rejection, Rotation, SignedRequest,
 };
 use osm_vault_sync::{
-    open_epoch_key, seal_epoch_key, EpochKeyEnvelope, HpkeKeyPair, HpkePublicKey, VaultId,
+    open_epoch_key_for, open_epoch_key_hybrid, seal_epoch_key, seal_epoch_key_hybrid,
+    EpochKeyEnvelope, HpkeKeyPair, HpkePublicKey, PqRecipientPublicKey, RecipientKeyPair, VaultId,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{Error, PeerStore, Result};
 
+/// Maximum epoch envelopes placed in a single `GrantKeys` control request so
+/// hybrid `OSK2` grants (1,308 bytes raw / ~4.7 KiB JSON per envelope) stay
+/// comfortably below `MAX_REQUEST_BYTES` (2 MiB) even at `MAX_EPOCHS` (1,024).
+const MAX_GRANT_ENVELOPES_PER_REQUEST: usize = 256;
+
 /// This device as committed membership records it: its revision key, TLS
-/// pin, and HPKE recipient key. Needs the vault unlocked.
+/// pin, and classical HPKE recipient key. Its post-quantum ML-KEM-768 key is
+/// registered through a signed `RegisterPqKey` request right after genesis so
+/// it is always backed by a signature. Needs the vault unlocked.
 pub fn local_node(vault: &Vault, peers: &mut PeerStore) -> Result<(DeviceId, DeviceNode)> {
     let (device, public_key) = own_identity(vault)?;
     let recipient = HpkeKeyPair::from_secret(&*vault.recipient_secret()?);
@@ -37,6 +45,7 @@ pub fn local_node(vault: &Vault, peers: &mut PeerStore) -> Result<(DeviceId, Dev
             public_key,
             transport_pin: peers.transport_identity()?.pin(),
             recipient_key: recipient.public().as_bytes(),
+            pq_recipient_key: None,
         },
     ))
 }
@@ -47,6 +56,7 @@ pub struct Founding {
     device: DeviceId,
     node: DeviceNode,
     genesis: SignedRequest,
+    register_pq_key: SignedRequest,
 }
 
 impl Founding {
@@ -56,12 +66,13 @@ impl Founding {
             device,
             node,
             genesis: genesis_request(vault)?,
+            register_pq_key: register_pq_key_request(vault)?,
         })
     }
 
-    /// Forms a cluster with this device as its only voter and commits
-    /// genesis. Doing it again after an interruption finishes what is
-    /// missing.
+    /// Forms a cluster with this device as its only voter, commits genesis,
+    /// and registers this device's signed ML-KEM-768 recipient key. Doing it
+    /// again after an interruption finishes what is missing.
     pub async fn commit(self, node: &ControlNode) -> Result<()> {
         let initialized = node
             .raft()
@@ -72,7 +83,8 @@ impl Founding {
             node.initialize(BTreeMap::from([(self.device, self.node)]))
                 .await?;
         }
-        submit(node, self.genesis).await
+        submit(node, self.genesis).await?;
+        submit(node, self.register_pq_key).await
     }
 
     /// As [`Founding::commit`], stopping before genesis, as a founding
@@ -235,6 +247,74 @@ pub fn cancel_request(vault: &Vault, request_id: [u8; 16]) -> Result<SignedReque
     )
 }
 
+/// Signs a `RegisterPqKey` request publishing this device's deterministic
+/// ML-KEM-768 encapsulation key (derived from `vault.recipient_secret()`).
+pub fn register_pq_key_request(vault: &Vault) -> Result<SignedRequest> {
+    let vault_id = vault.vault_id();
+    let own_device = vault.device_id().ok_or(osm_vault_core::Error::Locked)?;
+    let recipient = RecipientKeyPair::from_secret(&*vault.recipient_secret()?);
+    sign(
+        vault,
+        request_id(&vault_id, b"pq-key", &own_device),
+        ControlRequest::RegisterPqKey {
+            pq_recipient_key: recipient.pq_public().as_bytes().to_vec(),
+        },
+    )
+}
+
+/// Returns a signed `RegisterPqKey` request if this device is an active member
+/// of `state` and has not yet registered its ML-KEM-768 recipient key.
+pub fn pq_key_registration_request(
+    vault: &Vault,
+    state: &ControlState,
+) -> Result<Option<SignedRequest>> {
+    if state.epoch == 0 || state.vault_id != vault.vault_id() {
+        return Ok(None);
+    }
+    let own_device = vault.device_id().ok_or(osm_vault_core::Error::Locked)?;
+    let me = device_id_from_bytes(own_device);
+    if !state.is_active_member(me) {
+        return Ok(None);
+    }
+    if state
+        .enrolled_node(me)
+        .and_then(|node| node.pq_recipient_key.as_ref())
+        .is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(register_pq_key_request(vault)?))
+}
+
+/// Proposes rotating the vault to the next epoch key without removing any
+/// member, sealing the new key to every enrolled member in `state` (with
+/// hybrid `OSK2` envelopes for every PQ-registered member).
+pub fn rotation_request(vault: &Vault, state: &ControlState) -> Result<SignedRequest> {
+    let vault_id = vault.vault_id();
+    let traced = Traced::of(vault, state)?;
+    let epoch = state.epoch + 1;
+    let key = random_key()?;
+    let envelopes = state
+        .members()
+        .into_iter()
+        .map(|member| {
+            let node = traced.node(state, member)?;
+            Ok((member, seal(&vault_id, node, epoch, &key)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    sign(
+        vault,
+        request_id(&vault_id, b"rotate", &epoch.to_be_bytes()),
+        ControlRequest::RotateKey {
+            rotation: Rotation {
+                epoch,
+                check: epoch_key_check(&vault_id, epoch, &key),
+                envelopes,
+            },
+        },
+    )
+}
+
 /// What of a control state this vault can trace, by signatures, to devices
 /// it already holds keys for: each author's signing key, each member's node
 /// record, and each epoch's key check.
@@ -270,12 +350,38 @@ impl Traced {
     fn of(vault: &Vault, state: &ControlState) -> Result<Self> {
         let vault_id = vault.vault_id();
         let (me, own_key) = own_identity(vault)?;
-        let own_recipient = HpkeKeyPair::from_secret(&*vault.recipient_secret()?)
-            .public()
-            .as_bytes();
+        let own_recipient = RecipientKeyPair::from_secret(&*vault.recipient_secret()?);
+        let own_classical = own_recipient.classical_public().as_bytes();
+        let own_pq = own_recipient.pq_public().as_bytes();
         let is_own = |device: DeviceId, node: &DeviceNode| {
-            device != me || (node.public_key == own_key && node.recipient_key == own_recipient)
+            device != me
+                || (node.public_key == own_key
+                    && node.recipient_key == own_classical
+                    && node
+                        .pq_recipient_key
+                        .as_deref()
+                        .is_none_or(|pq| pq == own_pq.as_slice()))
         };
+        let apply_signed_pq_key =
+            |device: DeviceId, node: &mut DeviceNode, keys: &BTreeMap<DeviceId, [u8; 32]>| {
+                if node.pq_recipient_key.is_some() {
+                    return;
+                }
+                let Some(signed_pq) = state.pq_key_request(device) else {
+                    return;
+                };
+                let ControlRequest::RegisterPqKey { pq_recipient_key } = &signed_pq.request else {
+                    return;
+                };
+                if signed_pq.requester == device
+                    && keys
+                        .get(&device)
+                        .is_some_and(|signer| signed_pq.verify(&vault_id, signer))
+                    && PqRecipientPublicKey::from_bytes(pq_recipient_key).is_ok()
+                {
+                    node.pq_recipient_key = Some(pq_recipient_key.clone());
+                }
+            };
         // A revoked device stays among the authorized ones, so that what it
         // signed before its removal still verifies.
         let mut keys: BTreeMap<DeviceId, [u8; 32]> = vault
@@ -307,12 +413,18 @@ impl Traced {
                     for (device, author_key) in authors {
                         keys.entry(*device).or_insert(*author_key);
                     }
-                    if let Some(node) = state.enrolled_node(founding) {
-                        if node.public_key == key
-                            && is_own(founding, node)
+                    if let Some(recorded) = state.enrolled_node(founding) {
+                        // Never accept an unsigned `pq_recipient_key` on the
+                        // founder; trace it solely from a signed `RegisterPqKey`.
+                        let mut traced_founder = recorded.clone();
+                        traced_founder.pq_recipient_key = None;
+                        apply_signed_pq_key(founding, &mut traced_founder, &keys);
+                        if traced_founder.public_key == key
+                            && is_own(founding, &traced_founder)
                             && !revoked.contains(&founding)
+                            && recorded == &traced_founder
                         {
-                            nodes.insert(founding, node.clone());
+                            nodes.insert(founding, traced_founder);
                         }
                     }
                 }
@@ -350,8 +462,13 @@ impl Traced {
                 if vouched {
                     done.insert(device);
                     keys.insert(device, node.public_key);
-                    if state.enrolled_node(device) == Some(node) && !revoked.contains(&device) {
-                        nodes.insert(device, node.clone());
+                    let mut traced_node = node.clone();
+                    apply_signed_pq_key(device, &mut traced_node, &keys);
+                    if is_own(device, &traced_node)
+                        && state.enrolled_node(device) == Some(&traced_node)
+                        && !revoked.contains(&device)
+                    {
+                        nodes.insert(device, traced_node);
                     }
                     traced = true;
                 }
@@ -397,8 +514,8 @@ impl Traced {
             .ok_or(Error::UntracedMembership)
     }
 
-    /// Whether `check` is the one signed for `epoch`: by genesis, or by the
-    /// removal that introduced it.
+    /// Whether `check` is the one signed for `epoch`: by genesis, by the
+    /// removal that introduced it, or by a membership-preserving key rotation.
     fn signed_check(&self, state: &ControlState, epoch: u64, check: &[u8; 32]) -> bool {
         if let Some(founded) = epoch
             .checked_sub(1)
@@ -406,20 +523,35 @@ impl Traced {
         {
             return founded == check;
         }
-        let Some(signed) = state.removal_request(epoch) else {
-            return false;
-        };
-        let ControlRequest::ProposeChange(MembershipChange::Remove { rotation, .. }) =
-            &signed.request
-        else {
-            return false;
-        };
-        rotation.epoch == epoch
-            && rotation.check == *check
-            && self
-                .keys
-                .get(&signed.requester)
-                .is_some_and(|signer| signed.verify(&state.vault_id, signer))
+        if let Some(signed) = state.removal_request(epoch) {
+            if let ControlRequest::ProposeChange(MembershipChange::Remove { rotation, .. }) =
+                &signed.request
+            {
+                if rotation.epoch == epoch
+                    && rotation.check == *check
+                    && self
+                        .keys
+                        .get(&signed.requester)
+                        .is_some_and(|signer| signed.verify(&state.vault_id, signer))
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(signed) = state.rotation_request(epoch) {
+            if let ControlRequest::RotateKey { rotation } = &signed.request {
+                if rotation.epoch == epoch
+                    && rotation.check == *check
+                    && self
+                        .keys
+                        .get(&signed.requester)
+                        .is_some_and(|signer| signed.verify(&state.vault_id, signer))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Fails unless every author, member, and epoch check the state names is
@@ -529,22 +661,24 @@ pub fn grant_requests(vault: &Vault, state: &ControlState) -> Result<Vec<SignedR
             return Err(Error::UntracedMembership);
         }
         let node = traced.node(state, member)?;
-        let envelopes = epochs
-            .iter()
-            .map(|epoch| seal(&vault_id, node, *epoch, &keys[epoch]))
-            .collect::<Result<Vec<_>>>()?;
-        let subject: Vec<u8> = device_id_to_bytes(member)
-            .into_iter()
-            .chain(epochs.iter().flat_map(|epoch| epoch.to_be_bytes()))
-            .collect();
-        requests.push(sign(
-            vault,
-            request_id(&vault_id, b"grant", &subject),
-            ControlRequest::GrantKeys {
-                device: member,
-                envelopes,
-            },
-        )?);
+        for chunk in epochs.chunks(MAX_GRANT_ENVELOPES_PER_REQUEST) {
+            let envelopes = chunk
+                .iter()
+                .map(|epoch| seal(&vault_id, node, *epoch, &keys[epoch]))
+                .collect::<Result<Vec<_>>>()?;
+            let subject: Vec<u8> = device_id_to_bytes(member)
+                .into_iter()
+                .chain(chunk.iter().flat_map(|epoch| epoch.to_be_bytes()))
+                .collect();
+            requests.push(sign(
+                vault,
+                request_id(&vault_id, b"grant", &subject),
+                ControlRequest::GrantKeys {
+                    device: member,
+                    envelopes,
+                },
+            )?);
+        }
     }
     Ok(requests)
 }
@@ -669,7 +803,7 @@ pub fn reconcile(vault: &mut Vault, state: &ControlState) -> Result<Reconciled> 
     }
 
     let vault_id = vault.vault_id();
-    let recipient = HpkeKeyPair::from_secret(&*vault.recipient_secret()?);
+    let recipient = RecipientKeyPair::from_secret(&*vault.recipient_secret()?);
     let held: BTreeMap<u64, _> = vault.epoch_keys()?.into_iter().collect();
     let sealed = state.envelopes.get(&me);
     for (epoch, check) in &state.epoch_checks {
@@ -708,34 +842,68 @@ pub fn reconcile(vault: &mut Vault, state: &ControlState) -> Result<Reconciled> 
 }
 
 /// Seals `key` for `epoch` to a member's node record, as its signed
-/// enrollment named it (see [`Traced::node`]).
+/// enrollment / PQ key registration named it (see [`Traced::node`]). Uses
+/// hybrid post-quantum `OSK2` whenever the member has a registered ML-KEM-768
+/// key, and classical `OSK1` otherwise.
 fn seal(vault_id: &[u8; 32], node: &DeviceNode, epoch: u64, key: &[u8; 32]) -> Result<Vec<u8>> {
-    Ok(seal_epoch_key(
-        VaultId(*vault_id),
-        epoch,
-        osm_vault_sync::DeviceId(node.public_key),
-        HpkePublicKey::from_bytes(node.recipient_key)?,
-        key,
-    )?
-    .to_bytes()
-    .to_vec())
+    let classical = HpkePublicKey::from_bytes(node.recipient_key)?;
+    let envelope = match &node.pq_recipient_key {
+        Some(pq_bytes) => {
+            let pq = PqRecipientPublicKey::from_bytes(pq_bytes)?;
+            seal_epoch_key_hybrid(
+                VaultId(*vault_id),
+                epoch,
+                osm_vault_sync::DeviceId(node.public_key),
+                classical,
+                &pq,
+                key,
+            )?
+        }
+        None => seal_epoch_key(
+            VaultId(*vault_id),
+            epoch,
+            osm_vault_sync::DeviceId(node.public_key),
+            classical,
+            key,
+        )?,
+    };
+    Ok(envelope.to_bytes())
 }
 
-/// Opens an envelope sealed to this device for `epoch`.
+/// Opens an `OSK1` or `OSK2` envelope sealed to this device for `epoch`.
 pub(crate) fn open(
     vault_id: &[u8; 32],
     epoch: u64,
     public_key: [u8; 32],
-    recipient: &HpkeKeyPair,
+    recipient: &RecipientKeyPair,
     envelope: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>> {
     let envelope = EpochKeyEnvelope::from_bytes(envelope)?;
-    Ok(open_epoch_key(
+    Ok(open_epoch_key_for(
         &envelope,
         VaultId(*vault_id),
         epoch,
         osm_vault_sync::DeviceId(public_key),
-        recipient.private(),
+        recipient,
+    )?)
+}
+
+/// Opens a hybrid post-quantum `OSK2` envelope sealed to this device for
+/// `epoch`, refusing any classical `OSK1` downgrade.
+pub(crate) fn open_hybrid(
+    vault_id: &[u8; 32],
+    epoch: u64,
+    public_key: [u8; 32],
+    recipient: &RecipientKeyPair,
+    envelope: &[u8],
+) -> Result<Zeroizing<[u8; 32]>> {
+    let envelope = EpochKeyEnvelope::from_bytes(envelope)?;
+    Ok(open_epoch_key_hybrid(
+        &envelope,
+        VaultId(*vault_id),
+        epoch,
+        osm_vault_sync::DeviceId(public_key),
+        recipient,
     )?)
 }
 

@@ -20,7 +20,12 @@ use crate::{
 impl Cluster {
     /// Waits until `check` holds for the applied state of every device in
     /// `devices`.
-    async fn until(&self, devices: &[DeviceId], what: &str, check: impl Fn(&ControlState) -> bool) {
+    pub(super) async fn until(
+        &self,
+        devices: &[DeviceId],
+        what: &str,
+        check: impl Fn(&ControlState) -> bool,
+    ) {
         for _ in 0..400 {
             if devices
                 .iter()
@@ -297,6 +302,7 @@ fn vectors() -> Value {
         public_key: counting(0x01),
         transport_pin: counting(0x21),
         recipient_key: counting(0x41),
+        pq_recipient_key: None,
     };
     let request = ControlRequest::ProposeChange(MembershipChange::Enroll {
         device: other,

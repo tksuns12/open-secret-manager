@@ -26,9 +26,9 @@ About 124,100 lines of Rust, TypeScript, Kotlin, and Swift, tests included. Each
 | Part | Lines | What it does | Look at |
 | --- | --- | --- | --- |
 | `crates/vault-core` | 23,100 | The encrypted vault: keys, revisions, signatures, the history of each item, trash dismissal (`dismiss_deleted`, `empty_trash` via signed purge tombstones), held revisions, backups, recovery, structured cards & identities (`card.rs`, `identity.rs`), imports (Bitwarden JSON, FIDO CXF JSON, Chrome/Firefox/KeePassXC/1Password CSV), portable FIDO CXF 1.0 JSON export (`export.rs`, `Vault::export_fido_cxf`, `Vault::verify_password`), tags (`normalize_tags`), on-device password health, RFC 6238 SHA-1/256/512 TOTP with TTL (`TotpCode`), and passkeys: making and signing with one (browser JSON & iOS `from_parts`), and which sites it is for | `src/crypto.rs` (every primitive and each AAD); `src/storage.rs`: `verify_revision`, `validate_shape`, `is_active_author`, `apply_encrypted_revision`, `dismiss_deleted`, `empty_trash`, `verify_password`, `export_fido_cxf`, `restore_backup`, `fork`, `reset_password`; `src/import.rs`: `parse_fido_cxf`, `parse_bitwarden`, bounded zeroized deserialization; `src/export.rs`: `export_fido_cxf_bytes` (zeroized two-pass serialization, optional passkey private-key toggle, `0600` `create_new` write); `src/card.rs`, `src/identity.rs` (`IdentityChange`, write-only secret government IDs); `src/model.rs`: `normalize_tags`; `src/health.rs`: `Check` (ephemeral-key HMAC-SHA256 reuse check with no plaintext retention); `src/passkey.rs`: `rp_id_allowed` (which sites a passkey is for), `Registering::{from_options,from_parts}` and `Signing::{from_options,from_parts}` (what a request may ask), `Passkey::assert`, `check_written` (what this device may write) and `keep_all` (no passkey lost to a resolution or a restore); `src/util.rs`: `generate_password`, `generate_passphrase`, `totp_code_with_ttl`, `validate_totp_input` |
-| `crates/vault-membership` | 8,100 | Which devices belong to a vault, decided by a Raft majority (OpenRaft 0.9) over signed requests | `src/state.rs`: `is_enrolled`, `complete`, and how keys and authority follow signed enrollment rather than Raft membership |
-| `crates/vault-peer` | 16,500 | Pairing with a six-digit code the owner compares on both screens (including v2 invitations carrying a relay), sync, and the members' channel, over TLS 1.3 with pinned certificates and RFC 10024 `X25519MLKEM768` hybrid post-quantum key exchange (`libcrux-ml-kem` + `ring`); the relay (`osm-relay`) and a device's way through it | `src/pq.rs`: `X25519_MLKEM768`, `tls_crypto_provider`, RFC 10024 byte order (`ML-KEM || X25519`), FIPS 203 public-key modulus check (`validate_public_key`), `ZeroizingMlKem768PrivateKey`, and `hybrid_component` 1-RTT classical fallback; `src/pairing.rs`: `pre_transcript_v2`, `transcript_v2`, `short_code_v2`, `Invitation::decode` (v1/v2 relay binding), `PairingConnection::take_relay`; `src/transport.rs`: frame limits before authentication, and `run_session` (it reads the peer's frames while it sends); `src/session/inventory.rs`: how two devices compare what they hold, and what a peer's IDs must be; `src/control.rs`: what a vault takes from committed membership; `src/members.rs`: `take_in` and `AddressBook::claim` (which addresses a roster may change, and whose); `src/relay.rs`: what the relay checks, and that a device registers only under its own certificate's pin |
-| `crates/vault-sync` | 2,800 | Key envelopes (HPKE) and one-use invitation tokens | the envelope and token code and its fixtures |
+| `crates/vault-membership` | 8,100 | Which devices belong to a vault, decided by a Raft majority (OpenRaft 0.9) over signed requests, including ML-KEM-768 `pq_recipient_key` registration (`RegisterPqKey`), membership-preserving key rotation (`RotateKey`), and `OSK2` anti-downgrade enforcement | `src/state.rs`: `is_enrolled`, `complete`, `register_pq_key`, `rotate_key`, `check_envelope` (mandatory `OSK2` once `pq_recipient_key` is set), `authority_digest` (`osm-pairing-authority-pq-v1`), and how keys and authority follow signed enrollment rather than Raft membership |
+| `crates/vault-peer` | 16,500 | Pairing wire v3 with a six-digit code the owner compares on both screens (binding `joiner_pq_key` and v2 relay invitations), sync, and the members' channel, over TLS 1.3 with pinned certificates and RFC 10024 `X25519MLKEM768` hybrid post-quantum key exchange (`libcrux-ml-kem` + `ring`); the relay (`osm-relay`) and a device's way through it | `src/pq.rs`: `X25519_MLKEM768`, `tls_crypto_provider`, RFC 10024 byte order (`ML-KEM || X25519`), FIPS 203 public-key modulus check (`validate_public_key`), `ZeroizingMlKem768PrivateKey`, and `hybrid_component` 1-RTT classical fallback; `src/pairing.rs`: `pre_transcript_v3`, `transcript_v3`, `short_code_v3`, `Joiner::finish_enrollment` (`open_hybrid`), `Invitation::decode` (v1/v2 relay binding), `PairingConnection::take_relay`; `src/transport.rs`: frame limits before authentication, and `run_session` (it reads the peer's frames while it sends); `src/session/inventory.rs`: how two devices compare what they hold, and what a peer's IDs must be; `src/control.rs`: `Traced` (tracing every member's `pq_recipient_key` including founder's, and `RotateKey`), `grant_requests` 256-envelope chunking, and what a vault takes from committed membership; `src/members.rs`: `take_in` and `AddressBook::claim` (which addresses a roster may change, and whose); `src/relay.rs`: what the relay checks, and that a device registers only under its own certificate's pin |
+| `crates/vault-sync` | 2,800 | Key envelopes (`OSK1` classical HPKE and `OSK2` hybrid X25519 + Cryspen `libcrux-ml-kem` ML-KEM-768 HPKE PSK mode) and one-use invitation tokens | `src/hpke_keys.rs`: deterministic ML-KEM-768 `(d, z)` derivation from `recipient_secret`, FIPS 203 `validate_public_key`, `Drop` zeroization of `PqRecipientPrivateKey`, `OSK2` `psk_id`/AAD binding (`seal_epoch_key_hybrid`, `open_epoch_key_hybrid`), and frozen fixtures (`vectors.txt`, `vectors-osk2.txt`) |
 | `crates/origin` | 290 | The rule for which page a login may be filled into: the exact origin (a passkey's sites follow another rule, in `vault-core`'s `src/passkey.rs`) | all of it |
 | `crates/browser-link`, `apps/native-host`, `crates/vault-browser` | 9,900 | The browser path for logins, sign-up/change-password forms (`signup_request` / `signup_reply` v2), cards, non-secret contact/address identities (`identity_request` / `identity_reply` v2), and passkeys: messages and frames, the host a browser starts (it holds no vault), Unix socket and Windows named-pipe transport ([ADR 0001](adr/0001-windows-browser-link.md)), and the desktop's end where a request waits for the owner | `crates/browser-link/src/message.rs`: `SignupRequest::check`, `IdentityRequest::check`, `Response::{answers_signup,answers_identity}`, strict duplicate-key rejection; `crates/vault-browser/src/desk.rs`: `approve`, `approve_other`, `approve_new_login`, `approve_update_password`, `approve_card`, `approve_identity`, `approve_passkey_create`, `approve_passkey_get`, and `submit` (a page's request gives way to the owner's); `crates/vault-browser/src/broker.rs`: `check`; `apps/native-host/src/host.rs`: what it checks before passing a request on, and which answers it hands back |
 | `apps/desktop/src-tauri` | 16,500 | The desktop app's native side: commands, devices and sync (including away-from-network relay invitations), structured cards & identities (`IdentityDetail`/`IdentityInput`), write-only custom fields (`CustomFieldInput`), trash dismissal (`dismiss_deleted_entry`/`empty_trash`), opt-in biometric vault unlock (`src/biometric.rs`), live TOTP code + TTL (`current_totp`), tags, password health, manual update check, the browser socket/pipe, archives, backups, imports (including FIDO CXF), portable FIDO CXF export (`src/export.rs`), settings, and the count in the keystore that finds the vault's file set back (`src/rows_seen.rs`) | `src/lib.rs` (which secrets cross to the window: the stored password, one-time secret, card number/code, identity government IDs, and custom fields' values never do), `src/history.rs` (`dismiss_deleted_entry`, `empty_trash`), `src/biometric.rs` (XChaCha20-Poly1305 sealing into `biometric-unlock.json` under OS keystore key, macOS `evaluatedPolicyDomainState` AAD binding, invalidation on password/vault changes), `src/import.rs` (an export is read here and only counts reach the window), `src/export.rs` (password re-verification before save dialog, direct native `0600` write, only counts returned to the window), `src/browser.rs` (`approve_fill`, `approve_fill_other`, `approve_new_login`, `approve_update_password`, `approve_card`, `approve_identity`, and `approve_passkey`: when the owner counts as verified), `src/network.rs` (`start_invite`'s `away`, `recover_vault`, `restore`), `src/settings.rs` (what `settings.json` may hold) |
@@ -47,12 +47,17 @@ bindings print (see the threat model).
 ## Trust boundaries in one paragraph each
 
 **Disk.** A vault file holds ciphertext, signed revision headers, and
-wrapped keys. The password (Argon2id) or the recovery key unwraps a
+wrapped keys (256-bit symmetric Argon2id + XChaCha20-Poly1305). The password (Argon2id) or the recovery key unwraps a
 per-device root key, which unwraps the rest. Since format 8 (Phase 10) a
 seal under the root key covers which rows the file holds; rows a file
 writer takes out or changes are reported at the next unlock. A file
 writer can still roll the file back, whole or the sealed rows together with
-their seal, without detection; that is a published risk. Opt-in desktop
+their seal, without detection; that is a published risk. Beside the vault,
+`control.sqlite3` stores the unencrypted Raft control log; since 2026-12-09
+its epoch-key envelopes use hybrid post-quantum `OSK2` (X25519 + Cryspen
+`libcrux-ml-kem` ML-KEM-768 via RFC 9180 HPKE PSK mode) with anti-downgrade
+enforcement once a device registers its ML-KEM-768 key, eliminating the
+sole classical asymmetric disk-side HNDL surface for newly sealed epochs. Opt-in desktop
 biometric vault unlock (macOS Touch ID / Windows Hello, since 2026-12-02)
 seals this device's password into `biometric-unlock.json` with
 XChaCha20-Poly1305 under a random wrapping key kept in the OS keystore
@@ -63,8 +68,10 @@ the wrapping key at rest.
 
 **Devices.** Every revision is signed by its device and verified against
 the vault's authorized authors before it joins the history; anything else
-is held for the owner. Which devices are authors follows signed enrollment
-and removal, committed by a majority of the devices. Raft itself is not
+is held for the owner. Which devices are authors—and each member's
+post-quantum ML-KEM-768 recipient key, including the founder's—follows
+signed enrollment, `RegisterPqKey`, `RotateKey`, and removal requests
+committed by a majority of the voting devices. Raft itself is not
 trusted for authority: its membership entries carry no signature.
 
 **Network.** Members talk over TLS 1.3 with both certificates pinned in
@@ -227,6 +234,14 @@ verification.
     keystore wrapping key + macOS `evaluatedPolicyDomainState` AAD), is the
     threat-model boundary and automatic invalidation sound given ad-hoc
     macOS signing and unpackaged Windows binaries?
+12. For the hybrid post-quantum layer built on Cryspen's pure-Rust
+    `libcrux-ml-kem` (`X25519MLKEM768` RFC 10024 TLS 1.3 in `vault-peer/src/pq.rs`,
+    `OSK2` X25519 + ML-KEM-768 RFC 9180 HPKE PSK mode in `vault-sync/src/hpke_keys.rs`,
+    `RegisterPqKey`/`RotateKey` and `OSK2` anti-downgrade in `vault-membership/src/state.rs`,
+    and pairing wire v3 in `vault-peer/src/pairing.rs`), are the domain
+    separations, deterministic `(d, z)` key derivation from `recipient_secret`,
+    `psk_id`/AAD bindings, FIPS 203 public-key modulus checks, and `Traced`
+    verification free from downgrade, confusion, or key-substitution flaws?
 
 ## What is known to be missing
 

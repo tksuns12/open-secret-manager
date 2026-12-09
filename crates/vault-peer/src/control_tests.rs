@@ -1038,6 +1038,7 @@ async fn a_log_naming_a_known_device_under_another_key_gets_no_key_sealed() {
             .unwrap()
             .public()
             .as_bytes(),
+        pq_recipient_key: None,
     };
     let other = Net::new();
     let forger = other.node("f", a_id, vault_id).await;
@@ -1191,6 +1192,7 @@ async fn a_removal_whose_id_was_taken_first_is_not_reported_as_done() {
                 public_key,
                 transport_pin: [0x0D; 32],
                 recipient_key,
+                pq_recipient_key: None,
             },
             votes: false,
         }),
@@ -1221,4 +1223,126 @@ async fn a_removal_whose_id_was_taken_first_is_not_reported_as_done() {
     ));
     assert_eq!(a.state().epoch, 1);
     assert!(a.state().is_enrolled(c.id()));
+}
+
+/// A newly founded vault and every device paired under wire v3 register
+/// signed ML-KEM-768 recipient keys, seal every granted and rotated epoch
+/// key as hybrid `OSK2` (never `OSK1`), and support membership-preserving
+/// PQ key rotation via `control::rotation_request`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_vault_and_pairing_seal_every_epoch_key_as_hybrid_osk2_and_rotate_cleanly() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    assert!(a
+        .state()
+        .enrolled_node(a.id())
+        .and_then(|node| node.pq_recipient_key.as_ref())
+        .is_some());
+    assert!(control::pq_key_registration_request(&a.vault, &a.state())
+        .unwrap()
+        .is_none());
+
+    let mut b = net.enroll(&mut a, "b").await;
+    a.reconcile();
+    b.reconcile();
+
+    // B's epoch 1 grant envelope on disk must be hybrid OSK2.
+    let env1 =
+        osm_vault_sync::EpochKeyEnvelope::from_bytes(&a.state().envelopes[&b.id()][&1]).unwrap();
+    assert!(env1.is_hybrid_pq());
+
+    // Membership-preserving rotation to epoch 2 seals OSK2 envelopes for both A and B.
+    let rotate = control::rotation_request(&a.vault, &a.state()).unwrap();
+    control::submit(&a.node, rotate).await.unwrap();
+    until("both devices see epoch 2", || {
+        a.state().epoch == 2 && b.state().epoch == 2
+    })
+    .await;
+    for device in [a.id(), b.id()] {
+        let env2 = osm_vault_sync::EpochKeyEnvelope::from_bytes(&a.state().envelopes[&device][&2])
+            .unwrap();
+        assert!(env2.is_hybrid_pq());
+    }
+    assert_eq!(a.reconcile().activated, Some(2));
+    assert_eq!(b.reconcile().activated, Some(2));
+    assert_eq!(a.vault.current_epoch(), 2);
+    assert_eq!(b.vault.current_epoch(), 2);
+}
+
+/// Replacing or stripping any enrolled member's (including the founder's)
+/// signed ML-KEM-768 `pq_recipient_key` in the untrusted `control.sqlite3`
+/// file is rejected as `UntracedMembership` before any key is sealed or
+/// installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tampering_or_stripping_pq_recipient_key_in_control_db_is_refused() {
+    let net = Net::new();
+    let mut a = net.found("a").await;
+    let mut b = net.enroll(&mut a, "b").await;
+    let c = net.enroll(&mut a, "c").await;
+    a.reconcile();
+    b.reconcile();
+
+    let (a_id, b_id) = (a.id(), b.id());
+    let c_device = c.vault.device_id().unwrap();
+    let stranger_pq = osm_vault_sync::RecipientKeyPair::from_secret(&[0xEE; 32])
+        .pq_public()
+        .as_bytes()
+        .to_vec();
+
+    // 1. Substituting B's pq_recipient_key in state is refused everywhere.
+    let mut swapped_b = a.state();
+    swapped_b
+        .enrolled_nodes
+        .get_mut(&b_id)
+        .unwrap()
+        .pq_recipient_key = Some(stranger_pq.clone());
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &swapped_b),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::removal_request(&a.vault, &swapped_b, c_device),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::rotation_request(&a.vault, &swapped_b),
+        Err(Error::UntracedMembership)
+    ));
+
+    // 2. Stripping B's pq_recipient_key (downgrade to OSK1) is refused.
+    let mut stripped_b = a.state();
+    stripped_b
+        .enrolled_nodes
+        .get_mut(&b_id)
+        .unwrap()
+        .pq_recipient_key = None;
+    assert!(matches!(
+        control::reconcile(&mut a.vault, &stripped_b),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::rotation_request(&a.vault, &stripped_b),
+        Err(Error::UntracedMembership)
+    ));
+
+    // 3. Even on another device (B), substituting or stripping the founder's
+    // signed pq_recipient_key in control.sqlite3 is refused.
+    let stranger_pq_for_restart = stranger_pq.clone();
+    restart_with(&net, &mut b, "b", move |state| {
+        state
+            .enrolled_nodes
+            .get_mut(&a_id)
+            .unwrap()
+            .pq_recipient_key = Some(stranger_pq_for_restart);
+    })
+    .await;
+    let tampered_founder = b.state();
+    assert!(matches!(
+        control::reconcile(&mut b.vault, &tampered_founder),
+        Err(Error::UntracedMembership)
+    ));
+    assert!(matches!(
+        control::rotation_request(&b.vault, &tampered_founder),
+        Err(Error::UntracedMembership)
+    ));
 }

@@ -70,6 +70,7 @@ impl Cluster {
             public_key: self.keys[&device].verifying_key().to_bytes(),
             transport_pin: [device as u8; 32],
             recipient_key: Self::hpke(device).public().as_bytes(),
+            pq_recipient_key: None,
         }
     }
 
@@ -1276,6 +1277,7 @@ async fn an_unauthenticated_install_snapshot_cannot_inject_authors_or_steal_keys
         public_key: attacker_key.verifying_key().to_bytes(),
         transport_pin: [99; 32],
         recipient_key: HpkeKeyPair::from_secret(&[149; 32]).public().as_bytes(),
+        pq_recipient_key: None,
     };
     forged.epoch = 2;
     forged.epoch_checks.insert(2, check(2));
@@ -1341,6 +1343,7 @@ fn an_unsigned_membership_entry_cannot_swap_recipient_key_or_transport_pin() {
         public_key: key(device).verifying_key().to_bytes(),
         transport_pin: [device as u8; 32],
         recipient_key: hpke(device).public().as_bytes(),
+        pq_recipient_key: None,
     };
     let request = |by: DeviceId, id: u8, req: ControlRequest| {
         EntryPayload::Normal(crate::ControlEntry::Request(SignedRequest::sign(
@@ -1475,6 +1478,7 @@ fn an_unsigned_membership_entry_cannot_swap_recipient_key_or_transport_pin() {
         public_key: node(2).public_key,
         transport_pin: attacker_pin,
         recipient_key: attacker_hpke.public().as_bytes(),
+        pq_recipient_key: None,
     };
     apply(
         &mut state,
@@ -1592,6 +1596,7 @@ fn an_unsigned_membership_entry_cannot_swap_recipient_key_or_transport_pin() {
         public_key: node(3).public_key,
         transport_pin: [0xCC; 32],
         recipient_key: attacker_hpke.public().as_bytes(),
+        pq_recipient_key: None,
     };
     apply(
         &mut state,
@@ -1685,6 +1690,7 @@ fn directory_removal_requires_quorum_of_committed_enrolled_voters() {
         public_key: keys[&id].verifying_key().to_bytes(),
         transport_pin: [id as u8; 32],
         recipient_key: Cluster::hpke(id).public().as_bytes(),
+        pq_recipient_key: None,
     };
     let mut index = 0u64;
     let mut apply = |state: &mut crate::ControlState,
@@ -1837,6 +1843,7 @@ fn cancelled_enrollment_request_cannot_be_replayed_after_request_window_eviction
         public_key: key.verifying_key().to_bytes(),
         transport_pin: [1; 32],
         recipient_key: Cluster::hpke(1).public().as_bytes(),
+        pq_recipient_key: None,
     };
     let node2 = DeviceNode {
         public_key: SigningKey::from_bytes(&[2u8; 32])
@@ -1844,6 +1851,7 @@ fn cancelled_enrollment_request_cannot_be_replayed_after_request_window_eviction
             .to_bytes(),
         transport_pin: [2; 32],
         recipient_key: Cluster::hpke(2).public().as_bytes(),
+        pq_recipient_key: None,
     };
     let mut state = crate::ControlState::new(VAULT);
     let mut index = 0u64;
@@ -1997,6 +2005,7 @@ fn directory_introduced_is_pruned_and_capped_per_source() {
         public_key: key(id).verifying_key().to_bytes(),
         transport_pin: [id; 32],
         recipient_key: Cluster::hpke(u128::from(id)).public().as_bytes(),
+        pq_recipient_key: None,
     };
     let mut state = crate::ControlState::new(VAULT);
     state.apply(
@@ -2052,6 +2061,7 @@ fn directory_introduced_is_pruned_and_capped_per_source() {
 }
 
 mod fixtures;
+mod pq;
 mod properties;
 mod without_vote;
 

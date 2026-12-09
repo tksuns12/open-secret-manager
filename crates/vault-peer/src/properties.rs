@@ -12,8 +12,8 @@ use tempfile::tempdir;
 use crate::{
     session::inventory::{from_hex, summary, RevisionId},
     wire::{decode_body, encode_frame, FrameDecoder, MAX_FRAME_BYTES},
-    EnrollmentGrant, Invitation, JoinChallenge, JoinCommit, JoinRequest, JoinReveal, SyncMessage,
-    SyncSession, PROTOCOL_VERSION,
+    EnrollmentGrant, Invitation, JoinChallenge, JoinCommit, JoinCommitV2, JoinRequest, JoinReveal,
+    SyncMessage, SyncSession, PROTOCOL_VERSION,
 };
 
 /// A number written in more bytes than it needs is another form of the
@@ -64,6 +64,7 @@ proptest! {
         }
         canonical::<SyncMessage>(&body)?;
         canonical::<JoinRequest>(&body)?;
+        canonical::<JoinCommitV2>(&body)?;
         canonical::<JoinCommit>(&body)?;
         canonical::<JoinChallenge>(&body)?;
         canonical::<JoinReveal>(&body)?;

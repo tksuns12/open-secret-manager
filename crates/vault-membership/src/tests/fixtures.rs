@@ -457,6 +457,7 @@ fn vectors() -> Value {
         public_key: counting(0x01),
         transport_pin: counting(0x21),
         recipient_key: counting(0x41),
+        pq_recipient_key: None,
     };
     // A request is signed over its envelopes as bytes, whatever they hold.
     let envelope = |first: u8| -> Vec<u8> { counting::<40>(first).to_vec() };

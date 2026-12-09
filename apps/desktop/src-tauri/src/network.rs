@@ -928,7 +928,10 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
                 if vault_changed {
                     app_state.rows_seen.keep_up(vault);
                 }
-                grants = control::grant_requests(vault, &state).unwrap_or_default();
+                if let Ok(Some(pq_reg)) = control::pq_key_registration_request(vault, &state) {
+                    grants.push(pq_reg);
+                }
+                grants.extend(control::grant_requests(vault, &state).unwrap_or_default());
                 // Once in a control plane, the vault says so, for every
                 // device it reaches: one of them whose control database is
                 // gone is then not taken for a pair made before them. The

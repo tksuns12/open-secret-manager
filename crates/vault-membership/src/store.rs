@@ -338,6 +338,8 @@ fn rebuild_signed_records(connection: &Connection, state: &mut ControlState) -> 
     state.genesis_request = replayed.genesis_request;
     state.enrollment_requests = replayed.enrollment_requests;
     state.removal_requests = replayed.removal_requests;
+    state.pq_key_requests = replayed.pq_key_requests;
+    state.rotation_requests = replayed.rotation_requests;
     state.enrollment_authority = replayed.enrollment_authority;
     state.accepted_changes = replayed.accepted_changes;
     if let (Some(pending), Some(again)) = (state.pending.as_mut(), replayed.pending) {

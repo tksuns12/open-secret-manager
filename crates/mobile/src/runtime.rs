@@ -1723,7 +1723,10 @@ impl Runtime {
                         Ok(processed) => pending = Some(processed.pending),
                         Err(error) => failure = Some(error.to_string()),
                     }
-                    grants = control::grant_requests(vault, &state).unwrap_or_default();
+                    if let Ok(Some(pq_reg)) = control::pq_key_registration_request(vault, &state) {
+                        grants.push(pq_reg);
+                    }
+                    grants.extend(control::grant_requests(vault, &state).unwrap_or_default());
                 }
             }
         }

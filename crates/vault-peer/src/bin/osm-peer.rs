@@ -389,7 +389,12 @@ impl Device {
                     );
                 }
             }
-            control::grant_requests(&vault, &state).unwrap_or_default()
+            let mut requests = Vec::new();
+            if let Ok(Some(pq_reg)) = control::pq_key_registration_request(&vault, &state) {
+                requests.push(pq_reg);
+            }
+            requests.extend(control::grant_requests(&vault, &state).unwrap_or_default());
+            requests
         };
         for request in grants {
             // Every member offers the same grant; all but one are refused

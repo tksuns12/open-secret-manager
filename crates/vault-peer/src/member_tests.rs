@@ -232,6 +232,7 @@ impl Bare {
             public_key: self.key.verifying_key().to_bytes(),
             transport_pin: self.pin(),
             recipient_key: self.hpke().public().as_bytes(),
+            pq_recipient_key: None,
         }
     }
 

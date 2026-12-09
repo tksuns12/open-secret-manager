@@ -42,8 +42,8 @@ pub use members::{
 };
 pub use pairing::{
     approve_enrollment, invite, invite_through_relay, review_commit, EnrollmentGrant, Invitation,
-    JoinChallenge, JoinCommit, JoinRequest, JoinReveal, JoinReview, Joiner, PendingJoiner,
-    VerifiedCommit, MAX_INVITATION_TTL_SECS, PAIRING_WIRE_VERSION,
+    JoinChallenge, JoinCommit, JoinCommitV2, JoinRequest, JoinReveal, JoinReview, Joiner,
+    PendingJoiner, VerifiedCommit, MAX_INVITATION_TTL_SECS, PAIRING_WIRE_VERSION,
 };
 pub use peers::{KeyKept, Peer, PeerStore, TransportIdentity};
 pub use pq::tls_crypto_provider;
