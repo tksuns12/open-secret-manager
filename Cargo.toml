@@ -5,6 +5,7 @@ members = [
     "crates/unix-peer-cred",
     "crates/browser-link",
     "crates/win-pipe-acl",
+    "crates/peer-tls",
     "crates/vault-core",
     "crates/vault-browser",
     "crates/vault-sync",
