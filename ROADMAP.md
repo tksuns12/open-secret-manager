@@ -25,27 +25,36 @@ surface. The project explicitly does **not** intend to:
 ## Near term (0–6 months)
 
 1. **Independent external security audit:** Complete a third-party review of
-   the cryptographic design, vault/backup/wire formats, membership control
-   plane, browser native-messaging link, and mobile autofill/passkey boundaries
-   ([`docs/review-packet.md`](docs/review-packet.md); external audit support
-   applications have been submitted to OpenSSF, OSTIF, and Mozilla MOSS).
-2. **OpenSSF Best Practices Silver & supply-chain hardening:** Close remaining
-   OpenSSF Best Practices Silver criteria (governance, roadmap, code of
-   conduct, style guides, automated statement coverage verification, and signed
-   git release tags), maintain GitHub Immutable Releases and Sigstore SLSA v1
-   build provenance across desktop releases, and track upstream fixes for
-   transitive OSV findings (`curve25519-dalek` via `ed25519-dalek`, Gradle
-   verification metadata).
-3. **Physical-device verification of remaining platform edges:** Verify live
+   the cryptographic design, hybrid post-quantum key exchange (`X25519MLKEM768`
+   transport and `OSK2` epoch-key envelopes via Cryspen `libcrux-ml-kem`),
+   vault/backup/wire formats, membership control plane, browser
+   native-messaging link, and mobile autofill/passkey boundaries
+   ([`docs/review-packet.md`](docs/review-packet.md); actively seeking
+   independent reviewers and audit support after initial grant inquiries).
+2. **Post-quantum vault migration UX & verification:** Add in-app post-quantum
+   status visibility and membership-preserving epoch-key rotation (`RotateKey`)
+   controls for vaults upgraded from `0.2.1`, verify `0.3.0` reproducible
+   Android builds (`scripts/reproduce-android.sh`), external RFC 10024
+   `X25519MLKEM768` TLS interop, and mobile Pairing Wire v3 E2E suites.
+3. **OpenSSF Best Practices Silver & supply-chain hardening:** Maintain
+   OpenSSF Best Practices Silver (`#17545`, currently 98% Silver / 100%
+   Passing), GitHub Immutable Releases, and Sigstore SLSA v1 build provenance
+   across desktop releases, keep dependencies current (`cargo audit --deny
+   warnings`, Dependabot), and track upstream fixes for transitive advisories
+   (`curve25519-dalek` via `ed25519-dalek`, Gradle verification metadata).
+4. **Physical-device verification of remaining platform edges:** Verify live
    interactive Windows Hello and session sleep/lock on a physical Windows
    desktop, live Touch ID on a packaged macOS `.app`, physical Linux desktop
    session locking/clipboard hints (Wayland + X11), live Safari/app WebAuthn
-   passkeys on a physical iPhone, and interactive SAF/Files picker flows for
-   FIDO CXF 1.0 import/export on physical Android and iOS devices.
-4. **Package distribution completion:** Complete initial and `0.2.1+`
-   publication in `microsoft/winget-pkgs` (following `#493509`), verify F-Droid
-   reproducible builds for `android-v0.2.1+`, and keep Homebrew Cask and
-   Chrome/Firefox browser extensions current.
+   passkeys on a physical iPhone, and physical-device `0.2.1 -> 0.3.0` upgrade
+   and FIDO CXF 1.0 import/export flows on Android and iOS.
+5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
+   initial publication (`#493509`, validation passed, awaiting moderator merge)
+   and follow immediately with the `0.3.0` update manifests; reopen F-Droid
+   inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed, paused for
+   F-Droid's 3-month active development rule) after `2026-12-30` with `0.3.0+`;
+   and publish browser extension `0.1.5` (en/ko i18n + WCAG 2.1 AA) alongside
+   Homebrew Cask `0.3.0`.
 
 ## Medium to long term (6–12+ months)
 
