@@ -331,6 +331,36 @@ mod tests {
         assert!(Version::parse(&app_version()).is_some());
     }
 
+    #[tokio::test]
+    #[ignore = "connects to external cloudflare.com over the internet to verify RFC 10024 X25519MLKEM768 interop"]
+    async fn live_cloudflare_negotiates_x25519mlkem768_with_libcrux_provider() {
+        let _ = osm_vault_peer::tls_crypto_provider().install_default();
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .min_tls_version(reqwest::tls::Version::TLS_1_3)
+            .timeout(CHECK_TIMEOUT)
+            .build()
+            .expect("reqwest client");
+        let body = client
+            .get("https://cloudflare.com/cdn-cgi/trace")
+            .send()
+            .await
+            .expect("cloudflare request")
+            .error_for_status()
+            .expect("cloudflare 200")
+            .text()
+            .await
+            .expect("trace text");
+        assert!(
+            body.lines().any(|line| line == "tls=TLSv1.3"),
+            "expected TLSv1.3 in trace:\n{body}"
+        );
+        assert!(
+            body.lines().any(|line| line == "kex=X25519MLKEM768"),
+            "expected kex=X25519MLKEM768 in trace:\n{body}"
+        );
+    }
+
     proptest! {
         #[test]
         fn arbitrary_bytes_never_panic_and_always_produce_canonical_release_url(data in proptest::collection::vec(any::<u8>(), 0..2048)) {
