@@ -156,6 +156,21 @@ fn errors_repeat_no_secret() {
             .into_bytes(),
         ),
         (
+            ImportFormat::ProtonPassJson,
+            format!(
+                r#"{{"vaults":{{"s":{{"items":[{{"data":{{"type":"login","content":"{MARKER}"}}}}]}}}}}}"#
+            )
+            .into_bytes(),
+        ),
+        (
+            ImportFormat::ProtonPassJson,
+            format!(r#"{{"encrypted":true,"payload":"{MARKER}"}}"#).into_bytes(),
+        ),
+        (
+            ImportFormat::ProtonPassCsv,
+            format!("name,url,username\n{MARKER},x,y").into_bytes(),
+        ),
+        (
             ImportFormat::ChromeCsv,
             format!("name,url,username\n{MARKER},x,y").into_bytes(),
         ),
@@ -177,5 +192,5 @@ fn errors_repeat_no_secret() {
     for error in &errors {
         assert_hidden(&format!("{error} {error:?}"), &secrets);
     }
-    assert_eq!(errors.len(), 14);
+    assert_eq!(errors.len(), 17);
 }

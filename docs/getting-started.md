@@ -62,6 +62,10 @@ they come from:
 | From | Export it as |
 | --- | --- |
 | Bitwarden | An unencrypted JSON export |
+| Proton Pass | Unencrypted JSON (`data.json` from the exported ZIP) or CSV |
+| FIDO CXF | Passkeys and credentials in Credential Exchange JSON |
+| 1Password | Logins and notes exported as CSV |
+| KeePassXC | Entries exported as CSV |
 | Chrome | Passwords exported as CSV |
 | Firefox | Logins exported as CSV |
 

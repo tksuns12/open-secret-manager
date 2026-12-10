@@ -38,6 +38,78 @@ Shop,https://shop.example.test,buyer,shop password,receipts\n";
 const FIREFOX: &str = "url,username,password,httpRealm,formActionOrigin,guid\n\
 https://news.example.test,reader,news password,,https://news.example.test,{1}\n";
 
+const PROTON_JSON: &str = r#"{
+  "version": "1.24.0",
+  "encrypted": false,
+  "vaults": {
+    "share1": {
+      "name": "Personal",
+      "items": [
+        {
+          "state": 1,
+          "pinned": true,
+          "data": {
+            "type": "login",
+            "metadata": {"name": "Mail", "note": "synced"},
+            "content": {
+              "itemEmail": "owner@example.test",
+              "itemUsername": "",
+              "password": "proton-password",
+              "urls": ["https://mail.example.test"]
+            }
+          }
+        },
+        {
+          "state": 1,
+          "data": {
+            "type": "note",
+            "metadata": {"name": "Recovery", "note": "backup codes"},
+            "content": {}
+          }
+        },
+        {
+          "state": 1,
+          "data": {
+            "type": "creditCard",
+            "metadata": {"name": "Amex", "note": ""},
+            "content": {
+              "cardholderName": "Owner",
+              "number": "378282246310005",
+              "cardType": 4,
+              "expirationDate": "2029-11",
+              "verificationNumber": "1234"
+            }
+          }
+        },
+        {
+          "state": 1,
+          "data": {
+            "type": "identity",
+            "metadata": {"name": "Home ID", "note": ""},
+            "content": {
+              "firstName": "Ada",
+              "lastName": "Lovelace",
+              "email": "ada@example.test"
+            }
+          }
+        },
+        {
+          "state": 2,
+          "data": {
+            "type": "login",
+            "metadata": {"name": "Trashed", "note": ""},
+            "content": {"itemUsername": "old", "password": "old"}
+          }
+        }
+      ]
+    }
+  }
+}"#;
+
+const PROTON_CSV: &str = "type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault\n\
+login,Code,https://code.example.test,,dev@example.test,dev,pw,memo,,1,2,Work\n\
+creditCard,Work Card,,,,,\"\",\"{\"\"cardholderName\"\":\"\"Owner\"\",\"\"number\"\":\"\"4111111111111111\"\",\"\"cardType\"\":2,\"\"expirationDate\"\":\"\"2028-04\"\",\"\"verificationNumber\"\":\"\"321\"\",\"\"note\"\":\"\"corp\"\"}\",,1,2,Work\n";
+
 fn code<T>(result: Result<T, crate::CommandError>) -> &'static str {
     match result {
         Ok(_) => panic!("expected a refusal"),
@@ -67,6 +139,9 @@ fn an_export_is_shown_before_it_is_added_and_dropped_when_the_vault_locks() {
     let bitwarden = write("bitwarden.json", BITWARDEN);
     let chrome = write("chrome.csv", CHROME);
     let firefox = write("firefox.csv", FIREFOX);
+    let proton_json = write("data.json", PROTON_JSON);
+    let proton_csv = write("proton.csv", PROTON_CSV);
+    let proton_enc = write("encrypted.json", r#"{"encrypted":true,"vaults":{}}"#);
 
     tauri::async_runtime::block_on(async move {
         let state = handle.state::<AppState>();
@@ -142,5 +217,37 @@ fn an_export_is_shown_before_it_is_added_and_dropped_when_the_vault_locks() {
             titles(&handle).await,
             ["Mail", "Mail", "Shop", "https://news.example.test"]
         );
+
+        // Proton Pass JSON preview & confirm: counts by kind, skips trashed
+        // items, detects existing Mail entry, and rejects encrypted exports.
+        assert_eq!(
+            code(import::preview_file(&state, &proton_enc, ImportFormat::ProtonPassJson).await),
+            "invalid_import"
+        );
+        let summary = import::preview_file(&state, &proton_json, ImportFormat::ProtonPassJson)
+            .await
+            .unwrap();
+        assert_eq!(summary.file, "data.json");
+        assert_eq!(
+            (
+                summary.items,
+                summary.logins,
+                summary.notes,
+                summary.cards,
+                summary.identities,
+                summary.already,
+            ),
+            (4, 1, 1, 1, 1, 1)
+        );
+        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+        assert_eq!(import::confirm(&state).await.unwrap(), 4);
+
+        // Proton Pass CSV preview & confirm: login + JSON-embedded creditCard.
+        let summary = import::preview_file(&state, &proton_csv, ImportFormat::ProtonPassCsv)
+            .await
+            .unwrap();
+        assert_eq!(summary.file, "proton.csv");
+        assert_eq!((summary.items, summary.logins, summary.cards), (2, 1, 1));
+        assert_eq!(import::confirm(&state).await.unwrap(), 2);
     });
 }

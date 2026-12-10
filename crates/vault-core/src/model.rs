@@ -624,6 +624,8 @@ impl std::str::FromStr for UnlockSession {
 pub enum ImportFormat {
     BitwardenJson,
     FidoCxfJson,
+    ProtonPassJson,
+    ProtonPassCsv,
     ChromeCsv,
     FirefoxCsv,
     KeePassXcCsv,

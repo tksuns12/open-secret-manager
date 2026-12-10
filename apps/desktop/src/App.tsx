@@ -2420,6 +2420,8 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
   { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
+  { format: "protonpass", name: "Proton Pass (JSON)", detail: "Unencrypted JSON export (data.json)" },
+  { format: "protonpass-csv", name: "Proton Pass (CSV)", detail: "Logins, cards, identities, and notes as CSV" },
   { format: "cxf", name: "FIDO CXF", detail: "Passkeys and credentials in Credential Exchange JSON" },
   { format: "1password", name: "1Password", detail: "Logins and notes exported as CSV" },
   { format: "keepassxc", name: "KeePassXC", detail: "Entries exported as CSV" },

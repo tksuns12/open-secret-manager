@@ -12,7 +12,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&which, bytes)) = data.split_first() else {
         return;
     };
-    match which % 7 {
+    match which % 9 {
         0 => {
             let _ = preview_import(ImportFormat::BitwardenJson, bytes);
         }
@@ -38,10 +38,16 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
-        _ => {
+        6 => {
             if let Ok(text) = std::str::from_utf8(bytes) {
                 let _ = totp_code(text, 1_700_000_000);
             }
+        }
+        7 => {
+            let _ = preview_import(ImportFormat::ProtonPassJson, bytes);
+        }
+        _ => {
+            let _ = preview_import(ImportFormat::ProtonPassCsv, bytes);
         }
     }
 });

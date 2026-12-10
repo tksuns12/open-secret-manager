@@ -23,6 +23,8 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
     let (items, warnings) = match format {
         ImportFormat::BitwardenJson => parse_bitwarden(bytes)?,
         ImportFormat::FidoCxfJson => parse_fido_cxf(bytes)?,
+        ImportFormat::ProtonPassJson => parse_proton_pass_json(bytes)?,
+        ImportFormat::ProtonPassCsv => parse_proton_pass_csv(bytes)?,
         ImportFormat::ChromeCsv => parse_csv(bytes, CsvFlavor::Chrome)?,
         ImportFormat::FirefoxCsv => parse_csv(bytes, CsvFlavor::Firefox)?,
         ImportFormat::KeePassXcCsv => parse_csv(bytes, CsvFlavor::KeePassXc)?,
@@ -2233,6 +2235,1687 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                 unknown_fields: BTreeMap::new(),
             });
         }
+    }
+
+    Ok((items, warnings))
+}
+
+const MAX_PROTON_VAULTS: usize = 10_000;
+const MAX_PROTON_EXTRA_FIELDS: usize = 1_024;
+const MAX_PROTON_FIELD_COLLISIONS: usize = 64;
+
+struct ProtonPassExport {
+    encrypted: bool,
+    vaults: Vec<ProtonVault>,
+}
+
+struct ProtonVault {
+    name: String,
+    items: Vec<ProtonItem>,
+}
+
+impl Drop for ProtonVault {
+    fn drop(&mut self) {
+        self.name.zeroize();
+    }
+}
+
+struct ProtonBool(bool);
+
+impl<'de> Deserialize<'de> for ProtonBool {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct BoolVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BoolVisitor {
+            type Value = ProtonBool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a boolean or integer flag")
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonBool(v))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonBool(v != 0))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonBool(v != 0))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonBool(false))
+            }
+        }
+
+        deserializer.deserialize_any(BoolVisitor)
+    }
+}
+
+#[derive(Default)]
+struct ProtonContent(BTreeMap<String, Value>);
+
+impl Drop for ProtonContent {
+    fn drop(&mut self) {
+        self.0.values_mut().for_each(wipe);
+    }
+}
+
+#[derive(Default)]
+struct ProtonMetadata {
+    name: String,
+    note: String,
+}
+
+impl Drop for ProtonMetadata {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.note.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for ProtonMetadata {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct MetaVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MetaVisitor {
+            type Value = ProtonMetadata;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass item metadata object")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonMetadata::default())
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut name = String::new();
+                let mut note = String::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "name" => name = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                        "note" => note = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProtonMetadata { name, note })
+            }
+        }
+
+        deserializer.deserialize_any(MetaVisitor)
+    }
+}
+
+#[derive(Default)]
+struct ProtonExtraFieldData {
+    content: Option<String>,
+    totp_uri: Option<String>,
+    timestamp: Option<String>,
+}
+
+impl Drop for ProtonExtraFieldData {
+    fn drop(&mut self) {
+        self.content.zeroize();
+        self.totp_uri.zeroize();
+        self.timestamp.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for ProtonExtraFieldData {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ExtraDataVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ExtraDataVisitor {
+            type Value = ProtonExtraFieldData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass extra field data object")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(ProtonExtraFieldData::default())
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut content: Option<String> = None;
+                let mut totp_uri: Option<String> = None;
+                let mut timestamp: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "content" => {
+                            if let Some(mut scalar) = map.next_value::<Option<CxfScalar>>()? {
+                                content = Some(std::mem::take(&mut scalar.0));
+                            }
+                        }
+                        "totpUri" => {
+                            if let Some(mut scalar) = map.next_value::<Option<CxfScalar>>()? {
+                                totp_uri = Some(std::mem::take(&mut scalar.0));
+                            }
+                        }
+                        "timestamp" => {
+                            if let Some(mut scalar) = map.next_value::<Option<CxfScalar>>()? {
+                                timestamp = Some(std::mem::take(&mut scalar.0));
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProtonExtraFieldData {
+                    content,
+                    totp_uri,
+                    timestamp,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(ExtraDataVisitor)
+    }
+}
+
+#[derive(Default)]
+struct ProtonExtraField {
+    field_name: String,
+    kind: String,
+    data: ProtonExtraFieldData,
+}
+
+impl Drop for ProtonExtraField {
+    fn drop(&mut self) {
+        self.field_name.zeroize();
+        self.kind.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for ProtonExtraField {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ExtraVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ExtraVisitor {
+            type Value = ProtonExtraField;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass extra field object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut field_name = String::new();
+                let mut kind = String::new();
+                let mut data = ProtonExtraFieldData::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "fieldName" => {
+                            field_name = map.next_value::<Option<String>>()?.unwrap_or_default();
+                        }
+                        "type" => {
+                            kind = map.next_value::<Option<String>>()?.unwrap_or_default();
+                        }
+                        "data" => {
+                            data = map
+                                .next_value::<Option<ProtonExtraFieldData>>()?
+                                .unwrap_or_default();
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProtonExtraField {
+                    field_name,
+                    kind,
+                    data,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ExtraVisitor)
+    }
+}
+
+struct ProtonItemData {
+    kind: String,
+    metadata: ProtonMetadata,
+    content: ProtonContent,
+    extra_fields: Vec<ProtonExtraField>,
+}
+
+impl Drop for ProtonItemData {
+    fn drop(&mut self) {
+        self.kind.zeroize();
+    }
+}
+
+struct ProtonItem {
+    state: Option<u64>,
+    pinned: bool,
+    alias_email: Option<String>,
+    data: ProtonItemData,
+}
+
+impl Drop for ProtonItem {
+    fn drop(&mut self) {
+        self.alias_email.zeroize();
+    }
+}
+
+struct BoundedProtonExportSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonExportSeed<'_> {
+    type Value = ProtonPassExport;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ExportVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ExportVisitor<'_> {
+            type Value = ProtonPassExport;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass JSON export object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut encrypted = false;
+                let mut vaults: Option<Vec<ProtonVault>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "encrypted" => {
+                            encrypted = map
+                                .next_value::<Option<ProtonBool>>()?
+                                .is_some_and(|flag| flag.0);
+                        }
+                        "vaults" => {
+                            if vaults.is_some() {
+                                return Err(serde::de::Error::duplicate_field("vaults"));
+                            }
+                            if encrypted {
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                vaults = Some(Vec::new());
+                            } else {
+                                vaults = Some(map.next_value_seed(BoundedProtonVaultsSeed {
+                                    remaining_items: self.remaining_items,
+                                    too_many: self.too_many,
+                                })?);
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if encrypted {
+                    return Ok(ProtonPassExport {
+                        encrypted: true,
+                        vaults: Vec::new(),
+                    });
+                }
+                let vaults = vaults.ok_or_else(|| serde::de::Error::missing_field("vaults"))?;
+                Ok(ProtonPassExport {
+                    encrypted: false,
+                    vaults,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ExportVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonVaultsSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonVaultsSeed<'_> {
+    type Value = Vec<ProtonVault>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct VaultsVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for VaultsVisitor<'_> {
+            type Value = Vec<ProtonVault>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map or sequence of Proton Pass vaults")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut vaults =
+                    Vec::with_capacity(map.size_hint().unwrap_or(0).min(MAX_PROTON_VAULTS));
+                while let Some(mut key) = map.next_key::<String>()? {
+                    key.zeroize();
+                    if vaults.len() >= MAX_PROTON_VAULTS {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many vaults"));
+                    }
+                    let vault = map.next_value_seed(BoundedProtonVaultSeed {
+                        remaining_items: self.remaining_items,
+                        too_many: self.too_many,
+                    })?;
+                    vaults.push(vault);
+                }
+                Ok(vaults)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut vaults =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_PROTON_VAULTS));
+                while let Some(vault) = seq.next_element_seed(BoundedProtonVaultSeed {
+                    remaining_items: self.remaining_items,
+                    too_many: self.too_many,
+                })? {
+                    if vaults.len() >= MAX_PROTON_VAULTS {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many vaults"));
+                    }
+                    vaults.push(vault);
+                }
+                Ok(vaults)
+            }
+        }
+
+        deserializer.deserialize_any(VaultsVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonVaultSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonVaultSeed<'_> {
+    type Value = ProtonVault;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct VaultVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for VaultVisitor<'_> {
+            type Value = ProtonVault;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass vault object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut name = String::new();
+                let mut items = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "name" => name = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                        "items" => {
+                            items = map.next_value_seed(BoundedProtonItemsSeed {
+                                remaining_items: self.remaining_items,
+                                too_many: self.too_many,
+                            })?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProtonVault { name, items })
+            }
+        }
+
+        deserializer.deserialize_map(VaultVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonItemsSeed<'a> {
+    remaining_items: &'a mut usize,
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonItemsSeed<'_> {
+    type Value = Vec<ProtonItem>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ItemsVisitor<'a> {
+            remaining_items: &'a mut usize,
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ItemsVisitor<'_> {
+            type Value = Vec<ProtonItem>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of Proton Pass items")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut items =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(*self.remaining_items));
+                while let Some(item) = seq.next_element_seed(BoundedProtonItemSeed {
+                    too_many: self.too_many,
+                })? {
+                    if *self.remaining_items == 0 {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many items"));
+                    }
+                    *self.remaining_items -= 1;
+                    items.push(item);
+                }
+                Ok(items)
+            }
+        }
+
+        deserializer.deserialize_any(ItemsVisitor {
+            remaining_items: self.remaining_items,
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonItemSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonItemSeed<'_> {
+    type Value = ProtonItem;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ItemVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ItemVisitor<'_> {
+            type Value = ProtonItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass item object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut state: Option<u64> = None;
+                let mut pinned = false;
+                let mut alias_email: Option<String> = None;
+                let mut data: Option<ProtonItemData> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "state" => {
+                            state = map.next_value::<Option<CxfUint>>()?.and_then(|v| v.0);
+                        }
+                        "pinned" => {
+                            pinned = map
+                                .next_value::<Option<ProtonBool>>()?
+                                .is_some_and(|flag| flag.0);
+                        }
+                        "aliasEmail" => {
+                            alias_email = map.next_value::<Option<String>>()?;
+                        }
+                        "data" => {
+                            data = Some(map.next_value_seed(BoundedProtonItemDataSeed {
+                                too_many: self.too_many,
+                            })?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let data = data.ok_or_else(|| serde::de::Error::missing_field("data"))?;
+                Ok(ProtonItem {
+                    state,
+                    pinned,
+                    alias_email,
+                    data,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ItemVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonItemDataSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonItemDataSeed<'_> {
+    type Value = ProtonItemData;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct DataVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for DataVisitor<'_> {
+            type Value = ProtonItemData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Proton Pass item data object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut kind = String::new();
+                let mut metadata = ProtonMetadata::default();
+                let mut content = ProtonContent::default();
+                let mut extra_fields = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "type" => kind = map.next_value::<Option<String>>()?.unwrap_or_default(),
+                        "metadata" => {
+                            metadata = map
+                                .next_value::<Option<ProtonMetadata>>()?
+                                .unwrap_or_default();
+                        }
+                        "content" => {
+                            content = ProtonContent(
+                                map.next_value::<Option<BTreeMap<String, Value>>>()?
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        "extraFields" => {
+                            extra_fields = map.next_value_seed(BoundedProtonExtraFieldsSeed {
+                                too_many: self.too_many,
+                            })?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ProtonItemData {
+                    kind,
+                    metadata,
+                    content,
+                    extra_fields,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(DataVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+struct BoundedProtonExtraFieldsSeed<'a> {
+    too_many: &'a mut bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedProtonExtraFieldsSeed<'_> {
+    type Value = Vec<ProtonExtraField>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        struct ExtraFieldsVisitor<'a> {
+            too_many: &'a mut bool,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ExtraFieldsVisitor<'_> {
+            type Value = Vec<ProtonExtraField>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence of Proton Pass extra fields")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields =
+                    Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_PROTON_EXTRA_FIELDS));
+                while let Some(field) = seq.next_element::<ProtonExtraField>()? {
+                    if fields.len() >= MAX_PROTON_EXTRA_FIELDS {
+                        *self.too_many = true;
+                        return Err(serde::de::Error::custom("too many extra fields"));
+                    }
+                    fields.push(field);
+                }
+                Ok(fields)
+            }
+        }
+
+        deserializer.deserialize_any(ExtraFieldsVisitor {
+            too_many: self.too_many,
+        })
+    }
+}
+
+/// Inserts a non-empty custom field value, deduplicating exact repeats and
+/// numbering colliding labels (`Name 2`, `Name 3`, ...) up to a small bound.
+/// Any discarded string is zeroized.
+fn insert_proton_field(target: &mut BTreeMap<String, String>, name: &str, mut value: String) {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || value.is_empty() {
+        value.zeroize();
+        return;
+    }
+    if let Some(existing) = target.get(trimmed_name) {
+        if existing == &value {
+            value.zeroize();
+            return;
+        }
+    } else {
+        target.insert(trimmed_name.to_owned(), value);
+        return;
+    }
+    for suffix in 2..=MAX_PROTON_FIELD_COLLISIONS + 1 {
+        let candidate = format!("{trimmed_name} {suffix}");
+        if let Some(existing) = target.get(&candidate) {
+            if existing == &value {
+                value.zeroize();
+                return;
+            }
+        } else {
+            target.insert(candidate, value);
+            return;
+        }
+    }
+    value.zeroize();
+}
+
+fn take_btree_string(map: &mut BTreeMap<String, Value>, key: &str) -> String {
+    match map.get_mut(key) {
+        Some(Value::String(text)) => std::mem::take(text),
+        _ => String::new(),
+    }
+}
+
+fn take_btree_scalar(map: &mut BTreeMap<String, Value>, key: &str) -> String {
+    match map.get_mut(key) {
+        Some(Value::String(text)) => std::mem::take(text),
+        Some(Value::Number(num)) => num.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn take_json_obj_string(map: &mut serde_json::Map<String, Value>, key: &str) -> String {
+    match map.get_mut(key) {
+        Some(Value::String(text)) => std::mem::take(text),
+        _ => String::new(),
+    }
+}
+
+fn take_json_obj_scalar(map: &mut serde_json::Map<String, Value>, key: &str) -> String {
+    match map.get_mut(key) {
+        Some(Value::String(text)) => std::mem::take(text),
+        Some(Value::Number(num)) => num.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_proton_expiry(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if let Some(parsed) = parse_cxf_expiry(trimmed) {
+        return Some(parsed);
+    }
+    // Tolerate YYYY-MM-DD by dropping the day segment.
+    let mut parts = trimmed.split('-');
+    let year = parts.next()?;
+    let month = parts.next()?;
+    let day = parts.next()?;
+    if parts.next().is_none()
+        && year.len() == 4
+        && day.len() <= 2
+        && day.bytes().all(|b| b.is_ascii_digit())
+    {
+        return parse_cxf_expiry(&format!("{year}-{month}"));
+    }
+    None
+}
+
+fn take_proton_extra_fields_from_value(
+    value: &mut Value,
+    section_prefix: Option<&str>,
+    target: &mut BTreeMap<String, String>,
+) {
+    let Value::Array(entries) = value else {
+        return;
+    };
+    for entry in entries.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
+        let Value::Object(map) = entry else {
+            continue;
+        };
+        let mut field_name = take_json_obj_string(map, "fieldName");
+        let mut field_type = take_json_obj_string(map, "type");
+        let val = match map.get_mut("data") {
+            Some(Value::Object(data)) => match field_type.as_str() {
+                "totp" => {
+                    let uri = take_json_obj_scalar(data, "totpUri");
+                    if !uri.is_empty() {
+                        uri
+                    } else {
+                        take_json_obj_scalar(data, "content")
+                    }
+                }
+                "timestamp" => {
+                    let ts = take_json_obj_scalar(data, "timestamp");
+                    if !ts.is_empty() {
+                        ts
+                    } else {
+                        take_json_obj_scalar(data, "content")
+                    }
+                }
+                _ => {
+                    let content = take_json_obj_scalar(data, "content");
+                    if !content.is_empty() {
+                        content
+                    } else {
+                        let uri = take_json_obj_scalar(data, "totpUri");
+                        if !uri.is_empty() {
+                            uri
+                        } else {
+                            take_json_obj_scalar(data, "timestamp")
+                        }
+                    }
+                }
+            },
+            _ => String::new(),
+        };
+        let trimmed_name = field_name.trim();
+        let label = match (section_prefix, trimmed_name.is_empty()) {
+            (Some(sec), false) if !sec.is_empty() => format!("{sec}: {trimmed_name}"),
+            (Some(sec), true) if !sec.is_empty() => sec.to_owned(),
+            (_, false) => trimmed_name.to_owned(),
+            _ => String::new(),
+        };
+        insert_proton_field(target, &label, val);
+        field_name.zeroize();
+        field_type.zeroize();
+    }
+}
+
+fn take_proton_sections_from_map(
+    content: &mut BTreeMap<String, Value>,
+    key: &str,
+    target: &mut BTreeMap<String, String>,
+) {
+    let Some(Value::Array(sections)) = content.get_mut(key) else {
+        return;
+    };
+    for section in sections.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
+        let Value::Object(map) = section else {
+            continue;
+        };
+        let mut section_name = take_json_obj_string(map, "sectionName");
+        let prefix = section_name.trim().to_owned();
+        if let Some(fields) = map.get_mut("sectionFields") {
+            take_proton_extra_fields_from_value(
+                fields,
+                (!prefix.is_empty()).then_some(prefix.as_str()),
+                target,
+            );
+        }
+        section_name.zeroize();
+    }
+}
+
+fn apply_proton_extra_fields(
+    extra_fields: Vec<ProtonExtraField>,
+    kind: ItemKind,
+    totp_secret: &mut Option<String>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    for mut field in extra_fields {
+        let mut value = match field.kind.as_str() {
+            "totp" => field
+                .data
+                .totp_uri
+                .take()
+                .filter(|v| !v.is_empty())
+                .or_else(|| field.data.content.take())
+                .unwrap_or_default(),
+            "timestamp" => field
+                .data
+                .timestamp
+                .take()
+                .filter(|v| !v.is_empty())
+                .or_else(|| field.data.content.take())
+                .unwrap_or_default(),
+            _ => field
+                .data
+                .content
+                .take()
+                .filter(|v| !v.is_empty())
+                .or_else(|| field.data.totp_uri.take().filter(|v| !v.is_empty()))
+                .or_else(|| field.data.timestamp.take())
+                .unwrap_or_default(),
+        };
+        if kind == ItemKind::Login && field.kind == "totp" && totp_secret.is_none() {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                *totp_secret = Some(trimmed.to_owned());
+                value.zeroize();
+                continue;
+            }
+        }
+        let label = if field.field_name.trim().is_empty() && field.kind == "totp" {
+            "TOTP"
+        } else {
+            field.field_name.trim()
+        };
+        insert_proton_field(custom_fields, label, value);
+    }
+}
+
+fn push_unique_url(urls: &mut Vec<String>, mut candidate: String) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || urls.iter().any(|existing| existing == trimmed) {
+        candidate.zeroize();
+        return;
+    }
+    let normalized = trimmed.to_owned();
+    candidate.zeroize();
+    urls.push(normalized);
+}
+
+fn collect_proton_urls_from_content(content: &mut BTreeMap<String, Value>) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(Value::Array(list)) = content.get_mut("urls") {
+        for entry in list.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
+            if let Value::String(text) = entry {
+                push_unique_url(&mut urls, std::mem::take(text));
+            }
+        }
+    }
+    if let Some(Value::Array(list)) = content.get_mut("autofillUrls") {
+        for entry in list.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
+            match entry {
+                Value::String(text) => push_unique_url(&mut urls, std::mem::take(text)),
+                Value::Object(obj) => {
+                    push_unique_url(&mut urls, take_json_obj_string(obj, "url"));
+                }
+                _ => {}
+            }
+        }
+    }
+    urls
+}
+
+fn assign_proton_urls(urls: Vec<String>, custom_fields: &mut BTreeMap<String, String>) -> String {
+    let mut iter = urls.into_iter();
+    let primary = iter.next().unwrap_or_default();
+    for (idx, extra) in iter.enumerate() {
+        insert_proton_field(custom_fields, &format!("URL {}", idx + 2), extra);
+    }
+    primary
+}
+
+fn apply_proton_card_content(
+    content: &mut BTreeMap<String, Value>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    let cardholder = take_btree_string(content, "cardholderName");
+    insert_proton_field(custom_fields, card::CARDHOLDER, cardholder);
+
+    let number = take_btree_string(content, "number");
+    let detected_brand = card::brand_of(&number).map(str::to_owned);
+    insert_proton_field(custom_fields, card::NUMBER, number);
+
+    let brand = match content.get_mut("cardType") {
+        Some(Value::Number(num)) => match num.as_u64() {
+            Some(2) => Some("Visa".to_owned()),
+            Some(3) => Some("Mastercard".to_owned()),
+            Some(4) => Some("Amex".to_owned()),
+            Some(1) => detected_brand.or_else(|| Some("Other".to_owned())),
+            _ => detected_brand,
+        },
+        Some(Value::String(text)) => {
+            let raw = Zeroizing::new(std::mem::take(text));
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unspecified") {
+                detected_brand
+            } else if trimmed.eq_ignore_ascii_case("other") {
+                detected_brand.or_else(|| Some("Other".to_owned()))
+            } else if trimmed.eq_ignore_ascii_case("american express")
+                || trimmed.eq_ignore_ascii_case("americanexpress")
+            {
+                Some("Amex".to_owned())
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        _ => detected_brand,
+    };
+    if let Some(brand) = brand {
+        insert_proton_field(custom_fields, card::BRAND, brand);
+    }
+
+    let expiry = Zeroizing::new(take_btree_string(content, "expirationDate"));
+    if let Some((month, year)) = parse_proton_expiry(&expiry) {
+        insert_proton_field(custom_fields, card::EXPIRY_MONTH, month);
+        insert_proton_field(custom_fields, card::EXPIRY_YEAR, year);
+    }
+
+    let code = take_btree_string(content, "verificationNumber");
+    insert_proton_field(custom_fields, card::SECURITY_CODE, code);
+
+    let pin = take_btree_scalar(content, "pin");
+    insert_proton_field(custom_fields, "PIN", pin);
+}
+
+fn apply_proton_identity_content(
+    content: &mut BTreeMap<String, Value>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    let first = take_btree_string(content, "firstName");
+    let middle = take_btree_string(content, "middleName");
+    let last = take_btree_string(content, "lastName");
+    let full = Zeroizing::new(take_btree_string(content, "fullName"));
+
+    let has_split_name =
+        !first.trim().is_empty() || !middle.trim().is_empty() || !last.trim().is_empty();
+    if has_split_name {
+        insert_proton_field(custom_fields, crate::identity::FIRST_NAME, first);
+        insert_proton_field(custom_fields, crate::identity::MIDDLE_NAME, middle);
+        insert_proton_field(custom_fields, crate::identity::LAST_NAME, last);
+        let full_trimmed = full.trim();
+        if !full_trimmed.is_empty() {
+            let joined: Vec<&str> = [
+                crate::identity::FIRST_NAME,
+                crate::identity::MIDDLE_NAME,
+                crate::identity::LAST_NAME,
+            ]
+            .into_iter()
+            .filter_map(|k| custom_fields.get(k).map(|v| v.trim()))
+            .filter(|v| !v.is_empty())
+            .collect();
+            if joined.join(" ") != full_trimmed {
+                insert_proton_field(custom_fields, "Full name", full_trimmed.to_owned());
+            }
+        }
+    } else if !full.trim().is_empty() {
+        let parts: Vec<&str> = full.split_whitespace().collect();
+        match parts.as_slice() {
+            [only] => {
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::FIRST_NAME,
+                    (*only).to_owned(),
+                );
+            }
+            [first_part, last_part] => {
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::FIRST_NAME,
+                    (*first_part).to_owned(),
+                );
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::LAST_NAME,
+                    (*last_part).to_owned(),
+                );
+            }
+            [first_part, middle_parts @ .., last_part] => {
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::FIRST_NAME,
+                    (*first_part).to_owned(),
+                );
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::MIDDLE_NAME,
+                    middle_parts.join(" "),
+                );
+                insert_proton_field(
+                    custom_fields,
+                    crate::identity::LAST_NAME,
+                    (*last_part).to_owned(),
+                );
+            }
+            [] => {}
+        }
+    }
+
+    let company = take_btree_string(content, "company");
+    let organization = take_btree_string(content, "organization");
+    if !company.trim().is_empty() {
+        let differs = !organization.trim().is_empty() && organization.trim() != company.trim();
+        insert_proton_field(custom_fields, crate::identity::COMPANY, company);
+        if differs {
+            insert_proton_field(custom_fields, "Organization", organization);
+        } else {
+            let mut organization = organization;
+            organization.zeroize();
+        }
+    } else {
+        let mut company = company;
+        company.zeroize();
+        insert_proton_field(custom_fields, crate::identity::COMPANY, organization);
+    }
+
+    const DIRECT_FIELDS: [(&str, &str); 25] = [
+        ("email", crate::identity::EMAIL),
+        ("phoneNumber", crate::identity::PHONE),
+        ("streetAddress", crate::identity::ADDRESS_1),
+        ("floor", crate::identity::ADDRESS_2),
+        ("county", crate::identity::ADDRESS_3),
+        ("city", crate::identity::CITY),
+        ("stateOrProvince", crate::identity::STATE),
+        ("zipOrPostalCode", crate::identity::POSTAL_CODE),
+        ("countryOrRegion", crate::identity::COUNTRY),
+        ("socialSecurityNumber", crate::identity::SSN),
+        ("passportNumber", crate::identity::PASSPORT_NUMBER),
+        ("licenseNumber", crate::identity::LICENSE_NUMBER),
+        ("birthdate", "Birthdate"),
+        ("gender", "Gender"),
+        ("jobTitle", "Job title"),
+        ("workPhoneNumber", "Work phone"),
+        ("workEmail", "Work email"),
+        ("secondPhoneNumber", "Second phone"),
+        ("website", "Website"),
+        ("xHandle", "X handle"),
+        ("linkedin", "LinkedIn"),
+        ("reddit", "Reddit"),
+        ("facebook", "Facebook"),
+        ("yahoo", "Yahoo"),
+        ("instagram", "Instagram"),
+    ];
+    for (src, dst) in DIRECT_FIELDS {
+        let val = take_btree_string(content, src);
+        insert_proton_field(custom_fields, dst, val);
+    }
+
+    for extra_key in [
+        "extraPersonalDetails",
+        "extraAddressDetails",
+        "extraContactDetails",
+        "extraWorkDetails",
+    ] {
+        if let Some(val) = content.get_mut(extra_key) {
+            take_proton_extra_fields_from_value(val, None, custom_fields);
+        }
+    }
+    take_proton_sections_from_map(content, "extraSections", custom_fields);
+}
+
+fn apply_proton_ssh_key_content(
+    content: &mut BTreeMap<String, Value>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    insert_proton_field(
+        custom_fields,
+        "Public key",
+        take_btree_string(content, "publicKey"),
+    );
+    insert_proton_field(
+        custom_fields,
+        "Private key",
+        take_btree_string(content, "privateKey"),
+    );
+    insert_proton_field(
+        custom_fields,
+        "Fingerprint",
+        take_btree_string(content, "fingerprint"),
+    );
+    take_proton_sections_from_map(content, "sections", custom_fields);
+}
+
+fn apply_proton_wifi_content(
+    content: &mut BTreeMap<String, Value>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    insert_proton_field(custom_fields, "SSID", take_btree_string(content, "ssid"));
+    insert_proton_field(
+        custom_fields,
+        "Password",
+        take_btree_string(content, "password"),
+    );
+    let security = match content.get_mut("security") {
+        Some(Value::Number(num)) => match num.as_u64() {
+            Some(1) => Some("WPA".to_owned()),
+            Some(2) => Some("WPA2".to_owned()),
+            Some(3) => Some("WPA3".to_owned()),
+            Some(4) => Some("WEP".to_owned()),
+            _ => None,
+        },
+        Some(Value::String(text)) => {
+            let raw = Zeroizing::new(std::mem::take(text));
+            let trimmed = raw.trim();
+            (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unspecified"))
+                .then(|| trimmed.to_owned())
+        }
+        _ => None,
+    };
+    if let Some(security) = security {
+        insert_proton_field(custom_fields, "Security", security);
+    }
+    take_proton_sections_from_map(content, "sections", custom_fields);
+}
+
+fn apply_proton_custom_content(
+    content: &mut BTreeMap<String, Value>,
+    custom_fields: &mut BTreeMap<String, String>,
+) {
+    take_proton_sections_from_map(content, "sections", custom_fields);
+}
+
+fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Err(Error::InvalidImport(
+            "extract data.json from the Proton Pass ZIP archive first".into(),
+        ));
+    }
+    let trimmed_start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map(|pos| &bytes[pos..])
+        .unwrap_or_default();
+    if trimmed_start.starts_with(b"-----BEGIN PGP MESSAGE-----") {
+        return Err(Error::InvalidImport(
+            "Proton Pass export is encrypted; export as unencrypted JSON or CSV".into(),
+        ));
+    }
+
+    let mut remaining_items = MAX_IMPORT_ITEMS;
+    let mut too_many_flag = false;
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let parsed = serde::de::DeserializeSeed::deserialize(
+        BoundedProtonExportSeed {
+            remaining_items: &mut remaining_items,
+            too_many: &mut too_many_flag,
+        },
+        &mut deserializer,
+    )
+    .and_then(|value| {
+        deserializer.end()?;
+        Ok(value)
+    });
+    let mut export = match parsed {
+        Ok(export) => export,
+        Err(_) if too_many_flag => return Err(too_many()),
+        Err(error) => {
+            return Err(Error::InvalidImport(format!(
+                "not a Proton Pass JSON export (line {}, column {})",
+                error.line(),
+                error.column()
+            )));
+        }
+    };
+    if export.encrypted {
+        return Err(Error::InvalidImport(
+            "Proton Pass export is encrypted; export as unencrypted JSON or CSV".into(),
+        ));
+    }
+
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut row = 0_usize;
+
+    for mut vault in std::mem::take(&mut export.vaults) {
+        let vault_tag = vault.name.trim().to_owned();
+        for mut source in std::mem::take(&mut vault.items) {
+            row += 1;
+            if source.state == Some(2) {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "trashed item; skipped".into(),
+                });
+                continue;
+            }
+            let item_type = source.data.kind.trim().to_owned();
+            let kind = match item_type.as_str() {
+                "login" | "alias" => ItemKind::Login,
+                "note" | "sshKey" | "wifi" | "custom" => ItemKind::SecureNote,
+                "creditCard" => ItemKind::Card,
+                "identity" => ItemKind::Identity,
+                _ => {
+                    warnings.push(ImportWarning {
+                        row,
+                        message: "unsupported Proton Pass item type; skipped".into(),
+                    });
+                    continue;
+                }
+            };
+            if source.data.metadata.name.trim().is_empty() {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "empty title; skipped".into(),
+                });
+                continue;
+            }
+
+            let mut username = String::new();
+            let mut password = String::new();
+            let mut url = String::new();
+            let mut totp_secret: Option<String> = None;
+            let mut custom_fields = BTreeMap::new();
+            let content = &mut source.data.content.0;
+
+            match item_type.as_str() {
+                "login" => {
+                    let mut item_username = take_btree_string(content, "itemUsername");
+                    if item_username.is_empty() {
+                        item_username = take_btree_string(content, "username");
+                    }
+                    let mut item_email = take_btree_string(content, "itemEmail");
+                    if !item_username.is_empty() {
+                        username = item_username;
+                        if !item_email.is_empty() && item_email != username {
+                            insert_proton_field(&mut custom_fields, "Email", item_email);
+                        } else {
+                            item_email.zeroize();
+                        }
+                    } else if !item_email.is_empty() {
+                        username = item_email;
+                    } else if let Some(alias) = source.alias_email.take() {
+                        if !alias.trim().is_empty() {
+                            username = alias;
+                        }
+                    }
+
+                    password = take_btree_string(content, "password");
+
+                    let raw_totp = Zeroizing::new(take_btree_string(content, "totpUri"));
+                    let trimmed_totp = raw_totp.trim();
+                    if !trimmed_totp.is_empty() {
+                        totp_secret = Some(trimmed_totp.to_owned());
+                    }
+
+                    let urls = collect_proton_urls_from_content(content);
+                    url = assign_proton_urls(urls, &mut custom_fields);
+
+                    if let Some(Value::Array(passkeys)) = content.get("passkeys") {
+                        let count = passkeys.len();
+                        if count > 0 {
+                            warnings.push(ImportWarning {
+                                row,
+                                message: format!(
+                                    "{count} passkey{} not imported: Proton Pass exports passkeys in a \
+                                     proprietary format; export via FIDO CXF to move passkeys",
+                                    if count == 1 { " was" } else { "s were" }
+                                ),
+                            });
+                        }
+                    }
+                }
+                "alias" => {
+                    if let Some(alias) = source.alias_email.take() {
+                        if !alias.trim().is_empty() {
+                            username = alias;
+                        }
+                    }
+                    if username.is_empty() {
+                        username = take_btree_string(content, "aliasEmail");
+                    }
+                }
+                "note" => {}
+                "creditCard" => apply_proton_card_content(content, &mut custom_fields),
+                "identity" => apply_proton_identity_content(content, &mut custom_fields),
+                "sshKey" => apply_proton_ssh_key_content(content, &mut custom_fields),
+                "wifi" => apply_proton_wifi_content(content, &mut custom_fields),
+                "custom" => apply_proton_custom_content(content, &mut custom_fields),
+                _ => unreachable!(),
+            }
+
+            apply_proton_extra_fields(
+                std::mem::take(&mut source.data.extra_fields),
+                kind,
+                &mut totp_secret,
+                &mut custom_fields,
+            );
+
+            if !url.is_empty() && url::Url::parse(&url).is_err() {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "URL is not absolute; imported unchanged".into(),
+                });
+            }
+
+            let mut raw_tags = Vec::new();
+            if !vault_tag.is_empty() {
+                raw_tags.push(vault_tag.clone());
+            }
+            if item_type == "alias" {
+                raw_tags.push("alias".to_owned());
+            }
+            let tags = crate::normalize_tags(raw_tags);
+
+            items.push(Item {
+                id: Uuid::new_v4().to_string(),
+                title: std::mem::take(&mut source.data.metadata.name),
+                kind,
+                username,
+                password,
+                url,
+                notes: std::mem::take(&mut source.data.metadata.note),
+                totp_secret,
+                custom_fields,
+                tags,
+                favorite: source.pinned,
+                passkeys: Vec::new(),
+                unknown_fields: BTreeMap::new(),
+            });
+        }
+    }
+
+    Ok((items, warnings))
+}
+
+fn parse_proton_csv_urls(raw_url: &str, raw_autofill: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for part in raw_url.split(',') {
+        push_unique_url(&mut urls, part.to_owned());
+    }
+    let trimmed_auto = raw_autofill.trim();
+    if !trimmed_auto.is_empty() {
+        if trimmed_auto.starts_with('[') {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed_auto) {
+                if let Value::Array(entries) = &mut parsed {
+                    for entry in entries.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
+                        match entry {
+                            Value::String(text) => push_unique_url(&mut urls, std::mem::take(text)),
+                            Value::Object(obj) => {
+                                push_unique_url(&mut urls, take_json_obj_string(obj, "url"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                wipe(&mut parsed);
+            }
+        } else {
+            for part in trimmed_auto.split(',') {
+                push_unique_url(&mut urls, part.to_owned());
+            }
+        }
+    }
+    urls
+}
+
+fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .trim(csv::Trim::None)
+        .from_reader(bytes);
+    let headers = reader.headers()?.clone();
+    let indices: HashMap<String, usize> = headers
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            (
+                name.trim_start_matches('\u{feff}')
+                    .trim()
+                    .to_ascii_lowercase(),
+                index,
+            )
+        })
+        .collect();
+    require_header(&indices, "name")?;
+    require_header(&indices, "url")?;
+    require_header(&indices, "username")?;
+    require_header(&indices, "password")?;
+
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+
+    for (offset, record) in reader.records().enumerate() {
+        let row = offset + 2;
+        let record = record?;
+        if items.len() >= MAX_IMPORT_ITEMS {
+            return Err(too_many());
+        }
+
+        let raw_type = field(&record, &indices, "type");
+        let item_type = raw_type.trim().to_ascii_lowercase();
+        let kind = match item_type.as_str() {
+            "" | "login" | "alias" => ItemKind::Login,
+            "note" | "sshkey" | "wifi" | "custom" => ItemKind::SecureNote,
+            "creditcard" => ItemKind::Card,
+            "identity" => ItemKind::Identity,
+            _ => {
+                warnings.push(ImportWarning {
+                    row,
+                    message: "unsupported Proton Pass entry type; skipped".into(),
+                });
+                continue;
+            }
+        };
+
+        let mut raw_url = field(&record, &indices, "url");
+        let mut raw_autofill = field(&record, &indices, "autofillurls");
+        let mut raw_username = field(&record, &indices, "username");
+        let mut raw_email = field(&record, &indices, "email");
+        let mut raw_password = field(&record, &indices, "password");
+        let mut raw_note = field(&record, &indices, "note");
+        let mut raw_totp = field(&record, &indices, "totp");
+        let mut raw_vault = field(&record, &indices, "vault");
+        let mut title = field(&record, &indices, "name");
+
+        let mut custom_fields = BTreeMap::new();
+        let mut username = String::new();
+        let mut password = String::new();
+        let mut url = String::new();
+        let notes;
+        let mut totp_secret: Option<String> = None;
+
+        match item_type.as_str() {
+            "" | "login" => {
+                if !raw_username.is_empty() {
+                    username = std::mem::take(&mut raw_username);
+                    if !raw_email.is_empty() && raw_email != username {
+                        insert_proton_field(
+                            &mut custom_fields,
+                            "Email",
+                            std::mem::take(&mut raw_email),
+                        );
+                    }
+                } else if !raw_email.is_empty() {
+                    username = std::mem::take(&mut raw_email);
+                }
+                password = std::mem::take(&mut raw_password);
+                let urls = parse_proton_csv_urls(&raw_url, &raw_autofill);
+                url = assign_proton_urls(urls, &mut custom_fields);
+                notes = std::mem::take(&mut raw_note);
+                let trimmed_totp = raw_totp.trim();
+                if !trimmed_totp.is_empty() {
+                    totp_secret = Some(trimmed_totp.to_owned());
+                }
+            }
+            "alias" => {
+                if !raw_username.is_empty() {
+                    username = std::mem::take(&mut raw_username);
+                } else if !raw_email.is_empty() {
+                    username = std::mem::take(&mut raw_email);
+                }
+                notes = std::mem::take(&mut raw_note);
+            }
+            "note" => {
+                notes = std::mem::take(&mut raw_note);
+            }
+            "creditcard" | "identity" | "sshkey" | "wifi" | "custom" => {
+                let trimmed_note = raw_note.trim();
+                if trimmed_note.starts_with('{') {
+                    match serde_json::from_str::<BTreeMap<String, Value>>(trimmed_note) {
+                        Ok(map) => {
+                            let mut content = ProtonContent(map);
+                            notes = take_btree_string(&mut content.0, "note");
+                            match item_type.as_str() {
+                                "creditcard" => {
+                                    apply_proton_card_content(&mut content.0, &mut custom_fields);
+                                }
+                                "identity" => {
+                                    apply_proton_identity_content(
+                                        &mut content.0,
+                                        &mut custom_fields,
+                                    );
+                                }
+                                "sshkey" => {
+                                    apply_proton_ssh_key_content(
+                                        &mut content.0,
+                                        &mut custom_fields,
+                                    );
+                                }
+                                "wifi" => {
+                                    apply_proton_wifi_content(&mut content.0, &mut custom_fields);
+                                }
+                                "custom" => {
+                                    apply_proton_custom_content(&mut content.0, &mut custom_fields);
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        Err(_) => {
+                            notes = std::mem::take(&mut raw_note);
+                            warnings.push(ImportWarning {
+                                row,
+                                message: "could not parse embedded item details; kept in notes"
+                                    .into(),
+                            });
+                        }
+                    }
+                } else {
+                    notes = std::mem::take(&mut raw_note);
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        raw_url.zeroize();
+        raw_autofill.zeroize();
+        raw_username.zeroize();
+        raw_email.zeroize();
+        raw_password.zeroize();
+        raw_note.zeroize();
+        raw_totp.zeroize();
+
+        if title.trim().is_empty() {
+            title = if !url.trim().is_empty() {
+                url.clone()
+            } else if !username.trim().is_empty() {
+                username.clone()
+            } else {
+                format!("Imported entry {row}")
+            };
+            warnings.push(ImportWarning {
+                row,
+                message: "missing title; generated one".into(),
+            });
+        }
+        if !url.is_empty() && url::Url::parse(&url).is_err() {
+            warnings.push(ImportWarning {
+                row,
+                message: "URL is not absolute; imported unchanged".into(),
+            });
+        }
+
+        let mut raw_tags = Vec::new();
+        let trimmed_vault = raw_vault.trim();
+        if !trimmed_vault.is_empty() {
+            raw_tags.push(trimmed_vault.to_owned());
+        }
+        raw_vault.zeroize();
+        if item_type == "alias" {
+            raw_tags.push("alias".to_owned());
+        }
+        let tags = crate::normalize_tags(raw_tags);
+
+        items.push(Item {
+            id: Uuid::new_v4().to_string(),
+            title,
+            kind,
+            username,
+            password,
+            url,
+            notes,
+            totp_secret,
+            custom_fields,
+            tags,
+            favorite: false,
+            passkeys: Vec::new(),
+            unknown_fields: BTreeMap::new(),
+        });
     }
 
     Ok((items, warnings))

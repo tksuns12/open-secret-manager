@@ -763,6 +763,8 @@ export const KO_MESSAGES = {
 
   // Import & Export
   "An unencrypted JSON export": "암호화되지 않은 JSON 내보내기",
+  "Unencrypted JSON export (data.json)": "암호화되지 않은 JSON 내보내기 (data.json)",
+  "Logins, cards, identities, and notes as CSV": "CSV로 내보낸 로그인, 카드, 신원 정보 및 메모",
   "Passkeys and credentials in Credential Exchange JSON": "Credential Exchange JSON 형식의 패스키 및 자격 증명",
   "Logins and notes exported as CSV": "CSV로 내보낸 로그인 및 메모",
   "Entries exported as CSV": "CSV로 내보낸 항목",

@@ -1055,6 +1055,466 @@ fn keepassxc_and_onepassword_csv_imports_preserve_totp_tags_and_notes() {
 }
 
 #[test]
+fn proton_pass_json_import_maps_all_item_types_and_preserves_vault_tags() {
+    use crate::{card, identity, ItemKind};
+
+    let json_export = br#"{
+      "version": "1.24.0",
+      "userId": "u1",
+      "encrypted": false,
+      "vaults": {
+        "share-personal": {
+          "name": "Personal",
+          "items": [
+            {
+              "state": 1,
+              "pinned": true,
+              "data": {
+                "type": "login",
+                "metadata": {"name": "GitHub", "note": "main account"},
+                "content": {
+                  "itemEmail": "ada@example.test",
+                  "itemUsername": "octocat",
+                  "password": "  sp@ced pass  ",
+                  "urls": ["https://github.com", "https://gist.github.com"],
+                  "autofillUrls": [
+                    {"url": "https://github.com", "mode": 1},
+                    {"url": "https://api.github.com", "mode": 0}
+                  ],
+                  "totpUri": "",
+                  "passkeys": [{"keyId": "k1", "content": "cHJvcHJpZXRhcnk="}]
+                },
+                "extraFields": [
+                  {"fieldName": "2FA", "type": "totp", "data": {"totpUri": "otpauth://totp/GH?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}},
+                  {"fieldName": "Recovery PIN", "type": "hidden", "data": {"content": "9876"}},
+                  {"fieldName": "Created", "type": "timestamp", "data": {"timestamp": 1700000000}}
+                ]
+              }
+            },
+            {
+              "state": 1,
+              "pinned": 1,
+              "data": {
+                "type": "login",
+                "metadata": {"name": "Legacy Login", "note": ""},
+                "content": {
+                  "username": "legacy@example.test",
+                  "password": "pw",
+                  "totpUri": "otpauth://totp/L?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&algorithm=SHA256&digits=8",
+                  "urls": ["example.test"]
+                }
+              }
+            },
+            {
+              "state": 1,
+              "aliasEmail": "shop.xyz@passmail.net",
+              "data": {
+                "type": "alias",
+                "metadata": {"name": "Shopping Alias", "note": "for newsletters"},
+                "content": {}
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "note",
+                "metadata": {"name": "Safe Combo", "note": "12-34-56"},
+                "content": {},
+                "extraFields": [
+                  {"fieldName": "Location", "type": "text", "data": {"content": "Basement"}}
+                ]
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "creditCard",
+                "metadata": {"name": "Corporate Amex", "note": "expense card"},
+                "content": {
+                  "cardholderName": "Ada Lovelace",
+                  "number": "378282246310005",
+                  "cardType": 4,
+                  "expirationDate": "2029-05",
+                  "verificationNumber": "1234",
+                  "pin": "4321"
+                }
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "creditCard",
+                "metadata": {"name": "Discover Card", "note": ""},
+                "content": {
+                  "cardholderName": "Ada",
+                  "number": "6011111111111117",
+                  "cardType": 0,
+                  "expirationDate": "08/30",
+                  "verificationNumber": "999"
+                }
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "identity",
+                "metadata": {"name": "Passport Profile", "note": "EU"},
+                "content": {
+                  "fullName": "Ada Augusta Lovelace",
+                  "email": "ada@example.test",
+                  "phoneNumber": "+44 1234",
+                  "company": "Analytical Engines",
+                  "organization": "Royal Society",
+                  "streetAddress": "12 St James Sq",
+                  "floor": "2F",
+                  "county": "Westminster",
+                  "city": "London",
+                  "stateOrProvince": "London",
+                  "zipOrPostalCode": "SW1Y",
+                  "countryOrRegion": "UK",
+                  "socialSecurityNumber": "111-22-3333",
+                  "passportNumber": "P998877",
+                  "licenseNumber": "DL-42",
+                  "jobTitle": "Mathematician",
+                  "extraPersonalDetails": [
+                    {"fieldName": "Nationality", "type": "text", "data": {"content": "British"}}
+                  ],
+                  "extraSections": [
+                    {
+                      "sectionName": "Emergency",
+                      "sectionFields": [
+                        {"fieldName": "Contact", "type": "text", "data": {"content": "Charles"}}
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "state": 2,
+              "data": {
+                "type": "login",
+                "metadata": {"name": "Deleted Site", "note": ""},
+                "content": {"itemUsername": "x", "password": "y"}
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "secret-future-kind-do-not-echo",
+                "metadata": {"name": "Unknown", "note": ""},
+                "content": {}
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "note",
+                "metadata": {"name": "   ", "note": "blank title"},
+                "content": {}
+              }
+            }
+          ]
+        },
+        "share-work": {
+          "name": "Work",
+          "items": [
+            {
+              "state": 1,
+              "data": {
+                "type": "sshKey",
+                "metadata": {"name": "Prod SSH", "note": "bastion"},
+                "content": {
+                  "publicKey": "ssh-ed25519 AAAA",
+                  "privateKey": "PRIVATE-KEY-BODY",
+                  "fingerprint": "SHA256:abc",
+                  "sections": [
+                    {"sectionName": "Host", "sectionFields": [{"fieldName": "Addr", "type": "text", "data": {"content": "10.0.0.1"}}]}
+                  ]
+                }
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "wifi",
+                "metadata": {"name": "Office Wi-Fi", "note": "5GHz"},
+                "content": {
+                  "ssid": "OfficeNet",
+                  "password": "wifi-secret-password",
+                  "security": 3
+                }
+              }
+            },
+            {
+              "state": 1,
+              "data": {
+                "type": "custom",
+                "metadata": {"name": "License", "note": "annual"},
+                "content": {
+                  "sections": [
+                    {"sectionName": "Key", "sectionFields": [{"fieldName": "Serial", "type": "hidden", "data": {"content": "ABCD-1234"}}]}
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
+    let preview = preview_import(ImportFormat::ProtonPassJson, json_export).unwrap();
+    assert_eq!(preview.valid_count(), 10);
+    // Warnings: 1 passkey notice (GitHub), 1 non-absolute URL (Legacy Login),
+    // 1 trashed item, 1 unsupported type, 1 empty title = 5 warnings.
+    assert_eq!(preview.warnings().len(), 5, "{:?}", preview.warnings());
+    assert!(preview
+        .warnings()
+        .iter()
+        .any(|w| w.message.contains("passkey") && w.message.contains("FIDO CXF")));
+    assert!(preview
+        .warnings()
+        .iter()
+        .all(|w| !w.message.contains("secret-future-kind-do-not-echo")));
+
+    // 0: GitHub login
+    let gh = &preview.items()[0];
+    assert_eq!(gh.kind, ItemKind::Login);
+    assert_eq!(gh.title, "GitHub");
+    assert_eq!(gh.username, "octocat");
+    assert_eq!(gh.password, "  sp@ced pass  ");
+    assert_eq!(gh.url, "https://github.com");
+    assert!(gh.favorite);
+    assert_eq!(gh.tags, ["Personal"]);
+    assert_eq!(
+        gh.custom_fields.get("Email").map(String::as_str),
+        Some("ada@example.test")
+    );
+    assert_eq!(
+        gh.custom_fields.get("URL 2").map(String::as_str),
+        Some("https://gist.github.com")
+    );
+    assert_eq!(
+        gh.custom_fields.get("URL 3").map(String::as_str),
+        Some("https://api.github.com")
+    );
+    assert_eq!(
+        gh.custom_fields.get("Recovery PIN").map(String::as_str),
+        Some("9876")
+    );
+    assert_eq!(
+        gh.custom_fields.get("Created").map(String::as_str),
+        Some("1700000000")
+    );
+    assert_eq!(
+        totp_code(gh.totp_secret.as_deref().unwrap(), 59).unwrap(),
+        "287082"
+    );
+
+    // 1: Legacy login (pinned=1, SHA-256 8-digit TOTP)
+    let legacy = &preview.items()[1];
+    assert!(legacy.favorite);
+    assert_eq!(legacy.username, "legacy@example.test");
+    assert_eq!(
+        totp_code(legacy.totp_secret.as_deref().unwrap(), 59).unwrap(),
+        "46119246"
+    );
+
+    // 2: Alias
+    let alias = &preview.items()[2];
+    assert_eq!(alias.kind, ItemKind::Login);
+    assert_eq!(alias.username, "shop.xyz@passmail.net");
+    assert_eq!(alias.tags, ["Personal", "alias"]);
+
+    // 3: Note
+    let note = &preview.items()[3];
+    assert_eq!(note.kind, ItemKind::SecureNote);
+    assert_eq!(note.notes, "12-34-56");
+    assert_eq!(
+        note.custom_fields.get("Location").map(String::as_str),
+        Some("Basement")
+    );
+
+    // 4: Amex card
+    let amex = &preview.items()[4];
+    assert_eq!(amex.kind, ItemKind::Card);
+    assert_eq!(amex.custom_fields[card::CARDHOLDER], "Ada Lovelace");
+    assert_eq!(amex.custom_fields[card::NUMBER], "378282246310005");
+    assert_eq!(amex.custom_fields[card::BRAND], "Amex");
+    assert_eq!(amex.custom_fields[card::EXPIRY_MONTH], "05");
+    assert_eq!(amex.custom_fields[card::EXPIRY_YEAR], "2029");
+    assert_eq!(amex.custom_fields[card::SECURITY_CODE], "1234");
+    assert_eq!(amex.custom_fields["PIN"], "4321");
+
+    // 5: Discover card (cardType 0 auto-detected from number, MM/YY expiry)
+    let discover = &preview.items()[5];
+    assert_eq!(discover.kind, ItemKind::Card);
+    assert_eq!(discover.custom_fields[card::BRAND], "Discover");
+    assert_eq!(discover.custom_fields[card::EXPIRY_MONTH], "08");
+    assert_eq!(discover.custom_fields[card::EXPIRY_YEAR], "2030");
+
+    // 6: Identity (fullName fallback split + structured + extraSections)
+    let id = &preview.items()[6];
+    assert_eq!(id.kind, ItemKind::Identity);
+    assert_eq!(id.custom_fields[identity::FIRST_NAME], "Ada");
+    assert_eq!(id.custom_fields[identity::MIDDLE_NAME], "Augusta");
+    assert_eq!(id.custom_fields[identity::LAST_NAME], "Lovelace");
+    assert_eq!(id.custom_fields[identity::EMAIL], "ada@example.test");
+    assert_eq!(id.custom_fields[identity::COMPANY], "Analytical Engines");
+    assert_eq!(id.custom_fields["Organization"], "Royal Society");
+    assert_eq!(id.custom_fields[identity::ADDRESS_1], "12 St James Sq");
+    assert_eq!(id.custom_fields[identity::ADDRESS_2], "2F");
+    assert_eq!(id.custom_fields[identity::ADDRESS_3], "Westminster");
+    assert_eq!(id.custom_fields[identity::CITY], "London");
+    assert_eq!(id.custom_fields[identity::POSTAL_CODE], "SW1Y");
+    assert_eq!(id.custom_fields[identity::COUNTRY], "UK");
+    assert_eq!(id.custom_fields[identity::SSN], "111-22-3333");
+    assert_eq!(id.custom_fields[identity::PASSPORT_NUMBER], "P998877");
+    assert_eq!(id.custom_fields[identity::LICENSE_NUMBER], "DL-42");
+    assert_eq!(id.custom_fields["Job title"], "Mathematician");
+    assert_eq!(id.custom_fields["Nationality"], "British");
+    assert_eq!(id.custom_fields["Emergency: Contact"], "Charles");
+
+    // 7..=9: sshKey, wifi, custom (all in Work vault)
+    let ssh = &preview.items()[7];
+    assert_eq!(ssh.kind, ItemKind::SecureNote);
+    assert_eq!(ssh.tags, ["Work"]);
+    assert_eq!(ssh.custom_fields["Public key"], "ssh-ed25519 AAAA");
+    assert_eq!(ssh.custom_fields["Private key"], "PRIVATE-KEY-BODY");
+    assert_eq!(ssh.custom_fields["Fingerprint"], "SHA256:abc");
+    assert_eq!(ssh.custom_fields["Host: Addr"], "10.0.0.1");
+
+    let wifi = &preview.items()[8];
+    assert_eq!(wifi.kind, ItemKind::SecureNote);
+    assert_eq!(wifi.custom_fields["SSID"], "OfficeNet");
+    assert_eq!(wifi.custom_fields["Password"], "wifi-secret-password");
+    assert_eq!(wifi.custom_fields["Security"], "WPA3");
+
+    let custom = &preview.items()[9];
+    assert_eq!(custom.kind, ItemKind::SecureNote);
+    assert_eq!(custom.custom_fields["Key: Serial"], "ABCD-1234");
+
+    // Vaults-as-array tolerance
+    let array_vaults = br#"{"vaults":[{"name":"Team","items":[{"state":1,"data":{"type":"note","metadata":{"name":"Runbook","note":"ok"},"content":{}}}]}]}"#;
+    let array_preview = preview_import(ImportFormat::ProtonPassJson, array_vaults).unwrap();
+    assert_eq!(array_preview.valid_count(), 1);
+    assert_eq!(array_preview.items()[0].tags, ["Team"]);
+
+    // Encrypted, PGP-armored, ZIP archive, and non-Proton Bitwarden JSON refusals
+    for (input, needle) in [
+        (
+            &b"{\"encrypted\":true,\"payload\":\"pgp\"}"[..],
+            "encrypted",
+        ),
+        (&b"{\"encrypted\":true,\"vaults\":{}}"[..], "encrypted"),
+        (&b"-----BEGIN PGP MESSAGE-----\nabc\n"[..], "encrypted"),
+        (&b"PK\x03\x04zip-bytes"[..], "data.json"),
+        (
+            &b"{\"items\":[{\"type\":1,\"name\":\"BW\"}]}"[..],
+            "not a Proton Pass JSON export",
+        ),
+    ] {
+        let err = preview_import(ImportFormat::ProtonPassJson, input).unwrap_err();
+        assert!(
+            err.to_string().contains(needle),
+            "expected `{needle}` in `{err}`"
+        );
+    }
+
+    // End-to-end vault confirmation
+    let dir = tempdir().unwrap();
+    let (mut vault, _) = Vault::create(dir.path().join("vault.db"), "password").unwrap();
+    let imported = vault.confirm_import(preview).unwrap();
+    assert_eq!(imported.len(), 10);
+}
+
+#[test]
+fn proton_pass_csv_import_maps_logins_embedded_cards_identities_and_notes() {
+    use crate::{card, identity, ItemKind};
+
+    let csv_export = "\u{feff}type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault\n\
+login,GitHub,\"https://github.com, https://gist.github.com\",\"[{\"\"url\"\":\"\"https://github.com\"\"},{\"\"url\"\":\"\"https://api.github.com\"\"}]\",ada@example.test,octocat, p@ss ,main,otpauth://totp/GH?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ,1,2,Personal\n\
+alias,Shop Alias,,,shop@passmail.net,,,alias note,,1,2,Personal\n\
+note,Secret Note,,,,,ignored,plain body,ignored,1,2,Work\n\
+creditCard,Visa Card,,,,,ignored,\"{\"\"cardholderName\"\":\"\"Ada\"\",\"\"number\"\":\"\"4111111111111111\"\",\"\"cardType\"\":2,\"\"expirationDate\"\":\"\"2028-12\"\",\"\"verificationNumber\"\":\"\"321\"\",\"\"pin\"\":\"\"0000\"\",\"\"note\"\":\"\"card memo\"\"}\",,1,2,Personal\n\
+identity,Home ID,,,,,ignored,\"{\"\"firstName\"\":\"\"Ada\"\",\"\"lastName\"\":\"\"Lovelace\"\",\"\"email\"\":\"\"ada@example.test\"\",\"\"streetAddress\"\":\"\"12 St James\"\",\"\"city\"\":\"\"London\"\",\"\"passportNumber\"\":\"\"P123\"\",\"\"note\"\":\"\"id memo\"\"}\",,1,2,Personal\n\
+wifi,Home Wi-Fi,,,,,ignored,\"{\"\"ssid\"\":\"\"HomeNet\"\",\"\"password\"\":\"\"wpass\"\",\"\"security\"\":2,\"\"note\"\":\"\"router\"\"}\",,1,2,Home\n\
+creditCard,Broken Card,,,,,ignored,{not-json,,1,2,Personal\n\
+future-secret-type,Skipped,,,,,pw,note,,1,2,Personal\n";
+
+    let preview = preview_import(ImportFormat::ProtonPassCsv, csv_export.as_bytes()).unwrap();
+    assert_eq!(preview.valid_count(), 7);
+    // 1 malformed embedded JSON warning + 1 unsupported type warning
+    assert_eq!(preview.warnings().len(), 2, "{:?}", preview.warnings());
+    assert!(preview
+        .warnings()
+        .iter()
+        .all(|w| !w.message.contains("future-secret-type")));
+
+    let gh = &preview.items()[0];
+    assert_eq!(gh.kind, ItemKind::Login);
+    assert_eq!(gh.username, "octocat");
+    assert_eq!(gh.password, " p@ss ");
+    assert_eq!(gh.url, "https://github.com");
+    assert_eq!(gh.custom_fields["Email"], "ada@example.test");
+    assert_eq!(gh.custom_fields["URL 2"], "https://gist.github.com");
+    assert_eq!(gh.custom_fields["URL 3"], "https://api.github.com");
+    assert_eq!(gh.tags, ["Personal"]);
+    assert_eq!(
+        totp_code(gh.totp_secret.as_deref().unwrap(), 59).unwrap(),
+        "287082"
+    );
+
+    let alias = &preview.items()[1];
+    assert_eq!(alias.kind, ItemKind::Login);
+    assert_eq!(alias.username, "shop@passmail.net");
+    assert_eq!(alias.tags, ["Personal", "alias"]);
+
+    let note = &preview.items()[2];
+    assert_eq!(note.kind, ItemKind::SecureNote);
+    assert!(note.password.is_empty());
+    assert!(note.totp_secret.is_none());
+    assert_eq!(note.notes, "plain body");
+    assert_eq!(note.tags, ["Work"]);
+
+    let card_item = &preview.items()[3];
+    assert_eq!(card_item.kind, ItemKind::Card);
+    assert_eq!(card_item.notes, "card memo");
+    assert_eq!(card_item.custom_fields[card::CARDHOLDER], "Ada");
+    assert_eq!(card_item.custom_fields[card::NUMBER], "4111111111111111");
+    assert_eq!(card_item.custom_fields[card::BRAND], "Visa");
+    assert_eq!(card_item.custom_fields[card::EXPIRY_MONTH], "12");
+    assert_eq!(card_item.custom_fields[card::EXPIRY_YEAR], "2028");
+    assert_eq!(card_item.custom_fields[card::SECURITY_CODE], "321");
+    assert_eq!(card_item.custom_fields["PIN"], "0000");
+
+    let id_item = &preview.items()[4];
+    assert_eq!(id_item.kind, ItemKind::Identity);
+    assert_eq!(id_item.notes, "id memo");
+    assert_eq!(id_item.custom_fields[identity::FIRST_NAME], "Ada");
+    assert_eq!(id_item.custom_fields[identity::LAST_NAME], "Lovelace");
+    assert_eq!(id_item.custom_fields[identity::ADDRESS_1], "12 St James");
+    assert_eq!(id_item.custom_fields[identity::PASSPORT_NUMBER], "P123");
+
+    let wifi = &preview.items()[5];
+    assert_eq!(wifi.kind, ItemKind::SecureNote);
+    assert_eq!(wifi.notes, "router");
+    assert_eq!(wifi.custom_fields["SSID"], "HomeNet");
+    assert_eq!(wifi.custom_fields["Password"], "wpass");
+    assert_eq!(wifi.custom_fields["Security"], "WPA2");
+    assert_eq!(wifi.tags, ["Home"]);
+
+    let broken = &preview.items()[6];
+    assert_eq!(broken.kind, ItemKind::Card);
+    assert_eq!(broken.notes, "{not-json");
+
+    let dir = tempdir().unwrap();
+    let (mut vault, _) = Vault::create(dir.path().join("vault.db"), "password").unwrap();
+    let imported = vault.confirm_import(preview).unwrap();
+    assert_eq!(imported.len(), 7);
+}
+
+#[test]
 fn a_bitwarden_card_or_identity_comes_in_with_fields_named_for_people() {
     let bitwarden = br#"{"items": [
         {"type":3,"name":"Visa","card":{"cardholderName":"Owner","brand":"Visa","number":"4111111111111111","expMonth":"12","expYear":"2030","code":"123","added":"kept"}},

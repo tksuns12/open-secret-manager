@@ -25,6 +25,8 @@ fn formats() -> impl Strategy<Value = ImportFormat> {
     prop_oneof![
         Just(ImportFormat::BitwardenJson),
         Just(ImportFormat::FidoCxfJson),
+        Just(ImportFormat::ProtonPassJson),
+        Just(ImportFormat::ProtonPassCsv),
         Just(ImportFormat::ChromeCsv),
         Just(ImportFormat::FirefoxCsv),
         Just(ImportFormat::KeePassXcCsv),
@@ -104,6 +106,63 @@ fn bitwarden_like() -> impl Strategy<Value = Value> {
     ]
 }
 
+/// Something shaped like a Proton Pass JSON export, with any value in any place.
+fn proton_pass_like() -> impl Strategy<Value = Value> {
+    let kind = prop_oneof![
+        Just(Value::from("login")),
+        Just(Value::from("note")),
+        Just(Value::from("creditCard")),
+        Just(Value::from("identity")),
+        Just(Value::from("alias")),
+        Just(Value::from("sshKey")),
+        Just(Value::from("wifi")),
+        Just(Value::from("custom")),
+        Just(Value::from(MARKER)),
+        any_json(),
+    ];
+    let item = (
+        prop_oneof![Just(Value::from(1)), Just(Value::from(2)), any_json()],
+        prop_oneof![any::<bool>().prop_map(Value::from), any_json()],
+        kind,
+        prop_oneof![
+            Just(Value::from(MARKER)),
+            "[A-Za-z ]{0,8}".prop_map(Value::from),
+            any_json()
+        ],
+        any_json(),
+        any_json(),
+    )
+        .prop_map(|(state, pinned, item_type, name, content, extra_fields)| {
+            json!({
+                "state": state,
+                "pinned": pinned,
+                "aliasEmail": MARKER,
+                "data": {
+                    "type": item_type,
+                    "metadata": { "name": name, "note": MARKER },
+                    "content": content,
+                    "extraFields": extra_fields
+                }
+            })
+        });
+    let vault = (
+        prop_oneof![
+            Just(Value::from("Personal")),
+            Just(Value::from(MARKER)),
+            any_json()
+        ],
+        prop::collection::vec(item, 0..4),
+    )
+        .prop_map(|(name, items)| json!({ "name": name, "items": items }))
+        .boxed();
+    prop_oneof![
+        (any::<bool>(), vault.clone())
+            .prop_map(|(encrypted, v)| json!({ "encrypted": encrypted, "vaults": { "s1": v } })),
+        prop::collection::vec(vault, 0..3).prop_map(|vs| json!({ "vaults": vs })),
+        any_json(),
+    ]
+}
+
 /// CSV text with the columns an import needs, in some order, and anything
 /// in the rows.
 fn csv_like() -> impl Strategy<Value = Vec<u8>> {
@@ -112,20 +171,28 @@ fn csv_like() -> impl Strategy<Value = Vec<u8>> {
         "[ -~]{0,12}",
         "\"[ -~\n]{0,12}\"",
         Just("https://example.test/login".to_owned()),
+        Just("creditCard".to_owned()),
+        Just("identity".to_owned()),
+        Just(format!("{{\"number\":\"{MARKER}\",\"note\":\"{MARKER}\"}}")),
         Just(String::new()),
     ];
     let header = prop::sample::subsequence(
         vec![
+            "type",
             "name",
             "url",
+            "autofillUrls",
+            "email",
             "username",
             "password",
             "note",
+            "totp",
+            "vault",
             "httpRealm",
             "formActionOrigin",
             "extra",
         ],
-        0..=8,
+        0..=13,
     )
     .prop_shuffle();
     (
@@ -178,8 +245,25 @@ proptest! {
     }
 
     #[test]
+    fn a_malformed_proton_pass_export_is_refused_without_repeating_what_it_held(export in proton_pass_like()) {
+        let bytes = serde_json::to_vec(&export).unwrap();
+        match preview_import(ImportFormat::ProtonPassJson, &bytes) {
+            Ok(preview) => {
+                for item in preview.items() {
+                    prop_assert!(item.validate().is_ok());
+                }
+                for warning in preview.warnings() {
+                    prop_assert!(!warning.message.contains(MARKER), "{}", warning.message);
+                }
+            }
+            Err(error) => prop_assert!(!said(&error).contains(MARKER), "{}", said(&error)),
+        }
+    }
+
+    #[test]
     fn a_malformed_csv_export_is_refused_without_repeating_what_it_held(
         format in prop_oneof![
+            Just(ImportFormat::ProtonPassCsv),
             Just(ImportFormat::ChromeCsv),
             Just(ImportFormat::FirefoxCsv),
             Just(ImportFormat::KeePassXcCsv),

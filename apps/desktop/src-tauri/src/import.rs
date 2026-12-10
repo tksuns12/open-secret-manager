@@ -1,5 +1,5 @@
-//! Bringing in the logins another app exported: Bitwarden's unencrypted
-//! JSON, or Chrome's or Firefox's CSV.
+//! Bringing in the logins another app exported: Bitwarden, Proton Pass,
+//! FIDO CXF, 1Password, KeePassXC, Chrome, or Firefox.
 //!
 //! The owner picks the export in the system's dialog, which these commands
 //! open; the file is read here and never reaches the window, which sees
@@ -58,6 +58,16 @@ fn format_of(name: &str) -> Result<(ImportFormat, &'static str, &'static str), C
             "Bitwarden export (unencrypted JSON)",
             "json",
         )),
+        "protonpass" => Ok((
+            ImportFormat::ProtonPassJson,
+            "Proton Pass export (unencrypted JSON)",
+            "json",
+        )),
+        "protonpass-csv" => Ok((
+            ImportFormat::ProtonPassCsv,
+            "Proton Pass export (CSV)",
+            "csv",
+        )),
         "cxf" => Ok((
             ImportFormat::FidoCxfJson,
             "FIDO Credential Exchange (JSON)",
@@ -78,9 +88,8 @@ fn format_of(name: &str) -> Result<(ImportFormat, &'static str, &'static str), C
     }
 }
 
-/// Asks for an export of `format` (`bitwarden`, `chrome`, or `firefox`),
-/// reads it, and keeps what it would add for [`confirm_import`]. `None` if
-/// the owner closed the dialog.
+/// Asks for an export of `format`, reads it, and keeps what it would add
+/// for [`confirm_import`]. `None` if the owner closed the dialog.
 #[tauri::command]
 pub async fn choose_import<R: Runtime>(
     format: String,
