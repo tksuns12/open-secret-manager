@@ -738,32 +738,38 @@ impl RaftStateMachine<ControlConfig> for StateMachineStore {
         I::IntoIter: OptionalSend,
     {
         let mut crash = false;
-        let (outcomes, snapshot) = {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| write_error(std::io::Error::other("state lock poisoned")))?;
-            let mut outcomes = Vec::new();
-            for entry in entries {
-                if let Some(point) =
-                    membership_point(&entry, CrashPoint::ApplyJoint, CrashPoint::ApplyUniform)
-                {
-                    crash |= self.crash.trigger(point);
-                }
-                if let EntryPayload::Normal(ControlEntry::Request(request)) = &entry.payload {
-                    if matches!(request.request, ControlRequest::ProposeChange(_)) {
-                        crash |= self.crash.trigger(CrashPoint::ApplyProposal);
-                    }
-                }
-                outcomes.push(state.apply(entry.log_id, &entry.payload));
+        let mut next = self
+            .state
+            .lock()
+            .map_err(|_| write_error(std::io::Error::other("state lock poisoned")))?
+            .clone();
+        let mut outcomes = Vec::new();
+        for entry in entries {
+            if let Some(point) =
+                membership_point(&entry, CrashPoint::ApplyJoint, CrashPoint::ApplyUniform)
+            {
+                crash |= self.crash.trigger(point);
             }
-            (outcomes, state.clone())
-        };
-        self.persist(&snapshot)?;
+            if let EntryPayload::Normal(ControlEntry::Request(request)) = &entry.payload {
+                if matches!(request.request, ControlRequest::ProposeChange(_)) {
+                    crash |= self.crash.trigger(CrashPoint::ApplyProposal);
+                }
+            }
+            outcomes.push(next.apply(entry.log_id, &entry.payload));
+        }
+        // Persist before publishing to `self.state` (matching `install_snapshot`)
+        // so readers never observe an unpersisted state and a write failure
+        // leaves in-memory state aligned with SQLite.
+        self.persist(&next)?;
+        let last_applied = next.last_applied;
+        *self
+            .state
+            .lock()
+            .map_err(|_| write_error(std::io::Error::other("state lock poisoned")))? = next;
         if crash {
             return Err(crashed());
         }
-        self.applied.send_replace(snapshot.last_applied);
+        self.applied.send_replace(last_applied);
         Ok(outcomes)
     }
 
