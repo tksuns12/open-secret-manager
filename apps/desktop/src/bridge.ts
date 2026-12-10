@@ -40,13 +40,16 @@ const previewDevices: DevicesInfo = {
   thisDevice: "a1b2c3d4e5f60718",
   // In the shell's order, by ID: this device is not first.
   members: [
-    { id: "9f8e7d6c5b4a3921", thisDevice: false, leader: false, votes: false, address: "192.168.1.23:47820", addresses: ["192.168.1.23:47820", "100.101.102.103:47820"], cutOff: false },
-    { id: "a1b2c3d4e5f60718", thisDevice: true, leader: true, votes: true, addresses: ["192.168.1.10:47820", "100.101.102.104:47820"], cutOff: false },
+    { id: "9f8e7d6c5b4a3921", thisDevice: false, leader: false, votes: false, address: "192.168.1.23:47820", addresses: ["192.168.1.23:47820", "100.101.102.103:47820"], cutOff: false, pqReady: true },
+    { id: "a1b2c3d4e5f60718", thisDevice: true, leader: true, votes: true, addresses: ["192.168.1.10:47820", "100.101.102.104:47820"], cutOff: false, pqReady: true },
   ],
   epoch: 1,
+  epochPq: "hybrid",
   quorum: 1,
 };
 
+let previewEpoch = 1;
+let previewEpochPq: DevicesInfo["epochPq"] = previewAsks("classical-pq") || previewAsks("rotate-to-pq") ? "classical" : "hybrid";
 let previewRelay: DevicesInfo["relay"] = null;
 /** Whether the preview was unlocked with the password that stands for items that cannot all be read. */
 let previewUnreadable = false;
@@ -579,9 +582,10 @@ export const bridge: DesktopBridge = {
     if (previewHasDevices() && previewAsks("control-missing")) return { setup: "control_missing", members: [], epoch: 0, quorum: 0 };
     if (!previewHasDevices()) return { setup: "none", members: [], epoch: 0, quorum: 0 };
     const members = (previewAsks("without-vote") ? previewDevices.members.map((member) => ({ ...member, votes: !member.votes, leader: !member.leader })) : previewDevices.members)
+      .map((member) => previewAsks("classical-pq") && !member.thisDevice ? { ...member, pqReady: false } : member)
       // `?cut-off`: a voter that a change no device signed took out of the membership.
-      .concat(previewAsks("cut-off") ? [{ id: "77c0ffee77c0ffee", thisDevice: false, leader: false, votes: true, addresses: [], cutOff: true }] : []);
-    return { ...previewDevices, members, relay: previewRelay };
+      .concat(previewAsks("cut-off") ? [{ id: "77c0ffee77c0ffee", thisDevice: false, leader: false, votes: true, addresses: [], cutOff: true, pqReady: true }] : []);
+    return { ...previewDevices, members, epoch: previewEpoch, epochPq: previewEpochPq, relay: previewRelay };
   },
   // The preview's relay is sample data: no connection is made.
   async setRelay(code) {
@@ -593,6 +597,13 @@ export const bridge: DesktopBridge = {
   foundControlPlane: () => nativeOnly("found_control_plane"),
   removeDevice: (device) => nativeOnly("remove_device", { device }),
   cancelEnrollment: () => nativeOnly("cancel_enrollment"),
+  async rotateVaultKey() {
+    const invoke = native();
+    if (invoke) return (await invoke("rotate_vault_key")) as number;
+    previewEpoch += 1;
+    previewEpochPq = previewAsks("classical-pq") ? "classical" : "hybrid";
+    return previewEpoch;
+  },
   recoverVault: (password) => nativeOnly("recover_vault", { password }),
   async startupProblem() {
     const invoke = native();

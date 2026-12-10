@@ -687,6 +687,16 @@ function App() {
     }
   }
 
+  async function rotateVaultKey() {
+    try {
+      const epoch = await bridge.rotateVaultKey();
+      setDevices(await bridge.devices());
+      setNotice(t("Vault moved to key epoch {epoch}", { epoch }));
+    } catch (error) {
+      setNotice(commandMessage(error, t("The vault key could not be rotated")));
+    }
+  }
+
   async function recovered(recoveryKey: string, summary: string) {
     setDevices(await bridge.devices());
     setEntries(await bridge.listEntries());
@@ -1031,7 +1041,7 @@ function App() {
       {heldOpen && !locked && held.length > 0 && <ModalDialog eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
       {backupOpen && !locked && <ModalDialog eyebrow={t("BACKUP")} title={t("Back up this vault")} closeLabel={t("Close")} onClose={() => setBackupOpen(false)}><BackupPanel recoveryOn={recoveryOn} onOpenDevices={() => { setBackupOpen(false); setDevicesOpen(true); }} onSaved={loadBackupAge} onNotice={setNotice} /></ModalDialog>}
       {archivesOpen && <ModalDialog eyebrow={t("ARCHIVE")} title={t("Copies put away on this device")} closeLabel={t("Close")} onClose={() => { setArchivesOpen(false); void bridge.closeArchive().catch(() => {}); }}><ArchivesPanel canCopy={!locked} onCopied={() => { void bridge.listEntries().then(setEntries).catch(() => {}); }} onNotice={setNotice} /></ModalDialog>}
-      {devicesOpen && <ModalDialog eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => setDevicesOpen(false)}>{!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}<DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { setDevicesOpen(false); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} /></ModalDialog>}
+      {devicesOpen && <ModalDialog eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => setDevicesOpen(false)}>{!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}<DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRotateKey={() => void rotateVaultKey()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { setDevicesOpen(false); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} /></ModalDialog>}
       {browserOpen && <ModalDialog eyebrow={t("BROWSER")} title={t("Filling into a browser")} closeLabel={t("Close")} onClose={() => setBrowserOpen(false)}><BrowserPanel locked={locked} onNotice={setNotice} /></ModalDialog>}
       {history && !locked && <ModalDialog eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
       {deleted && !locked && <ModalDialog eyebrow={t("DELETED")} title={t("Recently deleted")} closeLabel={t("Close")} onClose={() => setDeleted(null)}><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, t("{title} restored", { title: item.title }))} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} /></ModalDialog>}
@@ -1071,6 +1081,7 @@ type DevicesPanelProps = {
   onFound: () => void;
   onRemove: (device: string) => void;
   onCancelEnrollment: () => void;
+  onRotateKey: () => void;
   onRejoined: () => void;
   onRecovered: (recoveryKey: string, summary: string) => void;
   /** Takes the owner to the unlock form, which this dialog covers. */
@@ -1128,9 +1139,10 @@ function InvitationQr({ qr }: { qr: InviteQr }) {
   return <svg className="invite-qr" viewBox={`0 0 ${qr.side} ${qr.side}`} shapeRendering="crispEdges" role="img" aria-label={t("QR code of the invitation")}><rect width={qr.side} height={qr.side} fill="#fff" /><path d={qr.path} fill="#000" /></svg>;
 }
 
-function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCancelInvite, onSync, onFound, onRemove, onCancelEnrollment, onRejoined, onRecovered, onUnlock, rejoining, onRejoining: setRejoining, onReset, onNotice, onCopy, onRelayChanged }: DevicesPanelProps) {
+function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCancelInvite, onSync, onFound, onRemove, onCancelEnrollment, onRotateKey, onRejoined, onRecovered, onUnlock, rejoining, onRejoining: setRejoining, onReset, onNotice, onCopy, onRelayChanged }: DevicesPanelProps) {
   const { t } = useI18n();
   const [removing, setRemoving] = useState<string | null>(null);
+  const [rotating, setRotating] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [away, setAway] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -1214,12 +1226,23 @@ function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCan
   // The vault's only device that votes cannot be removed: no change could
   // complete without it.
   const onlyVoter = devices.members.filter((member) => member.votes && !member.cutOff).length === 1;
+  const activeMembers = devices.members.filter((member) => !member.cutOff);
+  const pendingPqCount = activeMembers.filter((member) => member.pqReady === false).length;
+  const pqSummary = pendingPqCount > 0
+    ? (pendingPqCount === 1
+      ? t("Waiting for {count} device to register a post-quantum key (ML-KEM-768)", { count: pendingPqCount })
+      : t("Waiting for {count} devices to register a post-quantum key (ML-KEM-768)", { count: pendingPqCount }))
+    : devices.epochPq === "hybrid"
+      ? t("Post-quantum hybrid (ML-KEM-768 + X25519) · transport and key envelopes")
+      : devices.epochPq === "local"
+        ? t("Post-quantum hybrid ready (ML-KEM-768 + X25519) · local epoch key")
+        : t("Current key was sealed classically · all devices are ready to rotate to ML-KEM-768 + X25519");
   return <div className="device-panel">
     {devices.networkKey === "in_file" && <p className="review-hint">{t("No keystore on this computer sealed this device's network key, so it is kept in a file only your account can read. It is sealed the next time the app starts with a keystore that answers.")}</p>}
     {replaced.length > 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Device {device} answers as a different device", { device: shortDevice(replaced[0]) })}</strong><span>{t("Something else now answers at its address, so this device refuses it and cannot sync with it. If you started over as a new vault on that device, this copy was left behind: put it away to join the new vault. If you did not, change nothing here.")}</span></div><button className="conflict-action" onClick={() => setLeaving(true)}>{t("Put this copy away…")}</button></div>}
     {members.map((member) => <div key={member.id} className="peer-row">
       <div className="device-icon"><Fingerprint size={18} /></div>
-      <div><strong>{member.thisDevice ? t("This device") : t("Device {device}", { device: shortDevice(member.id) })}</strong><span>{member.thisDevice ? shortDevice(member.id) : sync.replaced.includes(member.id) ? t("{address} · answers as a different device", { address: member.address ?? t("Its address") }) : member.address ?? t("Address not known yet")}{member.votes ? (onlyVoter && !member.thisDevice && !member.cutOff ? t(" · the only device that votes") : "") : t(" · does not vote")}</span>{addressLine(member) && <span className="peer-addresses">{addressLine(member)}</span>}{member.cutOff && <span className="peer-addresses cut-off-note">{member.thisDevice ? t("Cut off: a change no device signed took this device out of your devices, so it no longer takes part in their decisions.") : member.votes ? t("Cut off: a change no device signed took it out of your devices, so it cannot be removed, and what it signs is still trusted. To be rid of it, start over as a new vault.") : t("Cut off: a change no device signed took it out of your devices. The device that leads puts it back, if it has this version of the app; then it can be removed.")}</span>}</div>
+      <div><strong>{member.thisDevice ? t("This device") : t("Device {device}", { device: shortDevice(member.id) })}</strong><span>{member.thisDevice ? shortDevice(member.id) : sync.replaced.includes(member.id) ? t("{address} · answers as a different device", { address: member.address ?? t("Its address") }) : member.address ?? t("Address not known yet")}{member.votes ? (onlyVoter && !member.thisDevice && !member.cutOff ? t(" · the only device that votes") : "") : t(" · does not vote")}{member.pqReady === false ? t(" · classical key only") : ""}</span>{addressLine(member) && <span className="peer-addresses">{addressLine(member)}</span>}{member.cutOff && <span className="peer-addresses cut-off-note">{member.thisDevice ? t("Cut off: a change no device signed took this device out of your devices, so it no longer takes part in their decisions.") : member.votes ? t("Cut off: a change no device signed took it out of your devices, so it cannot be removed, and what it signs is still trusted. To be rid of it, start over as a new vault.") : t("Cut off: a change no device signed took it out of your devices. The device that leads puts it back, if it has this version of the app; then it can be removed.")}</span>}</div>
       {!member.thisDevice && !member.cutOff && !pending && !(member.votes && onlyVoter) && (removing === member.id
         ? <div className="form-actions"><button className="secondary" onClick={() => setRemoving(null)}>{t("Keep")}</button><button className="generate-button" onClick={() => { setRemoving(null); onRemove(member.id); }}>{t("Remove")}</button></div>
         : <button className="secondary" disabled={locked} onClick={() => setRemoving(member.id)}>{t("Remove…")}</button>)}
@@ -1227,6 +1250,22 @@ function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCan
     {removing && <p className="review-hint">{t("Removing a device moves the others to a new key that it never receives. It keeps what it already had, so change any passwords it could have seen. This cannot be undone.")}</p>}
     {pending && pending.kind === "enroll" && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{pending.cancelled ? t("Cancelling an enrollment") : t("Device {device} is joining", { device: shortDevice(pending.device) })}</strong><span>{pending.cancelled ? t("Your devices are undoing it.") : t("It becomes a member{suffix} once it has caught up. Until then no other device can be added or removed. If it never finishes, cancel it; it has received no key.", { suffix: pending.votes ? "" : t(" without a vote") })}</span></div>{!pending.cancelled && <button className="conflict-action" disabled={locked} onClick={onCancelEnrollment}>{t("Cancel enrollment")}</button>}</div>}
     {pending && pending.kind === "remove" && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Removing device {device}", { device: shortDevice(pending.device) })}</strong><span>{t("Waiting for the remaining devices. The new key takes effect only when they have all agreed; bring them online to finish.")}</span></div></div>}
+    <div className="version-card pq-card">
+      <div className="pq-head">
+        <div>
+          <strong>{t("Key epoch {epoch}", { epoch: devices.epoch })}</strong>
+          <span className="pq-status">{pqSummary}</span>
+        </div>
+        {!rotating && <button className="secondary" disabled={locked || Boolean(pending)} onClick={() => setRotating(true)}>{t("Rotate key…")}</button>}
+      </div>
+      {rotating && <>
+        <p className="review-hint">{t("Moves your vault to a new key epoch without removing any device. New changes use the new key, sealed with ML-KEM-768 + X25519 for every ready device. Earlier epochs stay readable.")}</p>
+        <div className="form-actions">
+          <button className="secondary" onClick={() => setRotating(false)}>{t("Cancel")}</button>
+          <button className="generate-button" disabled={locked || Boolean(pending)} onClick={() => { setRotating(false); onRotateKey(); }}>{t("Rotate key")}</button>
+        </div>
+      </>}
+    </div>
     <RelaySection relay={devices.relay} locked={locked} onChanged={onRelayChanged} onNotice={onNotice} />
     <p className="review-hint">{syncDetail(sync)}{sync.pending > 0 ? t(" · {count} waiting for unlock", { count: sync.pending }) : ""}</p>
     <p className="review-hint">{quorumHint(devices)}</p>

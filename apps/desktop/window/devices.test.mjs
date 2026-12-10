@@ -189,3 +189,29 @@ test("a device whose record of the vault's devices is gone says so and offers to
   await panel.getByLabel(/password/i).first().waitFor();
   assert.deepEqual(errors, []);
 });
+
+test("Devices shows post-quantum key status and rotates to a new key epoch without removing anyone", async () => {
+  const { page, errors } = await window.open("?devices&rotate-to-pq");
+  const panel = await openDevices(page);
+  const pqCard = panel.locator(".pq-card");
+  await pqCard.waitFor();
+  assert.match(await pqCard.textContent(), /Key epoch 1/);
+  assert.match(await pqCard.textContent(), /all devices are ready to rotate to ML-KEM-768 \+ X25519/);
+  await pqCard.getByRole("button", { name: "Rotate key…" }).click();
+  await pqCard.getByText(/without removing any device/).waitFor();
+  await pqCard.getByRole("button", { name: "Rotate key", exact: true }).click();
+  await toast(page).filter({ hasText: "Vault moved to key epoch 2" }).waitFor();
+  assert.match(await pqCard.textContent(), /Key epoch 2/);
+  assert.match(await pqCard.textContent(), /Post-quantum hybrid \(ML-KEM-768 \+ X25519\)/);
+  assert.deepEqual(errors, []);
+});
+
+test("Devices marks a peer without a registered post-quantum key", async () => {
+  const { page, errors } = await window.open("?devices&classical-pq");
+  const panel = await openDevices(page);
+  const rows = panel.locator(".peer-row");
+  await rows.nth(1).waitFor();
+  assert.match(await rows.nth(1).textContent(), /classical key only/);
+  assert.match(await panel.locator(".pq-card").textContent(), /Waiting for 1 device to register a post-quantum key/);
+  assert.deepEqual(errors, []);
+});

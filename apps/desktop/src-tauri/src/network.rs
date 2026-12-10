@@ -1544,6 +1544,9 @@ pub struct MemberInfo {
     /// without a vote is put back by a leader of this build once no change
     /// is pending.
     pub(crate) cut_off: bool,
+    /// Whether this device has registered a signed ML-KEM-768 recipient key
+    /// in the control plane (`OSK2` hybrid epoch envelopes).
+    pub(crate) pq_ready: bool,
 }
 
 #[derive(Serialize)]
@@ -1576,6 +1579,11 @@ pub struct DevicesInfo {
     pub(crate) pending: Option<PendingInfo>,
     /// The key epoch committed membership has reached.
     pub(crate) epoch: u64,
+    /// How the current epoch's key envelopes are sealed in the control plane:
+    /// `hybrid` (all `OSK2`, ML-KEM-768 + X25519), `classical` (at least one
+    /// `OSK1` envelope), `local` (no envelopes stored for this epoch yet), or
+    /// `none` (no control plane).
+    pub(crate) epoch_pq: &'static str,
     /// How many members must be reachable for any change.
     pub(crate) quorum: usize,
     /// For a device without a vault whose copy of one was put away: the
@@ -1644,6 +1652,7 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
         members: Vec::new(),
         pending: None,
         epoch: 0,
+        epoch_pq: "none",
         quorum: 0,
         reset_reason: note.as_ref().map(|(reason, _)| reason.name()),
         reset_archive: note.as_ref().map(|(_, archive)| archive.clone()),
@@ -1701,6 +1710,10 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
                 state.votes(device)
             },
             cut_off,
+            pq_ready: state
+                .enrolled_node(device)
+                .and_then(|node| node.pq_recipient_key.as_ref())
+                .is_some(),
         })
         .collect();
     let pending = state.pending.as_ref().map(|pending| PendingInfo {
@@ -1724,6 +1737,11 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
             address: running.relay.address().to_owned(),
             connected: running.relay.connected(),
         });
+    let epoch_pq = match state.epoch_has_only_hybrid_envelopes(state.epoch) {
+        Some(true) => "hybrid",
+        Some(false) => "classical",
+        None => "local",
+    };
     Ok(DevicesInfo {
         setup: if net.is_removed() { "removed" } else { "ready" },
         this_device: this_device.map(|device| hex(&device)),
@@ -1731,6 +1749,7 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
         members,
         pending,
         epoch: state.epoch,
+        epoch_pq,
         reset_archive: None,
         reset_reason: None,
         network_key,
@@ -1842,6 +1861,31 @@ pub async fn cancel_enrollment<R: Runtime>(app: AppHandle<R>) -> Result<(), Comm
         .map_err(network_error)?;
     let _ = app.emit("devices-changed", ());
     Ok(())
+}
+
+/// Rotates the vault to a fresh key epoch without removing any device,
+/// sealing the new epoch key to every enrolled member (with hybrid
+/// ML-KEM-768 + X25519 envelopes for every device that has registered its
+/// post-quantum recipient key).
+#[tauri::command]
+pub async fn rotate_vault_key<R: Runtime>(app: AppHandle<R>) -> Result<u64, CommandError> {
+    let control = member_control(&app).await?;
+    let request = {
+        let app_state = app.state::<AppState>();
+        let vault = app_state.vault.lock().await;
+        let vault = vault
+            .as_ref()
+            .filter(|vault| vault.is_unlocked())
+            .ok_or_else(locked)?;
+        control::rotation_request(vault, &control.node.state()).map_err(network_error)?
+    };
+    control::submit(&control.node, request)
+        .await
+        .map_err(network_error)?;
+    maintain(&app, &control).await;
+    let epoch = control.node.state().epoch;
+    let _ = app.emit("devices-changed", ());
+    Ok(epoch)
 }
 
 #[derive(Serialize)]

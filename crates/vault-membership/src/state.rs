@@ -293,6 +293,25 @@ impl ControlState {
             .map(|(epoch, signed)| (*epoch, signed))
     }
 
+    /// Whether every stored key envelope for `epoch` uses hybrid post-quantum
+    /// encryption (`OSK2`, ML-KEM-768 + X25519). Returns `None` when no
+    /// envelope is stored for `epoch` (for example, a single-device vault at
+    /// genesis epoch 1 whose key has never been transmitted in an envelope).
+    pub fn epoch_has_only_hybrid_envelopes(&self, epoch: u64) -> Option<bool> {
+        let mut saw_any = false;
+        for envelopes in self.envelopes.values() {
+            if let Some(bytes) = envelopes.get(&epoch) {
+                saw_any = true;
+                if !EpochKeyEnvelope::from_bytes(bytes)
+                    .is_ok_and(|envelope| envelope.is_hybrid_pq())
+                {
+                    return Some(false);
+                }
+            }
+        }
+        saw_any.then_some(true)
+    }
+
     /// [`Self::authority_digest`] of the state as it was when `device`'s
     /// enrollment was accepted as pending: what its inviter's grant names.
     pub fn enrollment_authority(&self, device: DeviceId) -> Option<[u8; 32]> {

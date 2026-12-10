@@ -68,6 +68,13 @@ button.history-note { width: 100%; text-align: left; cursor: pointer; }button.hi
 .record-tags .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .totp-row { display: flex; align-items: center; gap: 8px; }
 .totp-code { font-family: 'DM Mono', monospace; font-size: 14px; font-weight: 700; letter-spacing: .1em; color: #f0c47f; }
+.pq-card { gap: 8px; padding: 12px; }
+.pq-head { display: flex; align-items: center; gap: 10px; }
+.pq-head > div { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.pq-head strong { color: #e5dccd; font-size: 11px; }
+.pq-status { color: #a39b8e; font-size: 10px; line-height: 1.4; }
+.pq-card .review-hint { margin-top: 0; }
+.pq-card .form-actions { margin-top: 0; }
 .totp-ttl { font-family: 'DM Mono', monospace; font-size: 10px; color: #aca294; min-width: 24px; text-align: right; }
 .totp-ttl.low { color: #ebb09b; }
 .totp-bar { margin-top: 6px; height: 3px; width: 100%; border-radius: 999px; background: #2c2823; overflow: hidden; }

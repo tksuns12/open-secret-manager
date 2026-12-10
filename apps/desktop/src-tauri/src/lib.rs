@@ -1750,6 +1750,7 @@ pub fn run() {
             network::found_control_plane,
             network::remove_device,
             network::cancel_enrollment,
+            network::rotate_vault_key,
             network::recover_vault,
             network::put_unreadable_away,
             network::reset_device,

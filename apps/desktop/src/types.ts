@@ -356,6 +356,8 @@ export type MemberInfo = {
   votes: boolean;
   /** Its signed enrollment stands, but a membership change no device signed took it out of the membership: it is no member, so it cannot be removed, and its revisions are still taken as an author's. One without a vote is put back by a leader of this build once no change is pending. */
   cutOff: boolean;
+  /** Whether this device has registered a signed ML-KEM-768 recipient key in the control plane (`OSK2` hybrid envelopes). */
+  pqReady?: boolean;
 };
 
 /** A membership change the vault's devices have accepted but not finished. */
@@ -377,6 +379,8 @@ export type DevicesInfo = {
   members: MemberInfo[];
   pending?: PendingChange;
   epoch: number;
+  /** How the current epoch's key envelopes are sealed: `hybrid` (`OSK2`, ML-KEM-768 + X25519), `classical` (contains `OSK1`), `local` (no envelopes stored yet), or `none`. */
+  epochPq?: "none" | "local" | "hybrid" | "classical";
   /** How many of the devices that vote must be reachable for any change. */
   quorum: number;
   /** Set on a device without a vault whose copy of one was put away: the folder it was moved to. */
@@ -627,6 +631,8 @@ export type DesktopBridge = {
   foundControlPlane: () => Promise<void>;
   removeDevice: (device: string) => Promise<void>;
   cancelEnrollment: () => Promise<void>;
+  /** Rotates the vault to a fresh key epoch without removing any device, returning the new epoch number. */
+  rotateVaultKey: () => Promise<number>;
   /** Why the app could not start on this computer's files, or `null` when it started; asked before anything else. */
   startupProblem: () => Promise<string | null>;
   /** Why the vault file on this device cannot be opened, or `null` if there is none or it opens. */

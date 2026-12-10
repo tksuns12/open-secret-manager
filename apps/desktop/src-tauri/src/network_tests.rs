@@ -2458,3 +2458,69 @@ fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device
         network::shutdown(&c).await;
     });
 }
+
+#[test]
+fn rotate_vault_key_moves_devices_to_next_pq_epoch_without_removing_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let a_app = shell(&dir.path().join("a"));
+    let b_app = shell(&dir.path().join("b"));
+    let a_codes = record(&a_app, "pairing-code");
+    let a_finished = record(&a_app, "pairing-finished");
+    let (a, b) = (a_app.handle().clone(), b_app.handle().clone());
+
+    tauri::async_runtime::block_on(async move {
+        crate::create_vault(PASSWORD.into(), a.state(), a.clone())
+            .await
+            .unwrap();
+        let initial = until_devices(&a, "founder registers its PQ key", |info| {
+            info.setup == "ready"
+                && info.epoch == 1
+                && info.members.len() == 1
+                && info.members[0].pq_ready
+        })
+        .await;
+        assert_eq!(initial.epoch_pq, "local");
+
+        // Pair B as a voting member; both devices now hold registered ML-KEM-768 keys
+        // and B received epoch 1 in a hybrid OSK2 envelope.
+        pair(&a, &a_codes, &a_finished, 0, &b, Some("joiner password")).await;
+        let paired = until_devices(&a, "both devices are PQ ready", |info| {
+            info.members.len() == 2
+                && info.pending.is_none()
+                && info.members.iter().all(|member| member.pq_ready)
+        })
+        .await;
+        assert_eq!(paired.epoch, 1);
+        assert_eq!(paired.epoch_pq, "hybrid");
+
+        // Rotating while locked is refused.
+        crate::lock_vault(a.state()).await.unwrap();
+        let refused = network::rotate_vault_key(a.clone()).await.unwrap_err();
+        assert_eq!(refused.code, "locked");
+        crate::unlock_vault(PASSWORD.into(), a.state(), a.clone())
+            .await
+            .unwrap();
+
+        // Rotating while unlocked advances both devices to epoch 2 without
+        // removing anyone, and seals epoch 2 strictly with hybrid OSK2 envelopes.
+        let rotated_epoch = network::rotate_vault_key(a.clone()).await.unwrap();
+        assert_eq!(rotated_epoch, 2);
+        assert_eq!(current_epoch(&a).await, 2);
+        for app in [&a, &b] {
+            let info = until_devices(app, "reaches epoch 2 with hybrid envelopes", |info| {
+                info.epoch == 2 && info.epoch_pq == "hybrid" && info.members.len() == 2
+            })
+            .await;
+            assert!(info.members.iter().all(|member| member.pq_ready));
+        }
+
+        // An entry created under the new epoch syncs and decrypts on B.
+        put(&a, "After PQ rotation").await;
+        let _ = network::sync_now(a.clone()).await;
+        eventually(&b, &["After PQ rotation"]).await;
+        assert_eq!(current_epoch(&b).await, 2);
+
+        network::shutdown(&b).await;
+        network::shutdown(&a).await;
+    });
+}
