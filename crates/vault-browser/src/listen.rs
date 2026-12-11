@@ -2,8 +2,8 @@ use std::{io, time::Duration};
 
 use osm_browser_link::{
     frame::{self, Body, Prefix},
-    Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey, ForwardedSignup, Refusal,
-    Response, Waiting,
+    Caller, Ceremony, Failure, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey,
+    ForwardedSignup, Refusal, Request, Response, Waiting,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -79,8 +79,59 @@ pub(crate) async fn converse(mut stream: impl AsyncRead + AsyncWrite + Unpin, de
     } else {
         return;
     };
+    converse_asked(stream, caller, None, asked, desk).await;
+}
+
+/// Serves one Track 1 remote browser request arriving over an authenticated
+/// pinned mutual TLS 1.3 stream (`b'B'`).
+///
+/// Unlike the local native-messaging socket, the caller identity (`caller` and
+/// `browser_label`) is supplied directly by the TLS peer-pin table
+/// (`BrowserRegistry`) rather than read from the wire. The stream carries one
+/// bare `osm-browser-link` [`Request`] frame (`Prefix::Socket`), followed by
+/// `Response::Waiting` keepalives and the final decision [`Response`]. Closing
+/// the stream withdraws the pending request immediately.
+pub async fn serve_remote(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    caller: Caller,
+    browser_label: Option<String>,
+    desk: &Desk,
+) {
+    let config = desk.config;
+    let Ok(Ok(body)) = timeout(config.exchange_within, read_frame(&mut stream)).await else {
+        return;
+    };
+    let asked = match Request::read(&body) {
+        Ok(Request::FillRequest(request)) => Asked::Login(request),
+        Ok(Request::SignupRequest(signup)) => Asked::Signup(signup),
+        Ok(Request::CardRequest(card)) => Asked::Card(card),
+        Ok(Request::IdentityRequest(identity)) => Asked::Identity(identity),
+        Ok(Request::PasskeyCreate(passkey)) => Asked::Passkey(Ceremony::Create, passkey),
+        Ok(Request::PasskeyGet(passkey)) => Asked::Passkey(Ceremony::Get, passkey),
+        Ok(Request::Cancel(_)) => {
+            let refusal = Response::Error(Failure::unnamed(Refusal::InvalidMessage));
+            let _ = write_frame(&mut stream, &refusal, config.exchange_within).await;
+            return;
+        }
+        Err(failure) => {
+            let refusal = Response::Error(failure);
+            let _ = write_frame(&mut stream, &refusal, config.exchange_within).await;
+            return;
+        }
+    };
+    converse_asked(stream, caller, browser_label, asked, desk).await;
+}
+
+async fn converse_asked(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    caller: Caller,
+    browser_label: Option<String>,
+    asked: Asked,
+    desk: &Desk,
+) {
+    let config = desk.config;
     let request_id = asked.request_id().to_owned();
-    let (ticket, deadline, mut answered) = match desk.submit(caller, asked) {
+    let (ticket, deadline, mut answered) = match desk.submit(caller, browser_label, asked) {
         Ok(taken) => taken,
         Err(failure) => {
             let refusal = Response::Error(failure);

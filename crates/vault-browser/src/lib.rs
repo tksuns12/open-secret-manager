@@ -23,4 +23,4 @@ pub use desk::{
     CardChoices, Choices, Config, Desk, HoldsPasskey, IdentityChoices, PasskeyChoices, Refused,
     SignUpChoices,
 };
-pub use listen::{bind, serve, Bound};
+pub use listen::{bind, serve, serve_remote, Bound};

@@ -54,6 +54,10 @@ pub struct Choices {
     pub origin: String,
     /// The kind of browser the request came from.
     pub browser: &'static str,
+    /// For a Track 1 remote paired browser over `osm-relay`: the owner-chosen
+    /// label recorded when the browser was paired. `None` for local native-host
+    /// requests.
+    pub browser_label: Option<String>,
     /// How long the owner still has.
     pub seconds_left: u64,
     /// The unlock the logins were listed under. `None` while the vault is
@@ -335,6 +339,7 @@ impl Desk {
             request_id: pending.asked.request_id().to_owned(),
             origin: pending.origin.to_string(),
             browser: pending.caller.browser(),
+            browser_label: pending.browser_label.clone(),
             seconds_left: pending.deadline.saturating_duration_since(now).as_secs(),
             session,
             logins,
@@ -1116,6 +1121,7 @@ impl Desk {
     pub(crate) fn submit(
         &self,
         caller: Caller,
+        browser_label: Option<String>,
         asked: Asked,
     ) -> Result<(u64, Instant, oneshot::Receiver<Response>), Failure> {
         let request_id = asked.request_id().to_owned();
@@ -1202,20 +1208,24 @@ impl Desk {
                 }
             }
         }
-        let (ticket, deadline) = match state.broker.submit(caller, asked, now) {
-            Ok(pending) => (pending.ticket, pending.deadline),
-            Err(code) => {
-                drop(state);
-                if from_page.is_some() {
-                    self.announce();
+        let (ticket, deadline) =
+            match state
+                .broker
+                .submit_with_label(caller, browser_label, asked, now)
+            {
+                Ok(pending) => (pending.ticket, pending.deadline),
+                Err(code) => {
+                    drop(state);
+                    if from_page.is_some() {
+                        self.announce();
+                    }
+                    // An ID that is not a plain one is not repeated back.
+                    return Err(match code {
+                        Refusal::InvalidMessage => Failure::unnamed(Refusal::InvalidMessage),
+                        code => Failure::new(&request_id, code),
+                    });
                 }
-                // An ID that is not a plain one is not repeated back.
-                return Err(match code {
-                    Refusal::InvalidMessage => Failure::unnamed(Refusal::InvalidMessage),
-                    code => Failure::new(&request_id, code),
-                });
-            }
-        };
+            };
         let (answer, answered) = oneshot::channel();
         // A request whose time ran out just now may not have been told yet.
         if let Some((_, expired, answer)) = state.answer.replace((ticket, request_id, answer)) {

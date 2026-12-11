@@ -174,18 +174,55 @@ pub(crate) const RESERVED_IDS: [&str; 3] = [BACKUPS_ID, RELAY_ID, CONTROL_ID];
 
 /// Longest relay code the vault keeps.
 const MAX_RELAY_CODE: usize = 1024;
+/// Longest relay WebSocket URL the vault keeps (`wss://.../osm-relay`).
+const MAX_RELAY_WS_URL: usize = 256;
 
 /// What a note of the vault's relay holds.
+///
+/// `ws_url` is omitted when unset so older builds (`<= 0.3.1`) see the exact
+/// original JSON shape and ignore `ws_url` when present.
 #[derive(Serialize, Deserialize)]
 struct RelaySetting {
     saved_at: u64,
     relay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ws_url: Option<String>,
 }
 
 impl Drop for RelaySetting {
     fn drop(&mut self) {
         self.relay.zeroize();
+        self.ws_url.zeroize();
     }
+}
+
+fn is_valid_relay_ws_url(url: &str) -> bool {
+    if url.is_empty()
+        || url.len() > MAX_RELAY_WS_URL
+        || url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || url.contains('?')
+        || url.contains('#')
+        || url.contains('@')
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_suffix("/osm-relay") else {
+        return false;
+    };
+    if let Some(authority) = rest.strip_prefix("wss://") {
+        return !authority.is_empty() && !authority.contains('/');
+    }
+    if let Some(authority) = rest.strip_prefix("ws://") {
+        // Plain `ws://` is permitted only on explicit loopback host+port for
+        // local development and automated tests.
+        if let Some(port) = authority
+            .strip_prefix("127.0.0.1:")
+            .or_else(|| authority.strip_prefix("[::1]:"))
+        {
+            return port.parse::<u16>().is_ok_and(|p| p != 0);
+        }
+    }
+    false
 }
 /// Upper bounds on held revisions awaiting owner review.
 const MAX_QUARANTINE: i64 = 10_000;
@@ -2031,12 +2068,36 @@ impl Vault {
     /// or, with `None`, keeps that they use none (see [`RELAY_ID`]). The
     /// vault does not read the code: the devices do.
     pub fn set_relay(&mut self, code: Option<&str>) -> Result<RevisionInfo> {
+        self.set_relay_with_ws(code, None)
+    }
+
+    /// Keeps `code` and an optional browser-facing WebSocket URL
+    /// (`wss://<host>/osm-relay`) in the vault's `osm-relay` note. Setting
+    /// `ws_url` without `code` is refused.
+    pub fn set_relay_with_ws(
+        &mut self,
+        code: Option<&str>,
+        ws_url: Option<&str>,
+    ) -> Result<RevisionInfo> {
         if code.is_some_and(|code| code.is_empty() || code.len() > MAX_RELAY_CODE) {
             return Err(Error::InvalidItem("that is not a relay code".into()));
+        }
+        if code.is_none() && ws_url.is_some() {
+            return Err(Error::InvalidItem(
+                "cannot set a relay WebSocket URL without a relay code".into(),
+            ));
+        }
+        if let Some(url) = ws_url {
+            if !is_valid_relay_ws_url(url) {
+                return Err(Error::InvalidItem(
+                    "that is not a valid relay WebSocket URL".into(),
+                ));
+            }
         }
         let plaintext = to_zeroizing_json_vec(&RelaySetting {
             saved_at: now(),
             relay: code.map(str::to_owned),
+            ws_url: ws_url.map(str::to_owned),
         })?;
         self.note(RELAY_ID, &plaintext)
     }
@@ -2052,9 +2113,7 @@ impl Vault {
             .is_empty())
     }
 
-    /// The code of the relay the vault's devices use, as last set in the
-    /// active head set; `None` if none was set, or it was taken away.
-    pub fn relay(&self) -> Result<Option<Zeroizing<String>>> {
+    fn latest_relay_setting(&self) -> Result<Option<RelaySetting>> {
         let mut latest: Option<RelaySetting> = None;
         for (setting, _) in self.active_notes(RELAY_ID, |plaintext, _| {
             serde_json::from_slice::<RelaySetting>(plaintext).ok()
@@ -2067,9 +2126,26 @@ impl Vault {
                 latest = Some(setting);
             }
         }
-        Ok(latest
+        Ok(latest)
+    }
+
+    /// The code of the relay the vault's devices use, as last set in the
+    /// active head set; `None` if none was set, or it was taken away.
+    pub fn relay(&self) -> Result<Option<Zeroizing<String>>> {
+        Ok(self
+            .latest_relay_setting()?
             .and_then(|mut setting| setting.relay.take())
             .map(Zeroizing::new))
+    }
+
+    /// The optional browser-facing WebSocket URL (`wss://<host>/osm-relay`)
+    /// recorded alongside the vault's relay code.
+    pub fn relay_ws_url(&self) -> Result<Option<String>> {
+        Ok(self
+            .latest_relay_setting()?
+            .filter(|setting| setting.relay.is_some())
+            .and_then(|mut setting| setting.ws_url.take())
+            .filter(|url| is_valid_relay_ws_url(url)))
     }
 
     /// Writes a note of the vault's own under the reserved `id`: a deletion

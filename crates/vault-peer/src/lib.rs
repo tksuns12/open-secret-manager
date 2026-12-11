@@ -13,6 +13,7 @@
 //! that committed state. The control plane's own messages and sync between
 //! members travel over the same pinned TLS ([`MemberEndpoint`]).
 
+pub mod browser;
 pub mod control;
 mod error;
 mod keystore;
@@ -33,6 +34,10 @@ pub mod wire;
 #[doc(hidden)]
 pub mod fuzzing;
 
+pub use browser::{
+    serve_browser_fills, BrowserPairingListener, BrowserPeerStore, BrowserRegistry,
+    IncomingBrowserPair, PairedBrowser, MAX_PAIRED_BROWSERS,
+};
 pub use control::Voting;
 pub use error::{Error, Result};
 pub use keystore::{Keystore, KeystoreError, MemoryKeystore, NoKeystore};
@@ -42,6 +47,7 @@ pub use members::{
     Incoming, MemberContact, MemberEndpoint, MemberSync, MAX_CONTACTS, MAX_OWN_ADDRESSES,
     MEMBER_PROTOCOL_VERSION,
 };
+pub use osm_peer_tls::{BrowserKind, BrowserLinkCode};
 pub use pairing::{
     approve_enrollment, invite, invite_through_relay, review_commit, EnrollmentGrant, Invitation,
     JoinChallenge, JoinCommit, JoinCommitV2, JoinRequest, JoinReveal, JoinReview, Joiner,

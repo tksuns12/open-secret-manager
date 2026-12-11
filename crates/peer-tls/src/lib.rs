@@ -5,6 +5,7 @@
 //! TLS 1.3 transport while keeping `unsafe_code = "forbid"` and adding zero
 //! C/assembly dependencies.
 
+pub mod browser;
 pub mod provider;
 pub mod sans_io;
 
@@ -38,13 +39,21 @@ use zeroize::Zeroizing;
 
 use crate::provider::{encode_ed25519_pkcs8_v1, parse_ed25519_pkcs8, Ed25519SigningKey};
 
+pub use crate::browser::{
+    browser_pair_sas_code, is_valid_browser_label, is_valid_relay_ws_url, BrowserKind,
+    BrowserLinkCode, BrowserPairChallenge, BrowserPairDecision, BrowserPairHello,
+    BROWSER_LINK_PREFIX, BROWSER_PAIR_SUB_OPENING, BROWSER_PAIR_VERSION,
+    MAX_BROWSER_JSON_FRAME_BYTES, MAX_BROWSER_LABEL_LEN, MAX_BROWSER_LINK_CODE_LEN,
+    MAX_BROWSER_LINK_TTL_SECS, MAX_BROWSER_PAIR_FRAME_BYTES, MAX_BROWSER_WS_URL_LEN,
+};
 pub use crate::provider::{
     pure_rust_classical_provider, pure_rust_provider, X25519, X25519_MLKEM768,
 };
 pub use crate::sans_io::{
-    decode_body_within, encode_frame_within, FrameDecoder, FromRelay, PinnedTlsStream, StepOutput,
-    ToRelay, BROWSER_FILL_OPENING, MAX_FRAME_BYTES, MAX_PREAUTH_FRAME_BYTES, MAX_RELAY_FRAME_BYTES,
-    PAIRING_OPENING, RELAY_CONTROL, RELAY_JOIN, RELAY_PROTOCOL_VERSION,
+    decode_body_within, encode_frame_within, encode_raw_frame_within, FrameDecoder, FromRelay,
+    PinnedTlsStream, StepOutput, ToRelay, BROWSER_FILL_OPENING, MAX_FRAME_BYTES,
+    MAX_PREAUTH_FRAME_BYTES, MAX_RELAY_FRAME_BYTES, PAIRING_OPENING, RELAY_CONTROL, RELAY_JOIN,
+    RELAY_PROTOCOL_VERSION,
 };
 
 #[derive(Debug, thiserror::Error)]

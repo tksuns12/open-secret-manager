@@ -48,6 +48,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -62,6 +63,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
+ "zeroize",
 ]
 
 [[package]]
@@ -2133,9 +2135,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2157,6 +2161,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -3904,6 +3909,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "osm-peer-tls"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64ct",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
+ "libcrux-ml-kem",
+ "postcard",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "osm-unix-peer-cred"
 version = "0.1.0"
 dependencies = [
@@ -3972,6 +3999,7 @@ dependencies = [
  "getrandom 0.3.4",
  "if-addrs",
  "libcrux-ml-kem",
+ "osm-peer-tls",
  "osm-vault-core",
  "osm-vault-membership",
  "osm-vault-sync",
@@ -4286,6 +4314,7 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -4873,6 +4902,7 @@ version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96"
 dependencies = [
+ "web-time",
  "zeroize",
 ]
 

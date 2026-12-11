@@ -10,10 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use osm_peer_tls::{
-    client_config, decode_body_within, encode_frame_within, server_config, ClientPinPolicy,
-    FrameDecoder, FromRelay, PinnedTlsStream, StepOutput, ToRelay, TransportCert,
-    BROWSER_FILL_OPENING, MAX_RELAY_FRAME_BYTES, PAIRING_OPENING, RELAY_CONTROL, RELAY_JOIN,
-    RELAY_PROTOCOL_VERSION,
+    browser_pair_sas_code, client_config, decode_body_within, encode_frame_within,
+    encode_raw_frame_within, server_config, BrowserKind, BrowserLinkCode, BrowserPairChallenge,
+    BrowserPairDecision, BrowserPairHello, ClientPinPolicy, FrameDecoder, FromRelay,
+    PinnedTlsStream, StepOutput, ToRelay, TransportCert, BROWSER_FILL_OPENING,
+    BROWSER_PAIR_SUB_OPENING, BROWSER_PAIR_VERSION, MAX_BROWSER_JSON_FRAME_BYTES,
+    MAX_BROWSER_PAIR_FRAME_BYTES, MAX_RELAY_FRAME_BYTES, PAIRING_OPENING, RELAY_CONTROL,
+    RELAY_JOIN, RELAY_PROTOCOL_VERSION,
 };
 use rustls::time_provider::TimeProvider;
 use rustls::NamedGroup;
@@ -400,6 +403,177 @@ pub fn pairing_opening_byte() -> u8 {
 #[wasm_bindgen]
 pub fn browser_fill_opening_byte() -> u8 {
     BROWSER_FILL_OPENING
+}
+
+#[wasm_bindgen]
+pub fn browser_pair_sub_opening_byte() -> u8 {
+    BROWSER_PAIR_SUB_OPENING
+}
+
+/// Decoded `OSM-BROWSER1-...` pairing code for linking a thin browser
+/// extension to a phone or desktop over `osm-relay`.
+#[wasm_bindgen]
+pub struct WasmBrowserLinkCode {
+    inner: BrowserLinkCode,
+}
+
+#[wasm_bindgen]
+impl WasmBrowserLinkCode {
+    pub fn parse(text: &str) -> Result<WasmBrowserLinkCode, JsError> {
+        let inner = BrowserLinkCode::decode(text).map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    pub fn device_pin(&self) -> Vec<u8> {
+        self.inner.device_pin.to_vec()
+    }
+
+    pub fn pair_token(&self) -> Vec<u8> {
+        self.inner.pair_token.to_vec()
+    }
+
+    pub fn relay_ws_url(&self) -> String {
+        self.inner.relay_ws_url.clone()
+    }
+
+    pub fn relay_pin(&self) -> Vec<u8> {
+        self.inner.relay_pin.to_vec()
+    }
+
+    pub fn relay_token(&self) -> Vec<u8> {
+        self.inner.relay_token.to_vec()
+    }
+
+    pub fn expires_at(&self) -> f64 {
+        self.inner.expires_at as f64
+    }
+}
+
+/// Decoded `BrowserPairChallenge` sent by the approving phone/desktop.
+#[wasm_bindgen]
+pub struct WasmBrowserPairChallenge {
+    device_nonce: [u8; 32],
+    device_label: String,
+}
+
+#[wasm_bindgen]
+impl WasmBrowserPairChallenge {
+    pub fn device_nonce(&self) -> Vec<u8> {
+        self.device_nonce.to_vec()
+    }
+
+    pub fn device_label(&self) -> String {
+        self.device_label.clone()
+    }
+}
+
+/// Encodes `BrowserPairHello` as a length-prefixed canonical postcard frame.
+#[wasm_bindgen]
+pub fn encode_browser_pair_hello(
+    pair_token: &[u8],
+    browser_kind: &str,
+    label: &str,
+    browser_nonce: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let pair_token = Zeroizing::new(to_array_32(pair_token, "pair_token")?);
+    let browser_nonce = to_array_32(browser_nonce, "browser_nonce")?;
+    let browser_kind = BrowserKind::parse(browser_kind)
+        .ok_or_else(|| JsError::new("browser_kind must be 'chromium' or 'firefox'"))?;
+    let hello = BrowserPairHello {
+        version: BROWSER_PAIR_VERSION,
+        pair_token: *pair_token,
+        browser_kind,
+        label: label.trim().to_owned(),
+        browser_nonce,
+    };
+    hello.check().map_err(|e| JsError::new(&e.to_string()))?;
+    encode_frame_within(&hello, MAX_BROWSER_PAIR_FRAME_BYTES)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Decodes a `BrowserPairChallenge` postcard frame body.
+#[wasm_bindgen]
+pub fn decode_browser_pair_challenge(body: &[u8]) -> Result<WasmBrowserPairChallenge, JsError> {
+    let msg: BrowserPairChallenge = decode_body_within(body, MAX_BROWSER_PAIR_FRAME_BYTES)
+        .map_err(|e| JsError::new(&e.to_string()))?;
+    msg.check().map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(WasmBrowserPairChallenge {
+        device_nonce: msg.device_nonce,
+        device_label: msg.device_label,
+    })
+}
+
+/// Decodes a `BrowserPairDecision` postcard frame body (`"approved"` or
+/// `"declined"`).
+#[wasm_bindgen]
+pub fn decode_browser_pair_decision(body: &[u8]) -> Result<String, JsError> {
+    let msg: BrowserPairDecision = decode_body_within(body, MAX_BROWSER_PAIR_FRAME_BYTES)
+        .map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(match msg {
+        BrowserPairDecision::Approved => "approved".to_owned(),
+        BrowserPairDecision::Declined => "declined".to_owned(),
+    })
+}
+
+/// Derives the 6-digit SAS comparison code bound to both TLS pins, the
+/// pairing token, and both nonces.
+#[wasm_bindgen]
+pub fn derive_browser_pair_sas(
+    device_pin: &[u8],
+    browser_pin: &[u8],
+    pair_token: &[u8],
+    device_nonce: &[u8],
+    browser_nonce: &[u8],
+) -> Result<String, JsError> {
+    let device_pin = to_array_32(device_pin, "device_pin")?;
+    let browser_pin = to_array_32(browser_pin, "browser_pin")?;
+    let pair_token = Zeroizing::new(to_array_32(pair_token, "pair_token")?);
+    let device_nonce = to_array_32(device_nonce, "device_nonce")?;
+    let browser_nonce = to_array_32(browser_nonce, "browser_nonce")?;
+    Ok(browser_pair_sas_code(
+        &device_pin,
+        &browser_pin,
+        &pair_token,
+        &device_nonce,
+        &browser_nonce,
+    ))
+}
+
+/// Encodes a raw UTF-8 JSON payload as a 4-byte big-endian length-prefixed
+/// frame (matching `osm_browser_link::frame::Prefix::Socket`, max 64 KiB).
+#[wasm_bindgen]
+pub fn encode_socket_frame(payload: &[u8]) -> Result<Vec<u8>, JsError> {
+    encode_raw_frame_within(payload, MAX_BROWSER_JSON_FRAME_BYTES)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Bounded streaming decoder for 4-byte big-endian frames (used for Track 1
+/// browser pairing frames and `osm-browser-link` JSON response frames).
+#[wasm_bindgen]
+pub struct WasmFrameDecoder {
+    inner: FrameDecoder,
+}
+
+#[wasm_bindgen]
+impl WasmFrameDecoder {
+    #[wasm_bindgen(constructor)]
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            inner: FrameDecoder::new(max_bytes.min(MAX_BROWSER_JSON_FRAME_BYTES)),
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        self.inner
+            .push(bytes)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, JsError> {
+        self.inner
+            .next_body()
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
 }
 
 /// Current linear memory size in bytes (on `wasm32`, 64 KiB per page).

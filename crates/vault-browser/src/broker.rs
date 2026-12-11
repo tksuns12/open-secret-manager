@@ -81,6 +81,9 @@ pub(crate) struct Pending {
     /// Names this request to the connection that brought it.
     pub ticket: u64,
     pub caller: Caller,
+    /// Optional label for a remote paired browser (e.g. `"Work Chrome"`).
+    /// `None` for local native-messaging host requests.
+    pub browser_label: Option<String>,
     pub asked: Asked,
     /// The page's origin, as checked.
     pub origin: Origin,
@@ -133,9 +136,20 @@ impl Broker {
     /// Takes a request in to wait for the owner, or says why not. The host
     /// checked it already; it is checked again here because the socket can
     /// be reached by any program of this account.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn submit(
         &mut self,
         caller: Caller,
+        asked: Asked,
+        now: Instant,
+    ) -> Result<&Pending, Refusal> {
+        self.submit_with_label(caller, None, asked, now)
+    }
+
+    pub fn submit_with_label(
+        &mut self,
+        caller: Caller,
+        browser_label: Option<String>,
         asked: Asked,
         now: Instant,
     ) -> Result<&Pending, Refusal> {
@@ -154,6 +168,7 @@ impl Broker {
         Ok(self.pending.insert(Pending {
             ticket: self.tickets,
             caller,
+            browser_label,
             asked,
             origin,
             deadline: now + self.limit,

@@ -489,6 +489,58 @@ fn the_relay_set_on_one_device_is_the_vaults_on_every_device_and_is_no_item() {
 }
 
 #[test]
+fn relay_ws_url_syncs_and_validates_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, mut b, _, _) = two_copies(dir.path());
+    assert_eq!(a.relay_ws_url().unwrap(), None);
+
+    let with_ws = a
+        .set_relay_with_ws(
+            Some("OSM-RELAY1-with-ws"),
+            Some("wss://relay.example/osm-relay"),
+        )
+        .unwrap();
+    assert_eq!(
+        a.relay_ws_url().unwrap().as_deref(),
+        Some("wss://relay.example/osm-relay")
+    );
+    b.apply_encrypted_revision(wire(&a, &with_ws.revision))
+        .unwrap();
+    assert_eq!(
+        b.relay().unwrap().as_deref().map(String::as_str),
+        Some("OSM-RELAY1-with-ws")
+    );
+    assert_eq!(
+        b.relay_ws_url().unwrap().as_deref(),
+        Some("wss://relay.example/osm-relay")
+    );
+
+    // Rejects non-wss URLs, wrong paths, query strings, or ws_url without a relay code.
+    assert!(a
+        .set_relay_with_ws(None, Some("wss://relay.example/osm-relay"))
+        .is_err());
+    assert!(a
+        .set_relay_with_ws(Some("OSM-RELAY1-x"), Some("ws://relay.example/osm-relay"))
+        .is_err());
+    assert!(a
+        .set_relay_with_ws(Some("OSM-RELAY1-x"), Some("wss://relay.example/other"))
+        .is_err());
+    assert!(a
+        .set_relay_with_ws(
+            Some("OSM-RELAY1-x"),
+            Some("wss://relay.example/osm-relay?q=1")
+        )
+        .is_err());
+    assert!(a
+        .set_relay_with_ws(Some("OSM-RELAY1-x"), Some("ws://127.0.0.1:47831/osm-relay"))
+        .is_ok());
+
+    let cleared = a.set_relay(None).unwrap();
+    assert_eq!(a.relay_ws_url().unwrap(), None);
+    let _ = cleared;
+}
+
+#[test]
 fn concurrent_connections_cannot_overwrite_one_head() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("vault.db");

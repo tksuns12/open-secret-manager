@@ -189,6 +189,22 @@ fn map_rustls_error(error: rustls::Error) -> Error {
     }
 }
 
+/// Encodes a raw byte payload (such as an `osm-browser-link` UTF-8 JSON
+/// message) with a 4-byte big-endian length prefix (`Prefix::Socket`),
+/// rejecting empty or oversized payloads.
+pub fn encode_raw_frame_within(body: &[u8], max_body: usize) -> Result<Vec<u8>> {
+    if body.is_empty() {
+        return Err(Error::MalformedFrame);
+    }
+    if body.len() > max_body || body.len() > MAX_FRAME_BYTES {
+        return Err(Error::FrameTooLarge);
+    }
+    let mut frame = Vec::with_capacity(LENGTH_PREFIX + body.len());
+    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    frame.extend_from_slice(body);
+    Ok(frame)
+}
+
 /// Encodes `message` as a 4-byte big-endian length prefix plus canonical
 /// postcard body, enforcing `max_body`.
 pub fn encode_frame_within(message: &impl Serialize, max_body: usize) -> Result<Vec<u8>> {
@@ -277,5 +293,11 @@ impl FrameDecoder {
     fn declared_length(&self) -> Option<usize> {
         let prefix: [u8; LENGTH_PREFIX] = self.buffer.get(..LENGTH_PREFIX)?.try_into().ok()?;
         Some(u32::from_be_bytes(prefix) as usize)
+    }
+}
+
+impl Drop for FrameDecoder {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.buffer);
     }
 }

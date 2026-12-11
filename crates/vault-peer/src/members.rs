@@ -77,6 +77,10 @@ use crate::{
 /// What a joiner's connection through the relay opens with, before its TLS:
 /// the sign for the owner's open invitation, not a member.
 pub(crate) const PAIRING_OPENING: u8 = b'P';
+/// Opening byte on a relayed connection for Track 1 thin browser extensions
+/// (paired fills: `b'B' || 0x16`; new browser pairing: `b'B' || b'P' || 0x16`).
+pub(crate) const BROWSER_OPENING: u8 = osm_peer_tls::BROWSER_FILL_OPENING;
+pub(crate) const BROWSER_PAIR_SUB_OPENING: u8 = osm_peer_tls::BROWSER_PAIR_SUB_OPENING;
 
 /// How long a dial waits on a device's addresses before trying the relay
 /// as well.
@@ -656,6 +660,11 @@ struct Inner {
     /// Where a pairing that came through the relay goes: the listener of an
     /// open invitation. None while no invitation is open.
     pairing: Mutex<Option<mpsc::Sender<TcpStream>>>,
+    /// Where a Track 1 browser pairing (`b'B' || b'P'`) goes while "Link a
+    /// browser" is open on this device. None otherwise.
+    browser_pairing: Mutex<Option<mpsc::Sender<TcpStream>>>,
+    /// Where paired Track 1 browser fill streams (`b'B' || 0x16`) go.
+    browser_fill: Mutex<Option<mpsc::Sender<TcpStream>>>,
     /// The addresses this device names for itself, if set rather than read
     /// from its network interfaces.
     own_addresses: Mutex<Option<Vec<String>>>,
@@ -691,6 +700,8 @@ impl MemberEndpoint {
                 removed_notices: Arc::new(Semaphore::new(MAX_REMOVED_NOTICES)),
                 relay: Mutex::new(None),
                 pairing: Mutex::new(None),
+                browser_pairing: Mutex::new(None),
+                browser_fill: Mutex::new(None),
                 own_addresses: Mutex::new(None),
             }),
         })
@@ -745,6 +756,71 @@ impl MemberEndpoint {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .filter(|sink| !sink.is_closed())
+    }
+
+    /// Passes Track 1 browser pairings (`b'B' || b'P'`) through the relay to
+    /// `sink` while a browser pairing window is open.
+    pub(crate) fn set_browser_pairing_sink(&self, sink: Option<mpsc::Sender<TcpStream>>) {
+        *self
+            .inner
+            .browser_pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
+    }
+
+    pub(crate) fn clear_browser_pairing_sink(&self, sink: &mpsc::Sender<TcpStream>) {
+        let mut slot = self
+            .inner
+            .browser_pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.as_ref().is_some_and(|held| held.same_channel(sink)) {
+            *slot = None;
+        }
+    }
+
+    fn browser_pairing_sink(&self) -> Option<mpsc::Sender<TcpStream>> {
+        self.inner
+            .browser_pairing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .filter(|sink| !sink.is_closed())
+    }
+
+    /// Passes paired Track 1 browser fill streams (`b'B' || 0x16`) through the
+    /// relay to `sink`.
+    pub(crate) fn set_browser_fill_sink(&self, sink: Option<mpsc::Sender<TcpStream>>) {
+        *self
+            .inner
+            .browser_fill
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
+    }
+
+    pub(crate) fn clear_browser_fill_sink(&self, sink: &mpsc::Sender<TcpStream>) {
+        let mut slot = self
+            .inner
+            .browser_fill
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.as_ref().is_some_and(|held| held.same_channel(sink)) {
+            *slot = None;
+        }
+    }
+
+    fn browser_fill_sink(&self) -> Option<mpsc::Sender<TcpStream>> {
+        self.inner
+            .browser_fill
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .filter(|sink| !sink.is_closed())
+    }
+
+    /// This device's TLS transport identity (certificate + private key).
+    pub(crate) fn transport_identity(&self) -> TransportIdentity {
+        self.inner.identity.clone()
     }
 
     /// The relay this device uses, if any.
@@ -1560,6 +1636,38 @@ pub async fn serve_relayed(
                     // Taken only while an invitation is open.
                     if let (true, Some(sink)) = (consumed, endpoint.pairing_sink()) {
                         let _ = sink.try_send(tcp);
+                    }
+                }
+                Ok(Ok(1)) if first[0] == BROWSER_OPENING => {
+                    let consumed = with_timeout(HANDSHAKE_TIMEOUT, tcp.read_exact(&mut first))
+                        .await
+                        .is_ok_and(|res| res.is_ok());
+                    if !consumed {
+                        drop(preauth_permit);
+                        return;
+                    }
+                    let mut second = [0u8; 1];
+                    let next = with_timeout(HANDSHAKE_TIMEOUT, tcp.peek(&mut second)).await;
+                    drop(preauth_permit);
+                    match next {
+                        Ok(Ok(1)) if second[0] == BROWSER_PAIR_SUB_OPENING => {
+                            let consumed_sub =
+                                with_timeout(HANDSHAKE_TIMEOUT, tcp.read_exact(&mut second))
+                                    .await
+                                    .is_ok_and(|res| res.is_ok());
+                            if let (true, Some(sink)) =
+                                (consumed_sub, endpoint.browser_pairing_sink())
+                            {
+                                let _ = sink.try_send(tcp);
+                            }
+                        }
+                        Ok(Ok(1)) if second[0] == 0x16 => {
+                            // Keep 0x16 (TLS ClientHello) unread for the pinned browser TlsAcceptor.
+                            if let Some(sink) = endpoint.browser_fill_sink() {
+                                let _ = sink.try_send(tcp);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 Ok(Ok(_)) => {
