@@ -22,6 +22,8 @@ mod pairing;
 mod peers;
 mod pq;
 mod relay;
+#[cfg(feature = "relay-ws")]
+mod relay_ws;
 mod session;
 mod transport;
 pub mod wire;
@@ -47,7 +49,11 @@ pub use pairing::{
 };
 pub use peers::{KeyKept, Peer, PeerStore, TransportIdentity};
 pub use pq::tls_crypto_provider;
+#[cfg(feature = "relay-ws")]
+pub use relay::serve_relay_with_ws;
 pub use relay::{serve_relay, Relay, RelayCode, RELAY_PROTOCOL_VERSION};
+#[cfg(feature = "relay-ws")]
+pub use relay_ws::{ProxyIpHeader, RelayWsConfig, OSM_CHROME_EXTENSION_ORIGIN, WS_PATH};
 pub use session::{SyncMessage, SyncReport, SyncSession, PROTOCOL_VERSION};
 pub use transport::{
     listen, start_pairing, start_pairing_with_vault, ApprovedEnrollment, ChallengedJoin,

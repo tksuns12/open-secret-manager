@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }
 getrandom = "0.3.4"
 if-addrs = "0.13"
 libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
@@ -27,6 +28,7 @@ socket2 = "0.6.5"
 thiserror = "2.0.17"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging"] }
+tokio-tungstenite = { version = "0.30.0", optional = true }
 zeroize = { version = "1.8.2", features = ["derive"] }
 
 # SQLite is built in, except on iOS, which has its own: an app there links
@@ -39,6 +41,9 @@ rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"
 # Hooks other crates' tests use to set up states the app reaches only
 # by an interruption or a writer of its files. Never in a build that ships.
 test-hooks = []
+# Optional WebSocket listener (`--ws-listen`) for `osm-relay`. Kept off by
+# default so desktop, Android, and iOS binaries gain zero WebSocket crates.
+relay-ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }

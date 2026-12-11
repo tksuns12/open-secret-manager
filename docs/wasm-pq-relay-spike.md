@@ -6,7 +6,7 @@ listener on `osm-relay` paired with a pure-Rust WebAssembly pinned mutual TLS 1.
 (`X25519MLKEM768`) implementation that interoperates byte-for-byte with unmodified
 native Open Secret Manager devices.
 
-Status: M1 and M2 verified on 2026-12-11 (`crates/peer-tls`, `crates/wasm-bridge`, `crates/vault-peer/tests/peer_tls_interop.rs`); M3–M4 not yet implemented.
+Status: M1, M2, and M3 verified on 2026-12-11 (`crates/peer-tls`, `crates/wasm-bridge`, `crates/vault-peer` `relay-ws`, `tests/peer_tls_interop.rs`, `tests/relay_ws_bridge.rs`); M4 not yet implemented.
 
 ## Goal and constraints
 
@@ -304,10 +304,65 @@ v19.9.0, `wasm-bindgen-cli 0.2.128`), linked with
   `wasm32-unknown-unknown` clippy (`-D warnings`) on `osm-peer-tls` and
   `osm-wasm-bridge`, and `node scripts/dependencies.mjs --offline` all passed.
 
+## M3 results (2026-12-11)
+
+Generalized `crates/vault-peer/src/relay.rs` from `TcpStream` to
+`Box<dyn RelayStream>` (keeping `serve_relay` unchanged), added the opt-in
+`relay-ws` feature (`crates/vault-peer/src/relay_ws.rs`, `serve_relay_with_ws`),
+extended `crates/vault-peer/src/bin/osm-relay.rs` with `--ws-listen`,
+`--ws-allow-origin`, and `--ws-trust-proxy-header`, and added the M3
+integration suite in `crates/vault-peer/tests/relay_ws_bridge.rs` on macOS
+(`aarch64-apple-darwin`):
+
+- **`WsByteStream` and pre-auth hardening (`crates/vault-peer/src/relay_ws.rs`):**
+  - Enforces exact `GET /osm-relay` (rejecting wrong paths and query strings
+    with `404`), single-header `Origin` validation (allowing absent `Origin`,
+    `chrome-extension://pnjdoenkfffomcidikbkcegcpgipdjog`, strict lowercase
+    UUID `moz-extension://<uuid>`, and `--ws-allow-origin`; rejecting arbitrary
+    web origins, unknown Chrome extensions, and duplicate `Origin` headers with
+    `403`), and private-proxy-only `Fly-Client-IP` / rightmost `X-Forwarded-For`
+    resolution before acquiring `MAX_UNAUTH` / `MAX_UNAUTH_PER_IP` permits.
+  - Bounds incoming frames/messages to 64 KiB, rejects unmasked client frames,
+    chunks outgoing Binary frames to `<= 32 KiB` with eager flushing, and closes
+    on `Message::Text` with RFC 6455 `1003 Unsupported Data`.
+- **`cargo test -p osm-vault-peer --features relay-ws --test relay_ws_bridge --locked`:**
+  5 passed, 0 failed:
+  1. Pure-Rust `osm-peer-tls` client over WebSocket `/osm-relay` (CWS `Origin`)
+     bridged through `serve_relay_with_ws` to an unmodified native TCP
+     `osm-vault-peer::Relay` peer, negotiating `X25519MLKEM768` on both
+     `CONTROL` and `JOIN` and exchanging `SyncMessage::Hello` + 256-bucket
+     `Summary` (~8.2 KiB).
+  2. Reverse direction: unmodified native TCP peer dialing a WS-registered
+     `moz-extension://<uuid>` pure-Rust client over `X25519MLKEM768`.
+  3. CSWSH `403` (evil web origin, unknown Chrome extension), wrong path and
+     query-string `404`, a 24-request `403` burst leaving `MAX_UNAUTH_PER_IP`
+     (16) unexhausted, and explicit `--ws-allow-origin` acceptance.
+  4. `Message::Text` frame receiving `Close(1003 Unsupported)`.
+  5. Compromised reverse proxy presenting an attacker Ed25519 certificate
+     failing closed at inner TLS with `PeerTlsError::PinMismatch` before the
+     relay token is sent.
+- **Existing suite & CLI unit tests:**
+  - `cargo test -p osm-vault-peer --locked` (default features): 123 lib tests
+    passed (1 ignored fixture-writer test), 4 `osm-relay` CLI tests passed, 7
+    multi-process `control_plane` tests passed, and 4 `peer_tls_interop` tests
+    passed; 0 failed.
+  - `relay_ws` unit tests (2 passed) and `osm-relay` CLI tests under
+    `--features relay-ws` (4 passed) passed.
+- **Dependency isolation & policy:**
+  - Only 5 crates were added to `Cargo.lock`, all behind `relay-ws` and all
+    GPL-3.0-compatible: `tokio-tungstenite 0.30.0` (`MIT`), `tungstenite 0.30.0`
+    (`MIT OR Apache-2.0`), `http 1.6.0` (`MIT OR Apache-2.0`), `httparse 1.10.1`
+    (`MIT OR Apache-2.0`), and `sha1 0.11.0` (`MIT OR Apache-2.0`).
+  - Default `osm-vault-peer`, `osm-mobile`, and `apps/desktop/src-tauri`
+    (`725 dependencies`) gain zero WebSocket crates.
+  - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+    `cargo clippy -p osm-vault-peer --features relay-ws --all-targets --locked -- -D warnings`,
+    and `node scripts/dependencies.mjs --offline` all passed.
+
 ## Not done
 
-- **M3 (`osm-relay --ws-listen`):** `relay.rs` `RelayStream` generalization and
-  `tokio-tungstenite` (`relay-ws` feature) are not yet added.
 - **M4 (headless Chromium & Firefox E2E):** not yet built or run.
+- `deploy/fly/fly.toml` and `deploy/fly/Dockerfile` are intentionally unchanged
+  until M4 E2E passes.
 - Nothing in `docs/formats.md`, `docs/threat-model.md`, or
   `docs/implementation-status.md` has been updated yet.

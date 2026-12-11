@@ -239,6 +239,12 @@ struct Pending {
     expires: Instant,
 }
 
+/// Transport-agnostic byte stream handled by `osm-relay` (raw TCP or a
+/// WebSocket binary-frame adapter under `relay-ws`).
+pub(crate) trait RelayStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> RelayStream for T {}
+type BoxedStream = Box<dyn RelayStream>;
+
 #[derive(Default)]
 struct Relayed {
     /// Each registered device's way to its connection, by its pin.
@@ -246,7 +252,7 @@ struct Relayed {
     /// Tickets not yet used.
     tickets: HashMap<[u8; 32], Pending>,
     /// Connections that came with their ticket before the other end did.
-    waiting: HashMap<[u8; 32], (TcpStream, Instant)>,
+    waiting: HashMap<[u8; 32], (BoxedStream, Instant)>,
 }
 
 impl Relayed {
@@ -319,6 +325,14 @@ pub async fn serve_relay(
     identity: TransportIdentity,
     token: [u8; 32],
 ) -> Result<()> {
+    serve_relay_inner(listener, identity, token).await
+}
+
+async fn serve_relay_inner(
+    listener: TcpListener,
+    identity: TransportIdentity,
+    token: [u8; 32],
+) -> Result<()> {
     let acceptor = TlsAcceptor::from(server_config(&identity, ClientPolicy::AnyForPairing)?);
     let state = Arc::new(Mutex::new(Relayed::default()));
     let token = Arc::new(Zeroizing::new(token));
@@ -360,7 +374,7 @@ pub async fn serve_relay(
                 );
                 connections.spawn(async move {
                     let _ = relay_connection(
-                        tcp,
+                        Box::new(tcp),
                         &acceptor,
                         &state,
                         &token,
@@ -375,8 +389,127 @@ pub async fn serve_relay(
     }
 }
 
+/// Runs `osm-relay` on `tcp_listener` and an optional WebSocket listener
+/// `ws_listener`, sharing registration state and bridge budgets so WebSocket
+/// browser clients and unmodified native TCP devices bridge transparently.
+#[cfg(feature = "relay-ws")]
+pub async fn serve_relay_with_ws(
+    tcp_listener: TcpListener,
+    ws_listener: Option<TcpListener>,
+    ws_config: crate::relay_ws::RelayWsConfig,
+    identity: TransportIdentity,
+    token: [u8; 32],
+) -> Result<()> {
+    let Some(ws_listener) = ws_listener else {
+        return serve_relay_inner(tcp_listener, identity, token).await;
+    };
+    let acceptor = TlsAcceptor::from(server_config(&identity, ClientPolicy::AnyForPairing)?);
+    let state = Arc::new(Mutex::new(Relayed::default()));
+    let token = Arc::new(Zeroizing::new(token));
+    let unauth = Arc::new(Semaphore::new(MAX_UNAUTH));
+    let unauth_per_ip: KeyLimiter<IpAddr> = KeyLimiter::default();
+    let ws_upgrades = Arc::new(Semaphore::new(MAX_UNAUTH));
+    let ws_config = Arc::new(ws_config);
+    let budgets = RelayBudgets {
+        bridges: Arc::new(Semaphore::new(MAX_BRIDGES)),
+        device_bridges: KeyLimiter::default(),
+    };
+    let mut connections = JoinSet::new();
+    let mut cleanup = tokio::time::interval(CLEANUP_EVERY);
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = cleanup.tick() => {
+                while connections.try_join_next().is_some() {}
+                state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .forget_expired();
+            }
+            accepted = tcp_listener.accept() => {
+                let Ok((tcp, peer)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                while connections.try_join_next().is_some() {}
+                let Ok(unauth_permit) = unauth.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let Some(ip_guard) = unauth_per_ip.try_acquire(peer.ip().to_canonical(), MAX_UNAUTH_PER_IP) else {
+                    continue;
+                };
+                let (acceptor, state, token, budgets) = (
+                    acceptor.clone(),
+                    state.clone(),
+                    token.clone(),
+                    budgets.clone(),
+                );
+                connections.spawn(async move {
+                    let _ = relay_connection(
+                        Box::new(tcp),
+                        &acceptor,
+                        &state,
+                        &token,
+                        &budgets,
+                        unauth_permit,
+                        ip_guard,
+                    )
+                    .await;
+                });
+            }
+            accepted = ws_listener.accept() => {
+                let Ok((tcp, peer)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                while connections.try_join_next().is_some() {}
+                let Ok(upgrade_permit) = ws_upgrades.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let (acceptor, state, token, budgets, unauth, unauth_per_ip, ws_config) = (
+                    acceptor.clone(),
+                    state.clone(),
+                    token.clone(),
+                    budgets.clone(),
+                    unauth.clone(),
+                    unauth_per_ip.clone(),
+                    ws_config.clone(),
+                );
+                connections.spawn(async move {
+                    let upgraded = with_timeout(
+                        HANDSHAKE_TIMEOUT,
+                        crate::relay_ws::accept_ws_stream(
+                            tcp,
+                            peer.ip(),
+                            &ws_config,
+                            &unauth,
+                            &unauth_per_ip,
+                            MAX_UNAUTH_PER_IP,
+                        ),
+                    )
+                    .await;
+                    drop(upgrade_permit);
+                    let Ok(Some(accepted)) = upgraded else {
+                        return;
+                    };
+                    let _ = relay_connection(
+                        Box::new(accepted.stream),
+                        &acceptor,
+                        &state,
+                        &token,
+                        &budgets,
+                        accepted.unauth_permit,
+                        accepted.ip_guard,
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+}
+
 async fn relay_connection(
-    mut tcp: TcpStream,
+    mut stream: BoxedStream,
     acceptor: &TlsAcceptor,
     state: &Arc<Mutex<Relayed>>,
     token: &[u8; 32],
@@ -390,11 +523,11 @@ async fn relay_connection(
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or(Error::Timeout)
     };
-    let kind = with_timeout(remaining()?, tcp.read_u8()).await??;
+    let kind = with_timeout(remaining()?, stream.read_u8()).await??;
     match kind {
         CONTROL => {
             serve_device(
-                tcp,
+                stream,
                 acceptor,
                 state,
                 token,
@@ -404,7 +537,7 @@ async fn relay_connection(
             )
             .await
         }
-        JOIN => join(tcp, state, budgets, deadline, unauth_permit, ip_guard).await,
+        JOIN => join(stream, state, budgets, deadline, unauth_permit, ip_guard).await,
         _ => Ok(()),
     }
 }
@@ -412,7 +545,7 @@ async fn relay_connection(
 /// A device's lasting connection: its registration, its requests, and the
 /// tickets for others' requests for it.
 async fn serve_device(
-    tcp: TcpStream,
+    transport: BoxedStream,
     acceptor: &TlsAcceptor,
     state: &Arc<Mutex<Relayed>>,
     token: &[u8; 32],
@@ -426,7 +559,7 @@ async fn serve_device(
             .ok_or(Error::Timeout)
     };
     let (mut stream, pin, registered) = with_timeout(remaining()?, async {
-        let mut stream = acceptor.accept(tcp).await.map_err(handshake_error)?;
+        let mut stream = acceptor.accept(transport).await.map_err(handshake_error)?;
         let pin = pin_of(
             stream
                 .get_ref()
@@ -560,7 +693,7 @@ async fn serve_device(
 /// A connection to be joined: its ticket, then the bytes of the session it
 /// carries, passed both ways once the other end has come.
 async fn join(
-    mut tcp: TcpStream,
+    mut stream: BoxedStream,
     state: &Arc<Mutex<Relayed>>,
     budgets: &RelayBudgets,
     deadline: tokio::time::Instant,
@@ -571,7 +704,7 @@ async fn join(
         .checked_duration_since(tokio::time::Instant::now())
         .ok_or(Error::Timeout)?;
     let mut ticket = [0u8; 32];
-    with_timeout(remaining, tcp.read_exact(&mut ticket)).await??;
+    with_timeout(remaining, stream.read_exact(&mut ticket)).await??;
     let (partner, dialer, target) = {
         let mut relayed = state
             .lock()
@@ -586,7 +719,7 @@ async fn join(
                 if relayed.waiting.len() >= MAX_WAITING {
                     return Ok(());
                 }
-                relayed.waiting.insert(ticket, (tcp, pending.expires));
+                relayed.waiting.insert(ticket, (stream, pending.expires));
                 return Ok(());
             }
         }
@@ -611,7 +744,7 @@ async fn join(
     let moved = Moved::new();
     let transferred = Arc::new(AtomicU64::new(0));
     let mut left = Limited {
-        inner: Watched::new(tcp, moved.clone()),
+        inner: Watched::new(stream, moved.clone()),
         transferred: transferred.clone(),
         limit: BRIDGE_MAX_BYTES,
     };
