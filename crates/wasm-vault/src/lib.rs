@@ -357,8 +357,10 @@ fn item_to_detail(v: osm_vault_core::VaultItem) -> ItemDetailDto {
         .keys()
         .filter(|name| {
             let s = name.as_str();
-            !(item.kind == ItemKind::Card && card::CARD_FIELDS.contains(&s))
-                && !(item.kind == ItemKind::Identity && identity::IDENTITY_FIELDS.contains(&s))
+            let is_card = item.kind == ItemKind::Card && card::CARD_FIELDS.contains(&s);
+            let is_identity =
+                item.kind == ItemKind::Identity && identity::IDENTITY_FIELDS.contains(&s);
+            !(is_card || is_identity)
         })
         .cloned()
         .collect();

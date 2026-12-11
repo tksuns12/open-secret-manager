@@ -75,6 +75,9 @@ function computeInitialLocale(preference: LocalePreference): Locale {
 }
 
 let activeLocale: Locale = typeof window !== "undefined" ? computeInitialLocale(readStoredPreference()) : "en";
+if (typeof document !== "undefined") {
+  document.documentElement.lang = activeLocale;
+}
 
 export function getActiveLocale(): Locale {
   return activeLocale;

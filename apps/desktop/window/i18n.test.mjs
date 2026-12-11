@@ -53,6 +53,7 @@ test("Settings switches between English and Korean, persists across reload, and 
 
   // Preference persists across reload.
   await page.reload();
+  await page.locator(".entry-row").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.lang), "ko");
   await page.getByRole("button", { name: /설정/ }).click();
   await dialog.getByLabel("언어").selectOption("en");
