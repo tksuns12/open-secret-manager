@@ -299,9 +299,13 @@ impl Desk {
         let session = vault.and_then(Vault::unlock_session);
         let unlocked = vault.filter(|_| session.is_some());
         let (logins, card, identity, sign_up, save) = match (&pending.asked, unlocked) {
-            (Asked::Login(_), Some(vault)) => {
-                (vault.logins_for_origin(&pending.origin)?, None, None, None, None)
-            }
+            (Asked::Login(_), Some(vault)) => (
+                vault.logins_for_origin(&pending.origin)?,
+                None,
+                None,
+                None,
+                None,
+            ),
             (Asked::Login(_), None) => (Vec::new(), None, None, None, None),
             (Asked::Signup(request), Some(vault)) => (
                 vault.logins_for_origin(&pending.origin)?,
@@ -354,7 +358,13 @@ impl Desk {
                     None => Vec::new(),
                 };
                 let frames = request.frames.clone();
-                (Vec::new(), Some(CardChoices { frames, cards }), None, None, None)
+                (
+                    Vec::new(),
+                    Some(CardChoices { frames, cards }),
+                    None,
+                    None,
+                    None,
+                )
             }
             (Asked::Identity(request), vault) => {
                 let identities = match vault {

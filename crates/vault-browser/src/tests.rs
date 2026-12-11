@@ -1481,7 +1481,10 @@ async fn save_request_saves_new_and_updates_existing_without_cross_origin_leak()
     let choices = session.asked(Some(&vault)).await;
     let save_info = choices.save.expect("save choices present");
     assert_eq!(save_info.username, "alice@signup.test");
-    assert_eq!(save_info.password_len, "Captured-New-Password!9".chars().count());
+    assert_eq!(
+        save_info.password_len,
+        "Captured-New-Password!9".chars().count()
+    );
     let unlock = choices.session.unwrap();
 
     // Updating a login for a different origin must be refused.
@@ -1548,7 +1551,10 @@ async fn save_request_saves_new_and_updates_existing_without_cross_origin_leak()
             updated: true,
         }))
     );
-    assert_eq!(vault.get(&created_id).unwrap().item.password, "Rotated-Password!2026");
+    assert_eq!(
+        vault.get(&created_id).unwrap().item.password,
+        "Rotated-Password!2026"
+    );
 
     // When a desk opts out of save requests (e.g. mobile before UI support), it refuses cleanly.
     session.desk.reject_save_requests();

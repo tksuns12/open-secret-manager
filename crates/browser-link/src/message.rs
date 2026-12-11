@@ -1870,10 +1870,7 @@ mod tests {
             panic!("expected SaveRequest");
         };
         assert_eq!(save.version, SAVE_VERSION);
-        assert_eq!(
-            save.check().unwrap().to_string(),
-            "https://signup.example"
-        );
+        assert_eq!(save.check().unwrap().to_string(), "https://signup.example");
         let debug = format!("{save:?}");
         assert!(!debug.contains("Captured-Password!42"));
         assert!(!debug.contains("alice@signup.example"));
