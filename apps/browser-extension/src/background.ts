@@ -15,6 +15,8 @@ import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, c
 import { isFilled, isFilledCard, isFilledIdentity, isPrepared, type Field, type Prepared, type ToPage } from "./page";
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
 import { msg } from "./i18n";
+import { defaultBrowserLabel, detectBrowserKind, loadRemoteConfig, RemoteFillSession, RemoteTransportError, runRemotePairing, saveRemoteConfig, toRemoteStatusSnapshot, type PairingProgress, type StoredRemoteConfig, type TransportMode } from "./relay-transport";
+import { isWasmBridgeAvailable, loadWasmBridge } from "./wasm-bridge";
 
 /**
  * A request the owner has yet to decide in the app: a login's, with the
@@ -86,6 +88,17 @@ const IDENTITY_FIELD_LABELS: Record<IdentityField, [string, string]> = {
 
 const waiting = new Map<string, Waiting>();
 let host: chrome.runtime.Port | undefined;
+let remoteSession: RemoteFillSession | undefined;
+let remoteConfig: StoredRemoteConfig = { version: 1, mode: "native", pairing: null };
+let remoteConfigLoaded = false;
+const remoteConfigReady: Promise<void> = loadRemoteConfig().then((cfg) => {
+  remoteConfig = cfg;
+  remoteConfigLoaded = true;
+});
+let pairingState: PairingProgress = { state: "idle" };
+let pairingAbort: AbortController | null = null;
+/** Open options pages subscribed to Track 1 remote-device pairing status. */
+const optionsPorts = new Set<chrome.runtime.Port>();
 /** Until when each origin or site's requests for passkeys are the browser's own. */
 const paused = new Map<string, number>();
 /** Recent `no_passkey` response timestamps per origin and site, to bound probing. */
@@ -425,10 +438,50 @@ function giveUp(requestId: string): ReturnType<typeof setTimeout> {
   return setTimeout(() => end(requestId, "problem", msg("errNoAnswer", "Open Secret Manager did not answer. Nothing was filled."), true), GIVE_UP_AFTER_MS);
 }
 
-/** Sends a request to the app, through the host. */
+/** Sends a request to the app, through the local native host or the paired remote device. */
 function begin(requestId: string, request: Waiting) {
   waiting.set(requestId, request);
   show(request.tabId, "waiting", msg("statusAsking", "Asking Open Secret Manager…"));
+  if (remoteConfigLoaded) {
+    dispatchRequest(requestId, request);
+    return;
+  }
+  void remoteConfigReady.then(() => {
+    if (!waiting.has(requestId)) return;
+    dispatchRequest(requestId, request);
+  });
+}
+
+function dispatchRequest(requestId: string, request: Waiting) {
+  if (remoteConfig.mode === "remote" && remoteConfig.pairing !== null) {
+    const pairing = remoteConfig.pairing;
+    if (!isWasmBridgeAvailable()) {
+      end(requestId, "problem", msg("errRemoteUnavailable", "Remote device support is not included in this extension build."), false);
+      return;
+    }
+    if (!remoteSession) {
+      void loadWasmBridge().then((bridge) => {
+        if (!waiting.has(requestId)) return;
+        if (!remoteSession) {
+          remoteSession = new RemoteFillSession({
+            pairing,
+            bridge,
+            onMessage: fromHost,
+            onError: (text) => {
+              remoteSession = undefined;
+              for (const id of [...waiting.keys()]) end(id, "problem", text, false);
+            },
+          });
+        }
+        remoteSession.send(request.request);
+      }, () => {
+        end(requestId, "problem", msg("errRemoteUnavailable", "Remote device support is not included in this extension build."), false);
+      });
+      return;
+    }
+    remoteSession.send(request.request);
+    return;
+  }
   try {
     connectHost().postMessage(request.request);
   } catch {
@@ -456,12 +509,19 @@ function connectHost(): chrome.runtime.Port {
   return port;
 }
 
-/** Lets the host's process end once nothing waits for it. */
+/** Lets the host's process or ephemeral remote relay session end once nothing waits for it. */
 function releaseHost() {
-  if (waiting.size > 0 || !host) return;
-  const port = host;
-  host = undefined;
-  port.disconnect();
+  if (waiting.size > 0) return;
+  if (host) {
+    const port = host;
+    host = undefined;
+    port.disconnect();
+  }
+  if (remoteSession) {
+    const session = remoteSession;
+    remoteSession = undefined;
+    session.close();
+  }
 }
 
 /**
@@ -475,7 +535,17 @@ function end(requestId: string, mark: Mark, text: string, withdraw: boolean, out
   waiting.delete(requestId);
   clearTimeout(request.giveUp);
   if (withdraw) {
-    try { host?.postMessage(cancel(requestId)); } catch { /* the host is gone, which withdraws it too */ }
+    if (remoteSession) {
+      if (waiting.size === 0) {
+        const session = remoteSession;
+        remoteSession = undefined;
+        session.cancelAndClose(cancel(requestId));
+      } else {
+        remoteSession.send(cancel(requestId));
+      }
+    } else {
+      try { host?.postMessage(cancel(requestId)); } catch { /* the host is gone, which withdraws it too */ }
+    }
   }
   finish(request, mark, text, outcome);
 }
@@ -879,6 +949,157 @@ function servePopup(port: chrome.runtime.Port) {
   });
 }
 
+function broadcastRemoteStatus() {
+  const snapshot = toRemoteStatusSnapshot(remoteConfig, pairingState, isWasmBridgeAvailable());
+  for (const port of [...optionsPorts]) {
+    try { port.postMessage({ type: "remote:status", status: snapshot }); } catch { optionsPorts.delete(port); }
+  }
+}
+
+function cancelActivePairing(resetToIdle = true) {
+  if (pairingAbort) {
+    const controller = pairingAbort;
+    pairingAbort = null;
+    controller.abort();
+  }
+  if (resetToIdle && pairingState.state !== "idle") {
+    pairingState = { state: "idle" };
+    broadcastRemoteStatus();
+  }
+}
+
+async function startOptionsPairing(linkCodeText: string, browserLabel: string) {
+  await remoteConfigReady;
+  if (!isWasmBridgeAvailable()) {
+    pairingState = {
+      state: "error",
+      message: msg("errRemoteUnavailable", "Remote device support is not included in this extension build."),
+    };
+    broadcastRemoteStatus();
+    return;
+  }
+  cancelActivePairing(false);
+  const controller = new AbortController();
+  pairingAbort = controller;
+  pairingState = { state: "connecting" };
+  broadcastRemoteStatus();
+
+  try {
+    const bridge = await loadWasmBridge();
+    const browserKind = detectBrowserKind();
+    const label = browserLabel.trim() || defaultBrowserLabel(browserKind);
+    const paired = await runRemotePairing({
+      linkCodeText,
+      browserKind,
+      browserLabel: label,
+      bridge,
+      signal: controller.signal,
+      onUpdate: (progress) => {
+        if (pairingAbort !== controller) return;
+        pairingState = progress;
+        broadcastRemoteStatus();
+      },
+    });
+    if (pairingAbort !== controller) return;
+    pairingAbort = null;
+    if (remoteSession) {
+      remoteSession.close();
+      remoteSession = undefined;
+    }
+    remoteConfig = { version: 1, mode: "remote", pairing: paired };
+    await saveRemoteConfig(remoteConfig);
+    pairingState = { state: "idle" };
+    broadcastRemoteStatus();
+  } catch (err) {
+    if (pairingAbort !== controller) return;
+    pairingAbort = null;
+    if (err instanceof RemoteTransportError && err.code === "pairing_cancelled") {
+      pairingState = { state: "idle" };
+    } else {
+      pairingState = {
+        state: "error",
+        message: err instanceof Error
+          ? err.message
+          : msg("errRemotePairRejected", "Your device did not accept the pairing handshake. Keep its pairing screen open and try again."),
+      };
+    }
+    broadcastRemoteStatus();
+  }
+}
+
+/** Handles Track 1 remote-device pairing and mode controls from the extension's own Options page. */
+function serveOptions(port: chrome.runtime.Port) {
+  const sender = port.sender;
+  const optionsUrl = chrome.runtime.getURL("options.html");
+  if (
+    sender?.id !== chrome.runtime.id
+    || typeof sender.url !== "string"
+    || (sender.url !== optionsUrl && !sender.url.startsWith(`${optionsUrl}?`) && !sender.url.startsWith(`${optionsUrl}#`))
+  ) {
+    try { port.disconnect(); } catch { /* already closed */ }
+    return;
+  }
+  optionsPorts.add(port);
+  port.onDisconnect.addListener(() => {
+    optionsPorts.delete(port);
+    if (optionsPorts.size === 0 && pairingAbort) {
+      cancelActivePairing(true);
+    }
+  });
+  port.onMessage.addListener((message: unknown) => {
+    if (typeof message !== "object" || message === null) return;
+    const msgObj = message as { type?: unknown; linkCode?: unknown; browserLabel?: unknown; mode?: unknown };
+    if (msgObj.type === "remote:status") {
+      void remoteConfigReady.then(() => {
+        try {
+          port.postMessage({
+            type: "remote:status",
+            status: toRemoteStatusSnapshot(remoteConfig, pairingState, isWasmBridgeAvailable()),
+          });
+        } catch { optionsPorts.delete(port); }
+      });
+      return;
+    }
+    if (msgObj.type === "remote:pair-start") {
+      const linkCode = typeof msgObj.linkCode === "string" ? msgObj.linkCode : "";
+      const browserLabel = typeof msgObj.browserLabel === "string" ? msgObj.browserLabel : "";
+      void startOptionsPairing(linkCode, browserLabel);
+      return;
+    }
+    if (msgObj.type === "remote:pair-cancel") {
+      cancelActivePairing(true);
+      return;
+    }
+    if (msgObj.type === "remote:disconnect") {
+      cancelActivePairing(false);
+      void remoteConfigReady.then(async () => {
+        if (remoteSession) {
+          remoteSession.close();
+          remoteSession = undefined;
+        }
+        remoteConfig = { version: 1, mode: "native", pairing: null };
+        await saveRemoteConfig(remoteConfig);
+        pairingState = { state: "idle" };
+        broadcastRemoteStatus();
+      });
+      return;
+    }
+    if (msgObj.type === "remote:set-mode" && (msgObj.mode === "native" || msgObj.mode === "remote")) {
+      const requestedMode: TransportMode = msgObj.mode;
+      void remoteConfigReady.then(async () => {
+        const nextMode: TransportMode = requestedMode === "remote" && remoteConfig.pairing !== null ? "remote" : "native";
+        if (nextMode !== remoteConfig.mode && remoteSession) {
+          remoteSession.close();
+          remoteSession = undefined;
+        }
+        remoteConfig = { ...remoteConfig, mode: nextMode };
+        await saveRemoteConfig(remoteConfig);
+        broadcastRemoteStatus();
+      });
+    }
+  });
+}
+
 chrome.action.onClicked.addListener((tab) => { void ask(tab); });
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabLeft(tabId);
@@ -898,6 +1119,8 @@ chrome.runtime.onConnect.addListener((port) => {
     servePasskey(port);
   } else if (port.name === "popup") {
     servePopup(port);
+  } else if (port.name === "options") {
+    serveOptions(port);
   } else if (port.name.startsWith("fill:")) {
     acceptFillPort(port);
   } else {

@@ -137,11 +137,22 @@ test("popup.html and options.html color tokens meet WCAG 2.1 AA (>= 4.5:1) in li
 
   const optionsThemes = extractThemeBlocks(optionsHtml);
   for (const { mode, base } of surfaces) {
-    const fg = composite(parseColor(optionsThemes[mode]["--muted-fg"]), base);
-    const ratio = contrastRatio(fg, base);
-    assert.ok(
-      ratio >= 4.5,
-      `options.html ${mode} muted text contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
-    );
+    const vars = optionsThemes[mode];
+    const pairs: Array<[string, string, string | null]> = [
+      ["muted", vars["--muted-fg"], null],
+      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
+      ["badge / sas", vars["--badge-fg"], vars["--badge-bg"]],
+      ["paired", vars["--filled-fg"], vars["--filled-bg"]],
+      ["problem", vars["--problem-fg"], vars["--problem-bg"]],
+    ];
+    for (const [label, fgRaw, bgRaw] of pairs) {
+      const bg = bgRaw ? composite(parseColor(bgRaw), base) : base;
+      const fg = composite(parseColor(fgRaw), bg);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `options.html ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1 (base ${base.join(",")})`,
+      );
+    }
   }
 });

@@ -25,6 +25,8 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+osm-browser-link = { path = "../browser-link" }
+osm-vault-browser = { path = "../vault-browser" }
 osm-vault-core = { path = "../vault-core" }
 osm-vault-membership = { path = "../vault-membership" }
 osm-vault-peer = { path = "../vault-peer" }
@@ -37,6 +39,7 @@ zeroize = "1.8.2"
 
 [dev-dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
+osm-peer-tls = { path = "../peer-tls" }
 # Checks the signatures of the passkeys made through the interface.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rusqlite = { version = "0.41.1", default-features = false }

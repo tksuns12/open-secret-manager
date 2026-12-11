@@ -16,14 +16,20 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use osm_browser_link::{
+    Caller, Ceremony as BrowserCeremony, CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID,
+};
+use osm_vault_browser::{Config as DeskConfig, Desk, Refused as DeskRefused};
 use osm_vault_core::{
     passkey::{self, Ceremony, Registering, Signing, UserVerification},
     Item, ItemKind, Origin, Vault, VaultItem,
 };
 use osm_vault_membership::{ControlNode, DeviceId, NodeOptions};
 use osm_vault_peer::{
-    control, serve_members, serve_relayed, start_node, AddressBook, Invitation, MemberEndpoint,
-    MemberSync, PairingConnection, PeerStore, PreparedJoin, Relay, RelayCode, SyncReport,
+    control, serve_browser_fills, serve_members, serve_relayed, start_node, AddressBook,
+    BrowserKind, BrowserPairingListener, BrowserRegistry, IncomingBrowserPair, Invitation,
+    MemberEndpoint, MemberSync, PairedBrowser, PairingConnection, PeerStore, PreparedJoin, Relay,
+    RelayCode, SyncReport,
 };
 use tokio::{
     sync::{mpsc, Mutex},
@@ -34,12 +40,14 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    CardDetail, CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState,
-    DraftGuard, HistoryEntry, IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion,
-    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
-    ItemDraft, ItemSummary, MobileError, OneTimeCode, PasskeyCaller, PasskeyChoice,
-    PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, ReusedPassword,
-    SaveCandidate, SyncState, SyncStatus, WeakPassword, Weakness,
+    BrowserPairingPrompt, BrowserPairingStart, CardDetail, CardFill, CxfExportSummary,
+    CxfImportSummary, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail,
+    IdentityFill, ImportWarning, IosPasskeyAssertion, IosPasskeyAssertionRequest,
+    IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary,
+    MobileError, OneTimeCode, PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation,
+    PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind,
+    RemoteBrowserRequest, RemotePasskeyOption, ReusedPassword, SaveCandidate, SyncState,
+    SyncStatus, WeakPassword, Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -51,6 +59,7 @@ fn short_device(id: &[u8; 16]) -> String {
 const VAULT_FILE: &str = "vault.sqlite3";
 const PEERS_FILE: &str = "peers.sqlite3";
 const CONTROL_FILE: &str = "control.sqlite3";
+const BROWSERS_FILE: &str = "browsers.sqlite3";
 /// Present once this device has learned that it was removed.
 const REMOVED_MARKER: &str = "removed";
 /// How long a joining device waits for the vault's devices to enroll it.
@@ -120,6 +129,13 @@ struct JoinState {
     control: Arc<Control>,
 }
 
+/// In-flight Track 1 remote browser pairing (`b'B' || b'P'`).
+enum BrowserPairState {
+    Listening(Box<BrowserPairingListener>),
+    Awaiting(tokio::sync::oneshot::Sender<()>),
+    Confirming(Box<IncomingBrowserPair>),
+}
+
 pub(crate) struct Runtime {
     directory: PathBuf,
     port: u16,
@@ -129,6 +145,9 @@ pub(crate) struct Runtime {
     pending_import: Mutex<Option<osm_vault_core::ImportPreview>>,
     peers: Mutex<PeerStore>,
     addresses: AddressBook,
+    browsers: BrowserRegistry,
+    remote_desk: Arc<Desk>,
+    browser_pair: Mutex<Option<BrowserPairState>>,
     control: Mutex<Option<Arc<Control>>>,
     join: Mutex<Option<JoinState>>,
     status: StdMutex<SyncStatus>,
@@ -249,6 +268,9 @@ impl Runtime {
             .map_err(|error| store_problem(PEERS_FILE, error))?;
         let addresses =
             AddressBook::open(&peers_path).map_err(|error| store_problem(PEERS_FILE, error))?;
+        let browsers = BrowserRegistry::open(directory.join(BROWSERS_FILE))
+            .map_err(|error| store_problem(BROWSERS_FILE, error))?;
+        let remote_desk = Desk::new(DeskConfig::default());
         let removed = directory.join(REMOVED_MARKER).exists();
         Ok(Self {
             port,
@@ -256,6 +278,9 @@ impl Runtime {
             pending_import: Mutex::new(None),
             peers: Mutex::new(peers),
             addresses,
+            browsers,
+            remote_desk,
+            browser_pair: Mutex::new(None),
             control: Mutex::new(None),
             join: Mutex::new(None),
             status: StdMutex::new(SyncStatus {
@@ -1470,6 +1495,7 @@ impl Runtime {
     }
 
     pub(crate) async fn go_offline(&self) {
+        self.browser_pair.lock().await.take();
         if let Some(join) = self.join.lock().await.take() {
             join.control.stop().await;
         }
@@ -1561,8 +1587,27 @@ impl Runtime {
             sync: sync.clone(),
             relay: StdMutex::new(None),
         });
+        let desk = self.remote_desk.clone();
+        let browsers = self.browsers.clone();
+        let browser_endpoint = endpoint.clone();
         let tasks = vec![
             tokio::spawn(serve_members(listener, endpoint, node, Some(sync))),
+            tokio::spawn(async move {
+                let _ =
+                    serve_browser_fills(browser_endpoint, browsers, move |tls_stream, paired| {
+                        let desk = desk.clone();
+                        async move {
+                            osm_vault_browser::serve_remote(
+                                tls_stream,
+                                caller_for_browser_kind(paired.browser_kind),
+                                Some(paired.label),
+                                &desk,
+                            )
+                            .await;
+                        }
+                    })
+                    .await;
+            }),
             tokio::spawn(self.clone().receive(control.clone(), incoming)),
             tokio::spawn(self.clone().watch(control.clone())),
             tokio::spawn(self.clone().sync_now_and_then()),
@@ -1861,5 +1906,443 @@ impl Runtime {
                 }
             }),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Track 1: Phone-backed thin browser extension (`b'B'` channel)
+    // -----------------------------------------------------------------------
+
+    pub(crate) async fn relay_ws_url(&self) -> Result<Option<String>, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        Ok(vault.relay_ws_url()?)
+    }
+
+    pub(crate) fn paired_browsers(&self) -> Vec<PairedBrowserInfo> {
+        self.browsers
+            .list()
+            .into_iter()
+            .map(paired_browser_info)
+            .collect()
+    }
+
+    pub(crate) fn remove_paired_browser(&self, pin_hex: &str) -> Result<bool, MobileError> {
+        let pin = parse_hex_32(pin_hex).ok_or_else(|| MobileError::InvalidItem {
+            reason: "invalid browser pin".into(),
+        })?;
+        Ok(self.browsers.remove(&pin)?)
+    }
+
+    pub(crate) async fn start_browser_pairing(
+        self: &Arc<Self>,
+        relay_ws_url: &str,
+        device_label: &str,
+    ) -> Result<BrowserPairingStart, MobileError> {
+        self.bring_online().await?;
+        let control = self
+            .control
+            .lock()
+            .await
+            .clone()
+            .ok_or(MobileError::NoVault)?;
+        // Refresh relay from vault if unlocked so `peers` holds the latest relay code.
+        self.refresh_relay(&control).await;
+        let relay_code_str =
+            self.peers
+                .lock()
+                .await
+                .relay_code()?
+                .ok_or_else(|| MobileError::Network {
+                    reason: "configure a relay before linking a browser".into(),
+                })?;
+        let relay_code = RelayCode::decode(&relay_code_str)?;
+        self.use_relay(&control, Some(relay_code_str)).await;
+
+        let listener = BrowserPairingListener::start(
+            &control.endpoint,
+            &relay_code,
+            relay_ws_url,
+            device_label,
+        )?;
+        let start = BrowserPairingStart {
+            link_code: listener.link_code().to_owned(),
+            expires_at: listener.expires_at(),
+        };
+        *self.browser_pair.lock().await = Some(BrowserPairState::Listening(Box::new(listener)));
+        Ok(start)
+    }
+
+    pub(crate) async fn await_browser_pairing(&self) -> Result<BrowserPairingPrompt, MobileError> {
+        let (listener, cancel_rx) = {
+            let mut slot = self.browser_pair.lock().await;
+            let Some(BrowserPairState::Listening(listener)) = slot.take() else {
+                return Err(MobileError::NotJoining);
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            *slot = Some(BrowserPairState::Awaiting(tx));
+            (listener, rx)
+        };
+        let outcome = tokio::select! {
+            res = listener.next_request() => res,
+            _ = cancel_rx => Err(osm_vault_peer::Error::NotConfirmed),
+        };
+        let incoming = match outcome {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.browser_pair.lock().await.take();
+                return Err(err.into());
+            }
+        };
+        let prompt = BrowserPairingPrompt {
+            browser_pin_hex: encode_hex_32(&incoming.browser_pin()),
+            browser_kind: incoming.browser_kind().as_str().to_owned(),
+            label: incoming.label().to_owned(),
+            sas: incoming.sas().to_owned(),
+        };
+        *self.browser_pair.lock().await = Some(BrowserPairState::Confirming(Box::new(incoming)));
+        Ok(prompt)
+    }
+
+    pub(crate) async fn confirm_browser_pairing(
+        &self,
+        approve: bool,
+    ) -> Result<Option<PairedBrowserInfo>, MobileError> {
+        let incoming = {
+            let mut slot = self.browser_pair.lock().await;
+            let Some(BrowserPairState::Confirming(incoming)) = slot.take() else {
+                return Err(MobileError::NotJoining);
+            };
+            incoming
+        };
+        if approve {
+            let paired = incoming.approve(&self.browsers).await?;
+            Ok(Some(paired_browser_info(paired)))
+        } else {
+            incoming.decline().await?;
+            Ok(None)
+        }
+    }
+
+    pub(crate) async fn cancel_browser_pairing(&self) {
+        if let Some(state) = self.browser_pair.lock().await.take() {
+            match state {
+                BrowserPairState::Listening(listener) => drop(listener),
+                BrowserPairState::Awaiting(tx) => {
+                    let _ = tx.send(());
+                }
+                BrowserPairState::Confirming(incoming) => {
+                    let _ = incoming.decline().await;
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn remote_browser_request(
+        &self,
+    ) -> Result<Option<RemoteBrowserRequest>, MobileError> {
+        let vault = self.vault.lock().await;
+        let Some(choices) = self.remote_desk.choices(vault.as_ref())? else {
+            return Ok(None);
+        };
+        let locked = choices.session.is_none();
+        let (
+            kind,
+            cards,
+            identities,
+            passkeys,
+            rp_id,
+            rp_name,
+            user_name,
+            user_display_name,
+            uv,
+            max_pw,
+            has_cur,
+            logins,
+        ) = if let Some(passkey) = choices.passkey {
+            let kind = match passkey.ceremony {
+                BrowserCeremony::Create => RemoteBrowserKind::PasskeyCreate,
+                BrowserCeremony::Get => RemoteBrowserKind::PasskeyGet,
+            };
+            let passkeys = passkey
+                .passkeys
+                .into_iter()
+                .map(|p| RemotePasskeyOption {
+                    item_id: p.item_id,
+                    title: p.title,
+                    credential_id: p.passkey.credential_id,
+                    user_name: p.passkey.user_name,
+                    user_display_name: p.passkey.user_display_name,
+                })
+                .collect();
+            let logins = passkey.logins.into_iter().map(ItemSummary::from).collect();
+            (
+                kind,
+                Vec::new(),
+                Vec::new(),
+                passkeys,
+                Some(passkey.rp_id),
+                Some(passkey.rp_name),
+                Some(passkey.user_name),
+                Some(passkey.user_display_name),
+                passkey.verification == UserVerification::Required,
+                0,
+                false,
+                logins,
+            )
+        } else if let Some(card) = choices.card {
+            (
+                RemoteBrowserKind::Card,
+                card.cards.into_iter().map(ItemSummary::from).collect(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                0,
+                false,
+                Vec::new(),
+            )
+        } else if let Some(identity) = choices.identity {
+            (
+                RemoteBrowserKind::Identity,
+                Vec::new(),
+                identity
+                    .identities
+                    .into_iter()
+                    .map(ItemSummary::from)
+                    .collect(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                0,
+                false,
+                Vec::new(),
+            )
+        } else if let Some(sign_up) = choices.sign_up {
+            (
+                RemoteBrowserKind::Signup,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                sign_up.max_length,
+                sign_up.has_current_password,
+                choices.logins.into_iter().map(ItemSummary::from).collect(),
+            )
+        } else {
+            (
+                RemoteBrowserKind::Login,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                0,
+                false,
+                choices.logins.into_iter().map(ItemSummary::from).collect(),
+            )
+        };
+        Ok(Some(RemoteBrowserRequest {
+            request_id: choices.request_id,
+            origin: choices.origin,
+            browser: choices.browser.to_owned(),
+            browser_label: choices
+                .browser_label
+                .unwrap_or_else(|| choices.browser.to_owned()),
+            seconds_left: choices.seconds_left,
+            locked,
+            kind,
+            logins,
+            cards,
+            identities,
+            passkeys,
+            rp_id,
+            rp_name,
+            user_name,
+            user_display_name,
+            user_verification_required: uv,
+            max_password_length: max_pw,
+            has_current_password: has_cur,
+        }))
+    }
+
+    pub(crate) async fn approve_remote_login(
+        &self,
+        request_id: &str,
+        item_id: &str,
+    ) -> Result<(), MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+        self.remote_desk
+            .approve(request_id, item_id, session, vault)
+            .map_err(desk_refused_to_mobile)
+    }
+
+    pub(crate) async fn approve_remote_new_login(
+        self: &Arc<Self>,
+        request_id: &str,
+        title: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<String, MobileError> {
+        let id = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+            self.remote_desk
+                .approve_new_login(request_id, session, vault, title, username, password)
+                .map_err(desk_refused_to_mobile)?
+        };
+        if let Some(control) = self.control.lock().await.clone() {
+            self.sync_once(&control);
+        }
+        Ok(id)
+    }
+
+    pub(crate) async fn approve_remote_update_password(
+        self: &Arc<Self>,
+        request_id: &str,
+        item_id: &str,
+        password: &str,
+    ) -> Result<(), MobileError> {
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+            self.remote_desk
+                .approve_update_password(request_id, item_id, session, vault, password)
+                .map_err(desk_refused_to_mobile)?;
+        }
+        if let Some(control) = self.control.lock().await.clone() {
+            self.sync_once(&control);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn approve_remote_card(
+        &self,
+        request_id: &str,
+        item_id: &str,
+    ) -> Result<(), MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+        self.remote_desk
+            .approve_card(request_id, item_id, session, vault)
+            .map_err(desk_refused_to_mobile)
+    }
+
+    pub(crate) async fn approve_remote_identity(
+        &self,
+        request_id: &str,
+        item_id: &str,
+    ) -> Result<(), MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+        self.remote_desk
+            .approve_identity(request_id, item_id, session, vault)
+            .map_err(desk_refused_to_mobile)
+    }
+
+    pub(crate) async fn approve_remote_passkey_create(
+        self: &Arc<Self>,
+        request_id: &str,
+        into_item_id: Option<&str>,
+        verified: bool,
+    ) -> Result<(), MobileError> {
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+            self.remote_desk
+                .approve_passkey_create(request_id, session, vault, into_item_id, verified)
+                .map_err(desk_refused_to_mobile)?;
+        }
+        if let Some(control) = self.control.lock().await.clone() {
+            self.sync_once(&control);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn approve_remote_passkey_get(
+        &self,
+        request_id: &str,
+        item_id: &str,
+        credential_id: &str,
+        verified: bool,
+    ) -> Result<(), MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+        self.remote_desk
+            .approve_passkey_get(request_id, session, vault, item_id, credential_id, verified)
+            .map_err(desk_refused_to_mobile)
+    }
+
+    pub(crate) fn use_browser_remote_passkey(&self, request_id: &str) -> bool {
+        self.remote_desk.use_browser(request_id)
+    }
+
+    pub(crate) fn deny_remote_browser_request(&self, request_id: &str) -> bool {
+        self.remote_desk.deny(request_id)
+    }
+}
+
+fn caller_for_browser_kind(kind: BrowserKind) -> Caller {
+    match kind {
+        BrowserKind::Chromium => {
+            Caller::Chromium(format!("chrome-extension://{CHROMIUM_STORE_EXTENSION_ID}/"))
+        }
+        BrowserKind::Firefox => Caller::Firefox(FIREFOX_EXTENSION_ID.to_owned()),
+    }
+}
+
+fn paired_browser_info(browser: PairedBrowser) -> PairedBrowserInfo {
+    PairedBrowserInfo {
+        pin_hex: encode_hex_32(&browser.transport_pin),
+        label: browser.label,
+        browser_kind: browser.browser_kind.as_str().to_owned(),
+        paired_at: browser.paired_at,
+    }
+}
+
+fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn parse_hex_32(hex: &str) -> Option<[u8; 32]> {
+    let trimmed = hex.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn desk_refused_to_mobile(refused: DeskRefused) -> MobileError {
+    match refused {
+        DeskRefused::NotPending => MobileError::NotFound,
+        DeskRefused::Locked => MobileError::Locked,
+        DeskRefused::NotForThisPage => MobileError::NotForThisPage,
+        DeskRefused::NotVerified => MobileError::NotVerified,
+        DeskRefused::Exists => MobileError::PasskeyExists,
+        DeskRefused::Vault(error) => error.into(),
     }
 }

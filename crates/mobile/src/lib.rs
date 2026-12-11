@@ -2057,6 +2057,232 @@ impl Device {
     pub fn sync_status(&self) -> SyncStatus {
         self.inner.status()
     }
+
+    /// The optional browser-facing WebSocket relay URL recorded in the vault.
+    pub fn relay_ws_url(&self) -> Result<Option<String>, MobileError> {
+        self.tokio.block_on(self.inner.relay_ws_url())
+    }
+
+    /// Paired Track 1 remote thin browser extensions stored in `browsers.sqlite3`.
+    pub fn paired_browsers(&self) -> Vec<PairedBrowserInfo> {
+        self.inner.paired_browsers()
+    }
+
+    /// Revokes a paired remote browser immediately by its 64-hex SHA-256 TLS pin.
+    pub fn remove_paired_browser(&self, pin_hex: String) -> Result<bool, MobileError> {
+        self.inner.remove_paired_browser(&pin_hex)
+    }
+
+    /// Starts a 5-minute pairing window (`OSM-BROWSER1-...`) for a thin browser
+    /// extension to pair over `osm-relay`.
+    pub fn start_browser_pairing(
+        &self,
+        relay_ws_url: String,
+        device_label: String,
+    ) -> Result<BrowserPairingStart, MobileError> {
+        self.tokio.block_on(
+            self.inner
+                .start_browser_pairing(&relay_ws_url, &device_label),
+        )
+    }
+
+    /// Blocks until a browser connects with the link code's pairing token and
+    /// returns the 6-digit SAS code for owner comparison.
+    pub fn await_browser_pairing(&self) -> Result<BrowserPairingPrompt, MobileError> {
+        self.tokio.block_on(self.inner.await_browser_pairing())
+    }
+
+    /// Approves (persisting into `browsers.sqlite3`) or declines the browser
+    /// waiting on SAS confirmation.
+    pub fn confirm_browser_pairing(
+        &self,
+        approve: bool,
+    ) -> Result<Option<PairedBrowserInfo>, MobileError> {
+        self.tokio
+            .block_on(self.inner.confirm_browser_pairing(approve))
+    }
+
+    /// Cancels an active browser pairing window immediately.
+    pub fn cancel_browser_pairing(&self) {
+        self.tokio.block_on(self.inner.cancel_browser_pairing())
+    }
+
+    /// The remote browser fill or passkey request currently waiting for owner
+    /// approval on this device, if any.
+    pub fn remote_browser_request(&self) -> Result<Option<RemoteBrowserRequest>, MobileError> {
+        self.tokio.block_on(self.inner.remote_browser_request())
+    }
+
+    pub fn approve_remote_login(
+        &self,
+        request_id: String,
+        item_id: String,
+    ) -> Result<(), MobileError> {
+        self.tokio
+            .block_on(self.inner.approve_remote_login(&request_id, &item_id))
+    }
+
+    pub fn approve_remote_new_login(
+        &self,
+        request_id: String,
+        title: String,
+        username: String,
+        password: String,
+    ) -> Result<String, MobileError> {
+        let password = Zeroizing::new(password);
+        self.tokio.block_on(self.inner.approve_remote_new_login(
+            &request_id,
+            &title,
+            &username,
+            &password,
+        ))
+    }
+
+    pub fn approve_remote_update_password(
+        &self,
+        request_id: String,
+        item_id: String,
+        password: String,
+    ) -> Result<(), MobileError> {
+        let password = Zeroizing::new(password);
+        self.tokio
+            .block_on(
+                self.inner
+                    .approve_remote_update_password(&request_id, &item_id, &password),
+            )
+    }
+
+    pub fn approve_remote_card(
+        &self,
+        request_id: String,
+        item_id: String,
+    ) -> Result<(), MobileError> {
+        self.tokio
+            .block_on(self.inner.approve_remote_card(&request_id, &item_id))
+    }
+
+    pub fn approve_remote_identity(
+        &self,
+        request_id: String,
+        item_id: String,
+    ) -> Result<(), MobileError> {
+        self.tokio
+            .block_on(self.inner.approve_remote_identity(&request_id, &item_id))
+    }
+
+    pub fn approve_remote_passkey_create(
+        &self,
+        request_id: String,
+        into_item_id: Option<String>,
+        verified: bool,
+    ) -> Result<(), MobileError> {
+        self.tokio
+            .block_on(self.inner.approve_remote_passkey_create(
+                &request_id,
+                into_item_id.as_deref(),
+                verified,
+            ))
+    }
+
+    pub fn approve_remote_passkey_get(
+        &self,
+        request_id: String,
+        item_id: String,
+        credential_id: String,
+        verified: bool,
+    ) -> Result<(), MobileError> {
+        self.tokio.block_on(self.inner.approve_remote_passkey_get(
+            &request_id,
+            &item_id,
+            &credential_id,
+            verified,
+        ))
+    }
+
+    pub fn use_browser_remote_passkey(&self, request_id: String) -> bool {
+        self.inner.use_browser_remote_passkey(&request_id)
+    }
+
+    pub fn deny_remote_browser_request(&self, request_id: String) -> bool {
+        self.inner.deny_remote_browser_request(&request_id)
+    }
+}
+
+/// A paired Track 1 thin browser extension allowed to request fills on `b'B'`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PairedBrowserInfo {
+    pub pin_hex: String,
+    pub label: String,
+    pub browser_kind: String,
+    pub paired_at: u64,
+}
+
+/// Out-of-band `OSM-BROWSER1-...` code produced when the owner taps "Link a browser".
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrowserPairingStart {
+    pub link_code: String,
+    pub expires_at: u64,
+}
+
+impl std::fmt::Debug for BrowserPairingStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserPairingStart")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Incoming thin browser awaiting 6-digit SAS comparison on the phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BrowserPairingPrompt {
+    pub browser_pin_hex: String,
+    pub browser_kind: String,
+    pub label: String,
+    pub sas: String,
+}
+
+/// Kind of pending Track 1 remote browser request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RemoteBrowserKind {
+    Login,
+    Signup,
+    Card,
+    Identity,
+    PasskeyCreate,
+    PasskeyGet,
+}
+
+/// Non-secret passkey choice shown for a pending remote browser passkey sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RemotePasskeyOption {
+    pub item_id: String,
+    pub title: String,
+    pub credential_id: String,
+    pub user_name: String,
+    pub user_display_name: String,
+}
+
+/// A pending Track 1 remote browser request awaiting owner decision on the phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteBrowserRequest {
+    pub request_id: String,
+    pub origin: String,
+    pub browser: String,
+    pub browser_label: String,
+    pub seconds_left: u64,
+    pub locked: bool,
+    pub kind: RemoteBrowserKind,
+    pub logins: Vec<ItemSummary>,
+    pub cards: Vec<ItemSummary>,
+    pub identities: Vec<ItemSummary>,
+    pub passkeys: Vec<RemotePasskeyOption>,
+    pub rp_id: Option<String>,
+    pub rp_name: Option<String>,
+    pub user_name: Option<String>,
+    pub user_display_name: Option<String>,
+    pub user_verification_required: bool,
+    pub max_password_length: u32,
+    pub has_current_password: bool,
 }
 
 impl Device {

@@ -10,20 +10,119 @@
     font: 14px/1.5 system-ui, sans-serif;
     --muted-fg: #55514a;
     --focus-ring: #6b491c;
+    --primary-bg: #754f20;
+    --primary-fg: #ffffff;
+    --badge-bg: rgba(117, 79, 32, 0.14);
+    --badge-fg: #6b491c;
+    --filled-bg: rgba(27, 102, 59, 0.14);
+    --filled-fg: #1b6339;
+    --problem-bg: rgba(164, 42, 23, 0.14);
+    --problem-fg: #9a2514;
+    --problem-border: rgba(164, 42, 23, 0.38);
+    --surface-border: rgba(127, 127, 127, 0.32);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --muted-fg: #c2bcb2;
       --focus-ring: #f0c47f;
+      --primary-bg: #dda45b;
+      --primary-fg: #1d1408;
+      --badge-bg: rgba(240, 196, 127, 0.18);
+      --badge-fg: #f3cf94;
+      --filled-bg: rgba(125, 214, 158, 0.2);
+      --filled-fg: #9ce5b7;
+      --problem-bg: rgba(245, 132, 114, 0.2);
+      --problem-fg: #ffb4a8;
+      --problem-border: rgba(245, 132, 114, 0.48);
+      --surface-border: rgba(255, 255, 255, 0.2);
     }
   }
   body { max-width: 36rem; margin: 24px auto; padding: 0 16px; }
   h1 { font-size: 18px; }
-  label { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; cursor: pointer; }
-  input { margin-top: 4px; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  section + section { border-top: 1px solid var(--surface-border); padding-top: 16px; margin-top: 20px; }
+  label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; cursor: pointer; }
+  label.field { display: block; font-weight: 600; margin: 12px 0 4px; }
+  label.radio { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
+  input[type="checkbox"], input[type="radio"] { margin-top: 3px; }
+  input[type="text"], textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+  }
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; resize: vertical; }
   p { margin: 8px 0; }
+  .muted { color: var(--muted-fg); }
   #state { color: var(--muted-fg); }
-  :is(input, button, a):focus-visible {
+  .card {
+    margin: 12px 0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--surface-border);
+  }
+  .card.sas {
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+    border-color: transparent;
+  }
+  .card.paired {
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+    border-color: transparent;
+  }
+  .sas-code {
+    font: 700 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.14em;
+    margin: 8px 0;
+  }
+  #remote-status {
+    margin: 10px 0;
+    min-height: 1.5em;
+    color: var(--muted-fg);
+  }
+  #remote-status[data-kind="error"] {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border: 1px solid var(--problem-border);
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  fieldset {
+    border: 1px solid var(--surface-border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin: 12px 0;
+  }
+  legend { font-weight: 600; padding: 0 4px; }
+  :is(input, textarea, button, a):focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
@@ -40,10 +139,56 @@
 <body>
 <main>
   <h1 data-i18n="extName">Open Secret Manager</h1>
-  <label><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
-  <p id="all-sites-on-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
-  <p id="all-sites-off-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
-  <p id="state" role="status" aria-live="polite" aria-atomic="true"></p>
+
+  <section aria-labelledby="all-sites-label">
+    <label class="check" id="all-sites-label"><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
+    <p id="all-sites-on-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
+    <p id="all-sites-off-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
+    <p id="state" role="status" aria-live="polite" aria-atomic="true"></p>
+  </section>
+
+  <section aria-labelledby="remote-heading">
+    <h2 id="remote-heading" data-i18n="optionsRemoteHeading">Remote device (phone or other computer)</h2>
+    <p class="muted" data-i18n="optionsRemoteDesc">Pair this browser with Open Secret Manager on your phone over your relay so you can fill logins without installing the desktop app here. This extension still never stores your vault or sees your vault list.</p>
+
+    <p id="remote-unavailable" class="muted" hidden data-i18n="optionsRemoteUnavailable">Remote device pairing is not included in this build of the extension.</p>
+
+    <div id="remote-paired-panel" hidden>
+      <div class="card paired">
+        <strong id="remote-device-label"></strong>
+        <p id="remote-paired-meta"></p>
+      </div>
+      <fieldset>
+        <legend data-i18n="optionsRemoteModeHeading">Connection method</legend>
+        <label class="radio"><input type="radio" name="transport-mode" id="mode-remote" value="remote"> <span data-i18n="optionsRemoteModeRemote">Ask paired remote device over relay</span></label>
+        <label class="radio"><input type="radio" name="transport-mode" id="mode-native" value="native"> <span data-i18n="optionsRemoteModeNative">Ask desktop app on this computer</span></label>
+      </fieldset>
+      <div class="actions">
+        <button id="remote-disconnect" type="button" data-i18n="optionsRemoteDisconnectBtn">Disconnect remote device</button>
+      </div>
+    </div>
+
+    <form id="remote-pair-form" hidden>
+      <label class="field" for="remote-link-code" data-i18n="optionsRemoteCodeLabel">Pairing code from your device</label>
+      <textarea id="remote-link-code" rows="3" placeholder="OSM-BROWSER1-..." autocomplete="off" spellcheck="false"></textarea>
+      <label class="field" for="remote-browser-name" data-i18n="optionsRemoteBrowserLabel">Name for this browser</label>
+      <input id="remote-browser-name" type="text" maxlength="64" autocomplete="off">
+      <div class="actions">
+        <button id="remote-pair-btn" type="submit" class="primary" data-i18n="optionsRemotePairBtn">Pair device</button>
+      </div>
+    </form>
+
+    <div id="remote-sas-box" class="card sas" hidden>
+      <strong data-i18n="optionsRemoteSasTitle">Compare this code on your device</strong>
+      <div id="remote-sas-code" class="sas-code"></div>
+      <p id="remote-sas-prompt"></p>
+      <div class="actions">
+        <button id="remote-pair-cancel" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
+      </div>
+    </div>
+
+    <p id="remote-status" role="status" aria-live="polite" aria-atomic="true"></p>
+  </section>
 </main>
 <script src="options.js"></script>
 </body>
