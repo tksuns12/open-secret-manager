@@ -112,6 +112,14 @@ let previewLoginFill: FillAsked | null = previewAsks("signup-change-fill") ? {
   notOffered: [],
 } : null;
 
+/** With `?save-login`: a captured browser login waiting to be saved or updated. */
+let previewSaveLogin: FillAsked | null = previewAsks("save-login") ? {
+  requestId: "preview-save-login", origin: "https://signup.example.com", browser: "Chromium", secondsLeft: 120, session: "preview",
+  logins: [{ id: "1", title: "Example", username: "hello@northstar.dev", url: "https://signup.example.com", conflict: false }],
+  otherLogins: [], notOffered: [],
+  save: { username: "new@signup.example.com", passwordLen: 20 },
+} : null;
+
 /** With `?card-fill`: a checkout page asking for a card, its number and code in a payment provider's frame. */
 let previewCardFill: FillAsked | null = previewAsks("card-fill") ? {
   requestId: "preview-card-fill", origin: "https://shop.example", browser: "Chromium", secondsLeft: 120, session: "preview",
@@ -703,7 +711,7 @@ export const bridge: DesktopBridge = {
   // `?passkey-create`, `?passkey-get`).
   async fillRequest() {
     const invoke = native();
-    return invoke ? ((await invoke("fill_request")) as FillAsked | null) : previewLoginFill ?? previewCardFill ?? previewIdentityFill ?? previewPasskey;
+    return invoke ? ((await invoke("fill_request")) as FillAsked | null) : previewLoginFill ?? previewSaveLogin ?? previewCardFill ?? previewIdentityFill ?? previewPasskey;
   },
   async approveFill(requestId, itemId, session) {
     const invoke = native();
@@ -737,6 +745,22 @@ export const bridge: DesktopBridge = {
     if (!target) throw { code: "not_for_this_page" };
     previewLoginFill = null;
   },
+  async approveSaveNew(requestId, session, title, username) {
+    const invoke = native();
+    if (invoke) return (await invoke("approve_save_new", { requestId, session, title, username })) as string;
+    if (!previewSaveLogin) throw new Error("preview");
+    const created = await this.createEntry({ title, kind: "login", username, password: "captured-preview-password", url: previewSaveLogin.origin, notes: "", favorite: false });
+    previewSaveLogin = null;
+    return created.id;
+  },
+  async approveSaveUpdate(requestId, itemId, session) {
+    const invoke = native();
+    if (invoke) { await invoke("approve_save_update", { requestId, itemId, session }); return; }
+    if (!previewSaveLogin) throw new Error("preview");
+    const target = previewEntries.find((entry) => entry.id === itemId);
+    if (!target) throw { code: "not_for_this_page" };
+    previewSaveLogin = null;
+  },
   async approveCard(requestId, itemId, session) {
     const invoke = native();
     if (invoke) { await invoke("approve_card", { requestId, itemId, session }); return; }
@@ -768,6 +792,7 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) { await invoke("deny_fill", { requestId }); return; }
     if (previewLoginFill) { previewLoginFill = null; return; }
+    if (previewSaveLogin) { previewSaveLogin = null; return; }
     if (previewCardFill) { previewCardFill = null; return; }
     if (previewIdentityFill) { previewIdentityFill = null; return; }
     if (previewPasskey) { previewPasskey = null; return; }

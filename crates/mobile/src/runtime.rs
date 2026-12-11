@@ -271,6 +271,7 @@ impl Runtime {
         let browsers = BrowserRegistry::open(directory.join(BROWSERS_FILE))
             .map_err(|error| store_problem(BROWSERS_FILE, error))?;
         let remote_desk = Desk::new(DeskConfig::default());
+        remote_desk.reject_save_requests();
         let removed = directory.join(REMOVED_MARKER).exists();
         Ok(Self {
             port,

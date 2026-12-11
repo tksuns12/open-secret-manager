@@ -1055,3 +1055,41 @@ test("FIDO CXF export warns about plaintext, requires password confirmation, and
 
   assert.deepEqual(errors, []);
 });
+
+test("save-login prompt keeps captured password off the window and saves or updates cleanly", async () => {
+  const { page, errors } = await window.open("?save-login");
+  const dialog = page.getByRole("dialog", { name: "Save a login" });
+  await dialog.waitFor();
+  await dialog.getByText("https://signup.example.com", { exact: true }).waitFor();
+  await dialog.getByText(/20 characters · kept inside the vault process/).waitFor();
+  assert.equal(await dialog.getByLabel("Title").inputValue(), "signup.example.com");
+  assert.equal(await dialog.getByLabel("User name").inputValue(), "new@signup.example.com");
+  await dialog.getByRole("button", { name: /Update password of Example/ }).waitFor();
+
+  await dialog.getByLabel("Title").fill("Signup Example");
+  const saveBtn = dialog.getByRole("button", { name: "Save as new login" });
+  await page.waitForTimeout(550);
+  await saveBtn.click();
+  await toast(page).filter({ hasText: "Signup Example was saved to your vault" }).waitFor();
+  await page.locator(".entry-row", { hasText: "Signup Example" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("sign-up fill offers inline generator customization for site password rules", async () => {
+  const { page, errors } = await window.open("?signup-fill");
+  const dialog = page.getByRole("dialog", { name: "Fill a login" });
+  await dialog.waitFor();
+  const pwInput = dialog.getByLabel("Password", { exact: true });
+  await pwInput.waitFor();
+  await dialog.getByRole("button", { name: "Customize generator" }).click();
+  const options = dialog.getByLabel("Generator options");
+  await options.waitFor();
+  // Turning off symbols regenerates a symbol-free password immediately.
+  await options.getByLabel("!@#$").uncheck();
+  await page.waitForTimeout(100);
+  const generated = await pwInput.inputValue();
+  assert.ok(generated.length >= 8);
+  assert.match(generated, /^[A-Za-z0-9]+$/);
+  await dialog.getByRole("button", { name: "Deny" }).click();
+  assert.deepEqual(errors, []);
+});

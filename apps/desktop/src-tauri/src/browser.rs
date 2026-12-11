@@ -757,6 +757,15 @@ pub struct SignUpAsked {
     has_current_password: bool,
 }
 
+/// Non-secret summary of a captured browser login waiting to be saved.
+/// The captured password stays strictly inside `Desk` and never crosses to the window.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAsked {
+    username: String,
+    password_len: usize,
+}
+
 /// What the owner is asked.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -779,6 +788,8 @@ pub struct FillAsked {
     pub(crate) passkey: Option<PasskeyAsked>,
     /// For a sign-up or change-password form.
     pub(crate) sign_up: Option<SignUpAsked>,
+    /// For a captured login waiting to be saved or updated (`save_request` v3).
+    pub(crate) save: Option<SaveAsked>,
 }
 
 /// Logins whose address would have the page's origin if it were written
@@ -868,7 +879,8 @@ pub async fn fill_request(
             if choices.session.is_some()
                 && choices.card.is_none()
                 && choices.identity.is_none()
-                && choices.passkey.is_none() =>
+                && choices.passkey.is_none()
+                && choices.save.is_none() =>
         {
             (
                 other_logins(vault, &choices.origin, &choices.logins),
@@ -946,6 +958,10 @@ pub async fn fill_request(
         max_length: asked.max_length,
         has_current_password: asked.has_current_password,
     });
+    let save = choices.save.map(|asked| SaveAsked {
+        username: asked.username,
+        password_len: asked.password_len,
+    });
     Ok(Some(FillAsked {
         session: choices.session.map(|session| session.to_string()),
         logins: choices.logins.iter().map(fill_login).collect(),
@@ -955,6 +971,7 @@ pub async fn fill_request(
         identity,
         passkey,
         sign_up,
+        save,
         request_id: choices.request_id,
         origin: choices.origin,
         browser: choices.browser,
@@ -1145,6 +1162,88 @@ pub async fn approve_update_password<R: Runtime>(
             .browser
             .desk
             .approve_update_password(&request_id, &item_id, session, vault, &password)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_for_this_page",
+                    message: "that item is not an editable login for this page".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+        state.rows_seen.keep_up(vault);
+    }
+    crate::network::schedule_sync(&app);
+    let _ = app.emit("vault-changed", ());
+    step_back(&app, &request_id);
+    Ok(())
+}
+
+/// The owner approved saving a captured browser login (`save_request` v3) as
+/// a brand-new login item for the waiting page's exact origin.
+#[tauri::command]
+pub async fn approve_save_new<R: Runtime>(
+    request_id: String,
+    session: String,
+    title: String,
+    username: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<String, CommandError> {
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the login was saved".into(),
+    };
+    let created_id = {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        let id = state
+            .browser
+            .desk
+            .approve_save_new(&request_id, session, vault, &title, &username)
+            .map_err(|refused| match refused {
+                Refused::Locked => locked(),
+                Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),
+                Refused::NotForThisPage => CommandError {
+                    code: "not_for_this_page",
+                    message: "this request is not for saving a login".into(),
+                },
+                Refused::Vault(error) => error.into(),
+            })?;
+        state.rows_seen.keep_up(vault);
+        id
+    };
+    crate::network::schedule_sync(&app);
+    let _ = app.emit("vault-changed", ());
+    step_back(&app, &request_id);
+    Ok(created_id)
+}
+
+/// The owner approved updating an existing login for the waiting page's exact
+/// origin with the captured password from a `save_request` v3.
+#[tauri::command]
+pub async fn approve_save_update<R: Runtime>(
+    request_id: String,
+    item_id: String,
+    session: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    state.browser.check_cooldown(&request_id)?;
+    let locked = || CommandError {
+        code: "locked",
+        message: "the vault locked before the password was updated".into(),
+    };
+    {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(locked)?;
+        let session = session.parse().map_err(|_| locked())?;
+        state
+            .browser
+            .desk
+            .approve_save_update(&request_id, &item_id, session, vault)
             .map_err(|refused| match refused {
                 Refused::Locked => locked(),
                 Refused::NotPending | Refused::NotVerified | Refused::Exists => fill_ended(),

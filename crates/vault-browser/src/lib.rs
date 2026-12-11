@@ -21,6 +21,6 @@ mod tests;
 
 pub use desk::{
     CardChoices, Choices, Config, Desk, HoldsPasskey, IdentityChoices, PasskeyChoices, Refused,
-    SignUpChoices,
+    SaveChoices, SignUpChoices,
 };
 pub use listen::{bind, serve, serve_remote, Bound};

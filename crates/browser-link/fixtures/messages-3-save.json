@@ -1,0 +1,14 @@
+{
+  "about": "The messages of a browser save-login request, which came with version 3 of the protocol (2026-12-11), as the Rust code wrote them when they were frozen. `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+  "from_extension": {
+    "save_request": "{\"type\":\"save_request\",\"version\":3,\"requestId\":\"9b1a0c2d-4e5f-4a6b-8c7d-1e2f3a4b5c6d\",\"tabId\":21,\"origin\":\"https://signup.example.com\",\"username\":\"new@signup.example.com\",\"password\":\"Captured#Password!2026\"}"
+  },
+  "host_to_session": {
+    "from_chromium": "{\"caller\":{\"browser\":\"chromium\",\"extension\":\"chrome-extension://hjgekjgkjnakgmiopldddikdkcjhnmge/\"},\"save\":{\"version\":3,\"requestId\":\"9b1a0c2d-4e5f-4a6b-8c7d-1e2f3a4b5c6d\",\"tabId\":21,\"origin\":\"https://signup.example.com\",\"username\":\"new@signup.example.com\",\"password\":\"Captured#Password!2026\"}}",
+    "from_firefox": "{\"caller\":{\"browser\":\"firefox\",\"extension\":\"extension@opensecretmanager.org\"},\"save\":{\"version\":3,\"requestId\":\"9b1a0c2d-4e5f-4a6b-8c7d-1e2f3a4b5c6d\",\"tabId\":21,\"origin\":\"https://signup.example.com\",\"username\":\"new@signup.example.com\",\"password\":\"Captured#Password!2026\"}}"
+  },
+  "to_extension": {
+    "save_reply": "{\"type\":\"save_reply\",\"requestId\":\"9b1a0c2d-4e5f-4a6b-8c7d-1e2f3a4b5c6d\",\"tabId\":21,\"origin\":\"https://signup.example.com\",\"updated\":false}"
+  },
+  "version": 3
+}

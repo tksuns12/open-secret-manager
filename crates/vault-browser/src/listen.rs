@@ -3,7 +3,7 @@ use std::{io, time::Duration};
 use osm_browser_link::{
     frame::{self, Body, Prefix},
     Caller, Ceremony, Failure, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey,
-    ForwardedSignup, Refusal, Request, Response, Waiting,
+    ForwardedSave, ForwardedSignup, Refusal, Request, Response, Waiting,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -64,6 +64,8 @@ pub(crate) async fn converse(mut stream: impl AsyncRead + AsyncWrite + Unpin, de
         (caller, Asked::Login(request))
     } else if let Ok(ForwardedSignup { caller, signup }) = osm_browser_link::read_strict(&body) {
         (caller, Asked::Signup(signup))
+    } else if let Ok(ForwardedSave { caller, save }) = osm_browser_link::read_strict(&body) {
+        (caller, Asked::Save(save))
     } else if let Ok(ForwardedCard { caller, card }) = osm_browser_link::read_strict(&body) {
         (caller, Asked::Card(card))
     } else if let Ok(ForwardedIdentity { caller, identity }) = osm_browser_link::read_strict(&body)
@@ -104,6 +106,7 @@ pub async fn serve_remote(
     let asked = match Request::read(&body) {
         Ok(Request::FillRequest(request)) => Asked::Login(request),
         Ok(Request::SignupRequest(signup)) => Asked::Signup(signup),
+        Ok(Request::SaveRequest(save)) => Asked::Save(save),
         Ok(Request::CardRequest(card)) => Asked::Card(card),
         Ok(Request::IdentityRequest(identity)) => Asked::Identity(identity),
         Ok(Request::PasskeyCreate(passkey)) => Asked::Passkey(Ceremony::Create, passkey),

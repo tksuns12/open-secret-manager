@@ -936,6 +936,25 @@ export const KO_MESSAGES = {
   "Vault navigation": "볼트 탐색",
   "Breadcrumb": "현재 위치",
   "Vault items": "볼트 항목",
+
+  // Browser save-login (v3) & inline signup generator options
+  "Save a login for {origin}": "{origin}의 로그인 저장",
+  "Save a login": "로그인 저장",
+  "{browser} asks to save a login for {origin}": "{browser}이(가) {origin}의 로그인을 저장하려고 합니다",
+  "Unlock to save or update this login. Nothing is saved until you confirm.": "잠금을 해제해 이 로그인을 저장하거나 업데이트하세요. 확인하기 전까지 저장되지 않습니다.",
+  "{title} was saved to your vault": "{title}이(가) 볼트에 저장되었습니다",
+  "Updated {title} with the captured password": "입력한 비밀번호로 {title}을(를) 업데이트했습니다",
+  "The browser no longer waits for this · nothing was saved": "브라우저가 더 이상 기다리지 않습니다 · 아무것도 저장되지 않았습니다",
+  "That item cannot be updated for this page · nothing was saved": "이 페이지에 대해 해당 항목을 업데이트할 수 없습니다 · 아무것도 저장되지 않았습니다",
+  "Save this login captured on ": "다음 사이트에서 입력한 로그인을 저장합니다: ",
+  " into your vault, or update an existing login below.": ". 새 항목으로 저장하거나 아래 기존 로그인을 업데이트하세요.",
+  "Captured password": "입력한 비밀번호",
+  "{count} characters · kept inside the vault process": "{count}자 · 볼트 프로세스 내부에서만 보관됨",
+  "Update existing login for {origin} (previous password stays in History)": "{origin}의 기존 로그인 업데이트 (이전 비밀번호는 기록에 남음)",
+  "Update password of {title}{user}": "{title}{user}의 비밀번호 업데이트",
+  "Save as new login": "새 로그인으로 저장",
+  "Customize generator": "생성기 세부 설정",
+  "Hide options": "옵션 접기",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

@@ -118,6 +118,14 @@ proptest! {
                 prop_assert_eq!(signup.frame_id, 0);
                 prop_assert!(signup.max_length <= crate::MAX_PASSWORD_LENGTH_HINT);
             }
+            Ok(Request::SaveRequest(save)) => {
+                let origin = save.check();
+                prop_assert!(origin.is_ok());
+                prop_assert_eq!(origin.unwrap().to_string(), save.origin.clone());
+                prop_assert!(is_id(&save.request_id) && save.tab_id >= 0);
+                prop_assert!(!save.password.is_empty() && save.password.len() <= crate::MAX_SAVE_PASSWORD);
+                prop_assert!(save.username.len() <= crate::MAX_SAVE_USERNAME);
+            }
             Ok(Request::Cancel(cancel)) => prop_assert!(is_id(&cancel.request_id)),
             Ok(Request::CardRequest(card)) => {
                 let origin = card.check();

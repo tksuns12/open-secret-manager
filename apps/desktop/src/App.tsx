@@ -830,6 +830,43 @@ function App() {
     }
   }
 
+  async function sendSaveNew(draft: { title: string; username: string }) {
+    if (!fill?.session) return;
+    fillDecided.current = fill.requestId;
+    try {
+      await bridge.approveSaveNew(fill.requestId, fill.session, draft.title, draft.username);
+      setFill(null);
+      setEntries(await bridge.listEntries());
+      setNotice(t("{title} was saved to your vault", { title: draft.title }));
+    } catch (error) {
+      fillDecided.current = null;
+      const code = (error as { code?: string } | null)?.code;
+      setNotice(code === "locked" ? t("The vault locked before the login was saved · unlock and try again")
+        : code === "fill_ended" ? t("The browser no longer waits for this · nothing was saved")
+        : commandMessage(error, t("The new login could not be saved")));
+      loadFill();
+    }
+  }
+
+  async function sendSaveUpdate(login: FillLogin) {
+    if (!fill?.session) return;
+    fillDecided.current = fill.requestId;
+    try {
+      await bridge.approveSaveUpdate(fill.requestId, login.id, fill.session);
+      setFill(null);
+      setEntries(await bridge.listEntries());
+      setNotice(t("Updated {title} with the captured password", { title: login.title }));
+    } catch (error) {
+      fillDecided.current = null;
+      const code = (error as { code?: string } | null)?.code;
+      setNotice(code === "locked" ? t("The vault locked before the password was saved · unlock and try again")
+        : code === "fill_ended" ? t("The browser no longer waits for this · nothing was saved")
+        : code === "not_for_this_page" ? t("That item cannot be updated for this page · nothing was saved")
+        : commandMessage(error, t("The password could not be updated")));
+      loadFill();
+    }
+  }
+
   async function sendCard(card: FillCardChoice) {
     if (!fill?.session) return;
     fillDecided.current = fill.requestId;
@@ -1030,7 +1067,7 @@ function App() {
             })}</div>}
             <div className="entry-list" role="region" aria-label={t("Vault items")}>{visible.map((entry, index) => <button key={entry.id} className={`entry-row ${active?.id === entry.id ? "selected" : ""}`} aria-current={active?.id === entry.id ? "true" : undefined} onClick={() => setSelected(entry.id)} onKeyDown={(event) => onEntryKeyDown(event, index)}><div className={`entry-logo logo-${entry.kind}`} aria-hidden="true">{entry.kind === "secure_note" ? "▤" : entry.title.slice(0, 1)}</div><div className="entry-copy"><strong>{entry.title}</strong><span>{subtitle(entry)}</span></div><div className="entry-meta">{attention.has(entry.id) && <span className="attention" title={attention.get(entry.id)?.join(" ")} aria-label={t("Needs attention")}>!</span>}{entry.favorite && <span className="favorite" aria-label={t("Favorite")}>★</span>}</div></button>)}{visible.length === 0 && <div className="empty-list"><Search size={22} aria-hidden="true" /><strong>{t("No matching items")}</strong><span>{t("Try a different search or filter.")}</span></div>}</div>
           </div>
-          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => setArchivesOpen(true)}>{t("Look into the copy that was put away")}</button>}</div> : active ? <><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
+          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => setArchivesOpen(true)}>{t("Look into the copy that was put away")}</button>}</div> : active ? <><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
         </div>
         {rowsChanged && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-changed-card"><strong>{t("Something in this vault's file was taken out, changed, or set back")}</strong><span>{t("Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.")}</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>{t("I understand")}</button></div></div> : rowsUnchecked && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-unchecked-card"><strong>{t("The vault's file could not be checked against an earlier copy")}</strong><span>{t("This computer's keystore did not answer, so this unlock could not tell whether an earlier copy of the vault's file was put in its place. Nothing was found changed. Allow Open Secret Manager in the keystore (the Keychain on macOS, the keyring on Linux) to have it checked again at the next unlock.")}</span><button onClick={() => setRowsUnchecked(false)}>{t("I understand")}</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay" role="region" aria-label={t("Recovery key · store this offline")}><div className="recovery-card"><strong>{t("Recovery key · store this offline")}</strong><code>{recoveryKey}</code><span>{t("It is shown after every unlock until you confirm here that you stored it.")}</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>{t("I stored it")}</button></div></div>}
         <footer className="footer-bar"><div><Wifi size={14} aria-hidden="true" /><span>{previewMode ? t("Development preview") : t("Local vault")}</span><span className="footer-separator" aria-hidden="true">•</span><span>{previewMode ? t("No native sync session") : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : setDevicesOpen(true)}>{t("Devices")} <ChevronRight size={14} aria-hidden="true" /></button></footer>
@@ -1048,7 +1085,7 @@ function App() {
       {settingsOpen && <ModalDialog eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => setSettingsOpen(false)}><SettingsPanel localePreference={preference} onLocaleChange={setPreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} /></ModalDialog>}
       {importOpen && !locked && <ModalDialog eyebrow={t("IMPORT")} title={t("Bring in logins from another app")} closeLabel={t("Close")} onClose={closeImport}><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></ModalDialog>}
       {exportOpen && !locked && <ModalDialog eyebrow={t("EXPORT")} title={t("Export as FIDO CXF")} closeLabel={t("Close")} onClose={() => setExportOpen(false)}><ExportPanel onOpenBackup={previewMode ? undefined : () => { setExportOpen(false); setBackupOpen(true); }} onNotice={setNotice} /></ModalDialog>}
-      {fill && !locked && <ModalDialog eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
+      {fill && !locked && <ModalDialog eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.save ? t("Save a login for {origin}", { origin: fill.origin }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.save ? t("Save a login") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.save ? <SavePanel key={`${fill.requestId} ${fill.session}`} asked={fill} onSaveNew={sendSaveNew} onUpdateExisting={sendSaveUpdate} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"} role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={15} aria-hidden="true" />{notice}</div>}
     </div>
   );
@@ -1330,10 +1367,14 @@ function FillPanel({
   const [newPassword, setNewPassword] = useState("");
   const [passwordCapped, setPasswordCapped] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(startCreating);
-  const [newUsePassphrase, setNewUsePassphrase] = useState(Boolean(generator?.passphrase));
+  const [showGenOptions, setShowGenOptions] = useState(false);
+  const [localGen, setLocalGen] = useState<GeneratorChoice | null>(generator);
   const [left, setLeft] = useState(asked.secondsLeft);
   const [sending, setSending] = useState(false);
   const [cooling, setCooling] = useState(true);
+  useEffect(() => {
+    if (generator && !localGen) setLocalGen(generator);
+  }, [generator, localGen]);
   useEffect(() => {
     setCooling(true);
     const delay = window.setTimeout(() => setCooling(false), 500);
@@ -1345,15 +1386,16 @@ function FillPanel({
     return () => window.clearInterval(timer);
   }, [asked.secondsLeft]);
 
-  async function generateForCreate(usePassphrase: boolean) {
-    if (!generator || fieldTooShort) return;
+  async function generateForCreate(choice: GeneratorChoice | null) {
+    const activeChoice = choice ?? localGen ?? generator;
+    if (!activeChoice || fieldTooShort) return;
     try {
-      const kinds = [generator.lowercase, generator.uppercase, generator.digits, generator.symbols].filter(Boolean).length;
-      const cappedChoice: GeneratorChoice = maxLength >= MIN_GENERATED_PASSWORD_LENGTH && generator.length > maxLength
-        ? { ...generator, passphrase: false, length: Math.max(maxLength, Math.max(kinds, 1)) }
-        : { ...generator, passphrase: false };
-      if (usePassphrase) {
-        const phrase = await bridge.generatePassword({ ...generator, passphrase: true });
+      const kinds = [activeChoice.lowercase, activeChoice.uppercase, activeChoice.digits, activeChoice.symbols].filter(Boolean).length;
+      const cappedChoice: GeneratorChoice = maxLength >= MIN_GENERATED_PASSWORD_LENGTH && activeChoice.length > maxLength
+        ? { ...activeChoice, passphrase: false, length: Math.max(maxLength, Math.max(kinds, 1)) }
+        : { ...activeChoice, passphrase: false };
+      if (activeChoice.passphrase) {
+        const phrase = await bridge.generatePassword({ ...activeChoice, passphrase: true });
         if (maxLength < MIN_GENERATED_PASSWORD_LENGTH || phrase.length <= maxLength) {
           setNewPassword(phrase);
           setPasswordCapped(false);
@@ -1366,27 +1408,30 @@ function FillPanel({
       }
       const generated = await bridge.generatePassword(cappedChoice);
       setNewPassword(generated);
-      setPasswordCapped(maxLength >= MIN_GENERATED_PASSWORD_LENGTH && cappedChoice.length < generator.length);
+      setPasswordCapped(maxLength >= MIN_GENERATED_PASSWORD_LENGTH && cappedChoice.length < activeChoice.length);
     } catch { /* keep current */ }
   }
 
   useEffect(() => {
-    if (startCreating && !newPassword && generator && !fieldTooShort) {
-      void generateForCreate(Boolean(generator.passphrase));
+    if (startCreating && !newPassword && (localGen ?? generator) && !fieldTooShort) {
+      void generateForCreate(localGen ?? generator);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startCreating, generator, fieldTooShort]);
 
   async function openCreate() {
     setCreating(true);
-    if (!newPassword && generator && !fieldTooShort) {
-      await generateForCreate(newUsePassphrase);
+    if (!newPassword && (localGen ?? generator) && !fieldTooShort) {
+      await generateForCreate(localGen ?? generator);
     }
   }
 
-  async function switchCreateMode(usePassphrase: boolean) {
-    setNewUsePassphrase(usePassphrase);
-    await generateForCreate(usePassphrase);
+  function updateLocalGen(patch: Partial<GeneratorChoice>) {
+    const base = localGen ?? generator;
+    if (!base) return;
+    const next = { ...base, ...patch };
+    setLocalGen(next);
+    void generateForCreate(next);
   }
 
   const exactLogin = !chosenIsOther ? asked.logins.find((candidate) => candidate.id === chosen) ?? null : null;
@@ -1403,6 +1448,7 @@ function FillPanel({
   const differentSite = filteredOther.filter((candidate) => !candidate.sameSite);
 
   if (creating) {
+    const activeGen = localGen ?? generator;
     const updatable = asked.logins.filter((candidate) => !candidate.conflict);
     const canUpdate = Boolean(newPassword && !sending && !cooling);
     const canSave = Boolean(newTitle.trim() && newPassword && !sending && !cooling);
@@ -1414,13 +1460,39 @@ function FillPanel({
           <div className="password-row">
             <input aria-label={t("Password")} type={showNewPassword ? "text" : "password"} value={newPassword} autoComplete="off" onChange={(event) => { setNewPassword(event.target.value); setPasswordCapped(false); }} />
             <button type="button" className="secondary" onClick={() => setShowNewPassword((shown) => !shown)}>{showNewPassword ? t("Hide") : t("Show")}</button>
-            {generator && !fieldTooShort && <button type="button" className="secondary" onClick={() => void generateForCreate(newUsePassphrase)}>{t("Generate")}</button>}
+            {activeGen && !fieldTooShort && <button type="button" className="secondary" onClick={() => void generateForCreate(activeGen)}>{t("Generate")}</button>}
           </div>
         </label>
         {passwordCapped && <p className="review-hint">{t("This field takes at most {max} characters, so the password has {length}.", { max: maxLength, length: newPassword.length })}</p>}
-        {generator && !fieldTooShort && <div className="form-actions" role="group" aria-label={t("New login password mode")}>
-          <button type="button" className={newUsePassphrase ? "secondary" : "generate-button"} aria-pressed={!newUsePassphrase} onClick={() => void switchCreateMode(false)}>{t("Password")}</button>
-          <button type="button" className={newUsePassphrase ? "generate-button" : "secondary"} aria-pressed={newUsePassphrase} onClick={() => void switchCreateMode(true)}>{t("Passphrase")}</button>
+        {activeGen && !fieldTooShort && <div className="form-actions" role="group" aria-label={t("New login password mode")}>
+          <button type="button" className={activeGen.passphrase ? "secondary" : "generate-button"} aria-pressed={!activeGen.passphrase} onClick={() => updateLocalGen({ passphrase: false })}>{t("Password")}</button>
+          <button type="button" className={activeGen.passphrase ? "generate-button" : "secondary"} aria-pressed={activeGen.passphrase} onClick={() => updateLocalGen({ passphrase: true })}>{t("Passphrase")}</button>
+          <button type="button" className="secondary" aria-expanded={showGenOptions} onClick={() => setShowGenOptions((open) => !open)}>{showGenOptions ? t("Hide options") : t("Customize generator")}</button>
+        </div>}
+        {activeGen && !fieldTooShort && showGenOptions && <div className="generator" aria-label={t("Generator options")}>
+          {activeGen.passphrase ? <>
+            <div className="range-label" aria-hidden="true">{t("Words")} <strong>{activeGen.words}</strong></div>
+            <input type="range" aria-label={t("Words")} min="3" max="10" value={activeGen.words} onChange={(event) => updateLocalGen({ words: Number(event.target.value) })} />
+            <label>{t("Separator")}
+              <select aria-label={t("Separator")} value={activeGen.separator} onChange={(event) => updateLocalGen({ separator: event.target.value })}>
+                {([["-", "Hyphen (-)"], [".", "Period (.)"], ["_", "Underscore (_)"], [" ", "Space"], ["", "None"]] as const).map(([sep, label]) => <option key={label} value={sep}>{t(label)}</option>)}
+              </select>
+            </label>
+            <div className="generator-options">
+              <label className="check-row"><input type="checkbox" checked={activeGen.capitalize} onChange={(event) => updateLocalGen({ capitalize: event.target.checked })} /> {t("Capitalize")}</label>
+              <label className="check-row"><input type="checkbox" checked={activeGen.includeNumber} onChange={(event) => updateLocalGen({ includeNumber: event.target.checked })} /> {t("Include a number")}</label>
+            </div>
+          </> : <>
+            <div className="range-label" aria-hidden="true">{t("Length")} <strong>{activeGen.length}</strong></div>
+            <input type="range" aria-label={t("Length")} min="8" max={maxLength >= MIN_GENERATED_PASSWORD_LENGTH ? Math.min(64, maxLength) : 64} value={Math.min(activeGen.length, maxLength >= MIN_GENERATED_PASSWORD_LENGTH ? Math.min(64, maxLength) : 64)} onChange={(event) => updateLocalGen({ length: Number(event.target.value) })} />
+            <div className="generator-options">
+              {([["uppercase", "A–Z"], ["lowercase", "a–z"], ["digits", "0–9"], ["symbols", "!@#$"]] as const).map(([kind, label]) => {
+                const chosenKinds = (["uppercase", "lowercase", "digits", "symbols"] as const).filter((k) => activeGen[k]).length;
+                return <label key={kind} className="check-row"><input type="checkbox" checked={activeGen[kind]} disabled={activeGen[kind] && chosenKinds === 1} onChange={(event) => updateLocalGen({ [kind]: event.target.checked })} /> {label}</label>;
+              })}
+            </div>
+            <label className="check-row generator-look-alike"><input type="checkbox" checked={activeGen.avoidLookAlike} onChange={(event) => updateLocalGen({ avoidLookAlike: event.target.checked })} /> {t("Avoid look-alikes")} <code>l I 1 O 0</code></label>
+          </>}
         </div>}
         {updatable.length > 0 && <>
           <p className="review-hint">{t("Update an existing login for {origin} (its earlier password stays in History)", { origin: asked.origin })}</p>
@@ -1488,6 +1560,72 @@ function FillPanel({
     {!signUp && <button type="button" className="link-button" onClick={() => void openCreate()}>{t("+ Create a new login for {origin}", { origin: asked.origin })}</button>}
     <p className="review-hint">{left > 0 ? (left === 1 ? t("The browser waits {count} more second.", { count: left }) : t("The browser waits {count} more seconds.", { count: left })) : t("The browser has stopped waiting.")}</p>
     <div className="form-actions"><button className="secondary" disabled={sending} onClick={onDeny}>{t("Deny")}</button><button className="generate-button" disabled={!selected || sending || cooling} onClick={() => { if (selected && !cooling) { setSending(true); onFill(selected, chosenIsOther); } }}>{selected ? (chosenIsOther ? t("Fill {title} anyway", { title: selected.title }) : t("Fill {title}", { title: selected.title })) : t("Choose a login")}</button></div>
+  </div>;
+}
+
+/** A captured browser login (`save_request` v3) waiting to be saved as a new
+ * item or to update an existing login for that exact origin. The captured
+ * password stays strictly inside Rust memory and never enters the window. */
+function SavePanel({
+  asked,
+  onSaveNew,
+  onUpdateExisting,
+  onDeny,
+}: {
+  asked: FillAsked;
+  onSaveNew: (draft: { title: string; username: string }) => Promise<void>;
+  onUpdateExisting: (login: FillLogin) => Promise<void>;
+  onDeny: () => void;
+}) {
+  const { t } = useI18n();
+  const save = asked.save!;
+  const defaultTitle = (() => { try { return new URL(asked.origin).hostname; } catch { return asked.origin; } })();
+  const [title, setTitle] = useState(defaultTitle);
+  const [username, setUsername] = useState(save.username);
+  const [left, setLeft] = useState(asked.secondsLeft);
+  const [sending, setSending] = useState(false);
+  const [cooling, setCooling] = useState(true);
+  useEffect(() => {
+    setCooling(true);
+    const delay = window.setTimeout(() => setCooling(false), 500);
+    return () => window.clearTimeout(delay);
+  }, [asked.requestId]);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = window.setInterval(() => setLeft(Math.max(0, asked.secondsLeft - Math.floor((Date.now() - started) / 1000))), 1000);
+    return () => window.clearInterval(timer);
+  }, [asked.secondsLeft]);
+
+  const updatable = asked.logins.filter((candidate) => !candidate.conflict);
+  const canSave = Boolean(title.trim() && !sending && !cooling);
+
+  return <div className="device-panel">
+    <p className="review-hint">{t("Save this login captured on ")}<strong>{asked.origin}</strong>{t(" into your vault, or update an existing login below.")}</p>
+    <div className="passkey-verify">
+      <label className="field-label">{t("Title")}<input aria-label={t("Title")} type="text" value={title} autoComplete="off" onChange={(event) => setTitle(event.target.value)} /></label>
+      <label className="field-label">{t("User name")}<input aria-label={t("User name")} type="text" placeholder={t("Optional")} value={username} autoComplete="off" onChange={(event) => setUsername(event.target.value)} /></label>
+      <div className="field-label">
+        <span>{t("Captured password")}</span>
+        <p className="review-hint" style={{ margin: "4px 0 0" }}>•••••••• · {t("{count} characters · kept inside the vault process", { count: save.passwordLen })}</p>
+      </div>
+      {updatable.length > 0 && <>
+        <p className="review-hint">{t("Update existing login for {origin} (previous password stays in History)", { origin: asked.origin })}</p>
+        {updatable.map((candidate) => <button key={candidate.id} type="button" className={candidate.username && candidate.username.toLowerCase() === save.username.trim().toLowerCase() ? "generate-button" : "secondary"} disabled={sending || cooling} onClick={() => {
+          if (sending || cooling) return;
+          setSending(true);
+          void onUpdateExisting(candidate).finally(() => setSending(false));
+        }}>{t("Update password of {title}{user}", { title: candidate.title, user: candidate.username ? ` (${candidate.username})` : "" })}</button>)}
+      </>}
+    </div>
+    <p className="review-hint">{left > 0 ? (left === 1 ? t("The browser waits {count} more second.", { count: left }) : t("The browser waits {count} more seconds.", { count: left })) : t("The browser has stopped waiting.")}</p>
+    <div className="form-actions">
+      <button className="secondary" disabled={sending} onClick={onDeny}>{t("Deny")}</button>
+      <button className="generate-button" disabled={!canSave} onClick={() => {
+        if (!canSave) return;
+        setSending(true);
+        void onSaveNew({ title: title.trim(), username }).finally(() => setSending(false));
+      }}>{t("Save as new login")}</button>
+    </div>
   </div>;
 }
 

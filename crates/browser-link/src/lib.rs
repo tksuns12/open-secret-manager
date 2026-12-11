@@ -24,11 +24,13 @@ pub mod endpoint;
 pub use message::{
     read_strict, Caller, Cancel, CardField, CardFrame, CardReply, CardRequest, CardValues,
     Ceremony, Failure, FillReply, FillRequest, Forwarded, ForwardedCard, ForwardedIdentity,
-    ForwardedPasskey, ForwardedSignup, IdentityField, IdentityReply, IdentityRequest,
-    IdentityValues, PasskeyReply, PasskeyRequest, Refusal, Request, Response, SignupReply,
-    SignupRequest, Waiting, CARD_VERSION, CHROMIUM_EXTENSION_ID, CHROMIUM_EXTENSION_IDS,
-    CHROMIUM_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID, HOST_NAME, IDENTITY_VERSION,
-    MAX_PASSKEY_OPTIONS, MAX_PASSWORD_LENGTH_HINT, PASSKEY_VERSION, SIGNUP_VERSION, VERSION,
+    ForwardedPasskey, ForwardedSave, ForwardedSignup, IdentityField, IdentityReply,
+    IdentityRequest, IdentityValues, PasskeyReply, PasskeyRequest, Refusal, Request, Response,
+    SaveReply, SaveRequest, SignupReply, SignupRequest, Waiting, CARD_VERSION,
+    CHROMIUM_EXTENSION_ID, CHROMIUM_EXTENSION_IDS, CHROMIUM_STORE_EXTENSION_ID,
+    FIREFOX_EXTENSION_ID, HOST_NAME, IDENTITY_VERSION, MAX_PASSKEY_OPTIONS,
+    MAX_PASSWORD_LENGTH_HINT, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME, PASSKEY_VERSION, SAVE_VERSION,
+    SIGNUP_VERSION, VERSION,
 };
 pub use osm_origin::Origin;
 

@@ -8,7 +8,7 @@ use std::{
 use osm_browser_link::{
     endpoint,
     frame::{self, Prefix},
-    Caller, Ceremony, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey,
+    Caller, Ceremony, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey, ForwardedSave,
     ForwardedSignup, PasskeyRequest, Refusal, Request, Response,
 };
 
@@ -102,6 +102,18 @@ impl<W: Write + Send + 'static> Host<W> {
                 });
                 self.pass_on(&request_id, forwarded, move |response| {
                     response.answers_signup(&signup)
+                });
+            }
+            Ok(Request::SaveRequest(save)) => {
+                let request_id = save.request_id.clone();
+                let forwarded = self.caller.clone().map(|caller| {
+                    frame::encode(&ForwardedSave {
+                        caller,
+                        save: save.clone(),
+                    })
+                });
+                self.pass_on(&request_id, forwarded, move |response| {
+                    response.answers_save(&save)
                 });
             }
             Ok(Request::CardRequest(card)) => {

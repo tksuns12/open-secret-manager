@@ -2,10 +2,13 @@
 // to each other, over a connection that lasts as long as the page's
 // document does: the page itself, or, for a card, a frame in it.
 
-import { CARD_FIELDS, IDENTITY_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues, type IdentityField, type IdentityValues } from "./protocol.ts";
+import { CARD_FIELDS, IDENTITY_FIELDS, MAX_PASSWORD_LENGTH_HINT, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME, type CardField, type CardValues, type IdentityField, type IdentityValues } from "./protocol.ts";
 
 /** Asks the page's script to find the login form, card form, and identity form, and name its document. */
 export type Prepare = { type: "prepare" };
+
+/** Asks the page's script to read the currently typed username & password on demand (only on owner save click). */
+export type ReadTyped = { type: "read_typed"; documentId: string; origin: string };
 
 /** Hands the owner's choice to the page's script. */
 export type Fill = {
@@ -24,7 +27,7 @@ export type FillCard = { type: "fill_card"; documentId: string; origin: string; 
 /** Hands the owner's non-secret identity fields to the script of the top-level document. */
 export type FillIdentity = { type: "fill_identity"; documentId: string; origin: string; identity: IdentityValues };
 
-export type ToPage = Prepare | Fill | FillCard | FillIdentity;
+export type ToPage = Prepare | ReadTyped | Fill | FillCard | FillIdentity;
 
 export type Field = "username" | "password";
 
@@ -44,7 +47,14 @@ export type Prepared = {
   card: CardField[];
   identity: IdentityField[];
   newPassword: NewPasswordInfo | null;
+  /** Non-secret username/email already typed into the form (trimmed, empty if none). */
+  typedUsername: string;
+  /** Whether the form currently has a non-empty typed password (value is only read on explicit `read_typed`). */
+  hasTypedPassword: boolean;
 };
+
+/** The username and password currently typed into the form, returned only on explicit `read_typed`. */
+export type TypedLogin = { type: "typed_login"; username: string; password: string };
 
 /** Which fields were filled; none if the fill was not for this document. */
 export type Filled = { type: "filled"; fields: Field[] };
@@ -55,7 +65,7 @@ export type FilledCard = { type: "filled_card"; fields: CardField[] };
 /** Which of an identity's non-secret fields were filled; none if the fill was not for this document. */
 export type FilledIdentity = { type: "filled_identity"; fields: IdentityField[] };
 
-export type FromPage = Prepared | Filled | FilledCard | FilledIdentity;
+export type FromPage = Prepared | TypedLogin | Filled | FilledCard | FilledIdentity;
 
 const FIELDS: readonly unknown[] = ["username", "password"] satisfies Field[];
 
@@ -87,13 +97,23 @@ function isNewPasswordInfo(value: unknown): value is NewPasswordInfo | null {
 /** Whether `message` is the page's script saying what it found. */
 export function isPrepared(message: unknown): message is Prepared {
   const value = message as Partial<Prepared> | null;
-  return typeof value === "object" && value !== null && value.type === "prepared" && Object.keys(value).length === 7
+  return typeof value === "object" && value !== null && value.type === "prepared" && Object.keys(value).length === 9
     && typeof value.documentId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(value.documentId)
     && typeof value.origin === "string"
     && areFields(value.fields)
     && areSomeCardFields(value.card)
     && areSomeIdentityFields(value.identity)
-    && isNewPasswordInfo(value.newPassword);
+    && isNewPasswordInfo(value.newPassword)
+    && typeof value.typedUsername === "string" && value.typedUsername.length <= MAX_SAVE_USERNAME && !value.typedUsername.includes("\0")
+    && typeof value.hasTypedPassword === "boolean";
+}
+
+/** Whether `message` is the page's script answering an on-demand `read_typed` request. */
+export function isTypedLogin(message: unknown): message is TypedLogin {
+  const value = message as Partial<TypedLogin> | null;
+  return typeof value === "object" && value !== null && value.type === "typed_login" && Object.keys(value).length === 3
+    && typeof value.username === "string" && value.username.length <= MAX_SAVE_USERNAME && !value.username.includes("\0")
+    && typeof value.password === "string" && value.password.length <= MAX_SAVE_PASSWORD && !value.password.includes("\0");
 }
 
 /** Whether `message` is the page's script saying which of a card's fields it filled. */

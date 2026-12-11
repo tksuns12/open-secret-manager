@@ -19,8 +19,17 @@ export const SIGNUP_VERSION = 2;
 /** The protocol version of an identity autofill request (v2). */
 export const IDENTITY_VERSION = 2;
 
+/** The protocol version of a save-login request (v3; older apps refuse it with unsupported_message). */
+export const SAVE_VERSION = 3;
+
 /** Upper bound on a new-password field's reported maxlength hint. */
 export const MAX_PASSWORD_LENGTH_HINT = 1024;
+
+/** Upper bound on a save-login request's username (in UTF-8 bytes / chars). */
+export const MAX_SAVE_USERNAME = 256;
+
+/** Upper bound on a save-login request's password (in UTF-8 bytes / chars). */
+export const MAX_SAVE_PASSWORD = 1024;
 
 /** The largest site's options a passkey's request carries, in bytes of JSON. */
 export const MAX_PASSKEY_OPTIONS = 32 * 1024;
@@ -104,6 +113,17 @@ export type SignupRequest = {
   origin: string;
   maxLength: number;
   hasCurrentPassword: boolean;
+};
+
+/** Asks the owner to save a login captured on a top-level HTTPS page for that exact origin. */
+export type SaveRequest = {
+  type: "save_request";
+  version: number;
+  requestId: string;
+  tabId: number;
+  origin: string;
+  username: string;
+  password: string;
 };
 
 export type Cancel = { type: "cancel"; version: number; requestId: string };
@@ -196,10 +216,19 @@ export type SignupReply = {
   password: string;
 };
 
+/** Confirms that the owner saved (or updated) the login in the vault. */
+export type SaveReply = {
+  type: "save_reply";
+  requestId: string;
+  tabId: number;
+  origin: string;
+  updated: boolean;
+};
+
 /** The request ended without a login. */
 export type Failure = { type: "error"; requestId: string | null; code: string };
 
-export type Response = Waiting | FillReply | SignupReply | Failure | CardReply | IdentityReply | PasskeyReply;
+export type Response = Waiting | FillReply | SignupReply | SaveReply | Failure | CardReply | IdentityReply | PasskeyReply;
 
 /** The origin of a tab's address, if that address is an https page. Any
  * other page, and a tab whose address the browser does not tell, has none. */
@@ -236,6 +265,24 @@ export function signupRequest(
     origin,
     maxLength,
     hasCurrentPassword,
+  };
+}
+
+export function saveRequest(
+  requestId: string,
+  tabId: number,
+  origin: string,
+  username: string,
+  password: string,
+): SaveRequest {
+  return {
+    type: "save_request",
+    version: SAVE_VERSION,
+    requestId,
+    tabId,
+    origin,
+    username,
+    password,
   };
 }
 
@@ -324,6 +371,14 @@ export function readResponse(message: unknown): Response | null {
       return hasExactly(message, { requestId: "string", tabId: "number", frameId: "number", documentId: "string", origin: "string", username: "string", password: "string" }) ? (message as FillReply) : null;
     case "signup_reply":
       return hasExactly(message, { requestId: "string", tabId: "number", frameId: "number", documentId: "string", origin: "string", username: "string", password: "string" }) ? (message as SignupReply) : null;
+    case "save_reply":
+      return Object.keys(message).length === 5
+        && typeof message.requestId === "string"
+        && typeof message.tabId === "number"
+        && typeof message.origin === "string"
+        && typeof message.updated === "boolean"
+        ? (message as SaveReply)
+        : null;
     case "error":
       return Object.keys(message).length === 3 && typeof message.code === "string" && (message.requestId === null || typeof message.requestId === "string") ? (message as Failure) : null;
     case "passkey_reply":
@@ -356,6 +411,13 @@ export function answersSignup(reply: SignupReply | FillReply, request: SignupReq
     && reply.tabId === request.tabId
     && reply.frameId === request.frameId
     && reply.documentId === request.documentId
+    && reply.origin === request.origin;
+}
+
+/** Whether a save reply answers exactly this save request. */
+export function answersSave(reply: SaveReply, request: SaveRequest): boolean {
+  return reply.requestId === request.requestId
+    && reply.tabId === request.tabId
     && reply.origin === request.origin;
 }
 

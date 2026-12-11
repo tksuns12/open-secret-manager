@@ -11,10 +11,10 @@ use crate::{
     frame::{encode, Prefix},
     Caller, Cancel, CardField, CardFrame, CardReply, CardRequest, CardValues, Ceremony, Failure,
     FillReply, FillRequest, Forwarded, ForwardedCard, ForwardedIdentity, ForwardedPasskey,
-    ForwardedSignup, IdentityField, IdentityReply, IdentityRequest, IdentityValues, PasskeyReply,
-    PasskeyRequest, Refusal, Request, Response, SignupReply, SignupRequest, Waiting, CARD_VERSION,
-    CHROMIUM_EXTENSION_ID, FIREFOX_EXTENSION_ID, HOST_NAME, IDENTITY_VERSION, PASSKEY_VERSION,
-    SIGNUP_VERSION, VERSION,
+    ForwardedSave, ForwardedSignup, IdentityField, IdentityReply, IdentityRequest, IdentityValues,
+    PasskeyReply, PasskeyRequest, Refusal, Request, Response, SaveReply, SaveRequest, SignupReply,
+    SignupRequest, Waiting, CARD_VERSION, CHROMIUM_EXTENSION_ID, FIREFOX_EXTENSION_ID, HOST_NAME,
+    IDENTITY_VERSION, PASSKEY_VERSION, SAVE_VERSION, SIGNUP_VERSION, VERSION,
 };
 
 const REFUSALS: [Refusal; 12] = [
@@ -755,6 +755,107 @@ fn the_messages_of_an_identity_fill_are_the_frozen_ones() {
         Request::read(earlier.as_bytes()),
         Err(Failure::new(
             &identity_request().request_id,
+            Refusal::UnsupportedVersion
+        ))
+    );
+}
+
+fn save_request() -> SaveRequest {
+    SaveRequest {
+        version: SAVE_VERSION,
+        request_id: "9b1a0c2d-4e5f-4a6b-8c7d-1e2f3a4b5c6d".into(),
+        tab_id: 21,
+        origin: "https://signup.example.com".into(),
+        username: "new@signup.example.com".into(),
+        password: "Captured#Password!2026".into(),
+    }
+}
+
+fn save_reply() -> SaveReply {
+    let request = save_request();
+    SaveReply {
+        request_id: request.request_id.clone(),
+        tab_id: request.tab_id,
+        origin: request.origin.clone(),
+        updated: false,
+    }
+}
+
+fn save_messages() -> Value {
+    let request = save_request();
+    json!({
+        "about": "The messages of a browser save-login request, which came with version 3 of the protocol (2026-12-11), as the Rust code wrote them when they were frozen. `waiting`, a withdrawal, and the refusals of messages.json are the same messages.",
+        "version": SAVE_VERSION,
+        "from_extension": {
+            "save_request": text(&Request::SaveRequest(request.clone())),
+        },
+        "to_extension": {
+            "save_reply": text(&Response::SaveReply(save_reply())),
+        },
+        "host_to_session": {
+            "from_chromium": text(&ForwardedSave {
+                caller: Caller::Chromium(format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/")),
+                save: request.clone(),
+            }),
+            "from_firefox": text(&ForwardedSave {
+                caller: Caller::Firefox(FIREFOX_EXTENSION_ID.into()),
+                save: request,
+            }),
+        },
+    })
+}
+
+#[test]
+fn the_messages_of_a_save_request_are_the_frozen_ones() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/messages-3-save.json");
+    let made = save_messages();
+    if !path.exists() && std::env::var_os("OSM_WRITE_NEW_FIXTURES").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
+    }
+    let frozen: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut found = Vec::new();
+    differences("messages-3-save", &frozen, &made, &mut found);
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "these no longer match the frozen values: {found:#?}"
+    );
+
+    let frozen_text =
+        |section: &str, name: &str| frozen[section][name].as_str().unwrap().as_bytes().to_vec();
+    assert_eq!(
+        Request::read(&frozen_text("from_extension", "save_request")).unwrap(),
+        Request::SaveRequest(save_request())
+    );
+    let reply = Response::read(&frozen_text("to_extension", "save_reply")).unwrap();
+    assert_eq!(reply, Response::SaveReply(save_reply()));
+    assert!(
+        reply.answers_save(&save_request())
+            && !reply.answers(&request())
+            && !reply.answers_signup(&signup_request())
+    );
+    for (name, browser) in [("from_chromium", "Chromium"), ("from_firefox", "Firefox")] {
+        let forwarded: ForwardedSave =
+            serde_json::from_slice(&frozen_text("host_to_session", name)).unwrap();
+        #[cfg(any(debug_assertions, feature = "allow-unpacked-chromium"))]
+        assert!(forwarded.caller.is_allowed());
+        #[cfg(not(any(debug_assertions, feature = "allow-unpacked-chromium")))]
+        assert_eq!(forwarded.caller.is_allowed(), browser == "Firefox");
+        assert_eq!(forwarded.caller.browser(), browser);
+        assert_eq!(forwarded.save, save_request());
+        assert!(
+            serde_json::from_slice::<Forwarded>(&frozen_text("host_to_session", name)).is_err()
+        );
+    }
+    let earlier = String::from_utf8(frozen_text("from_extension", "save_request"))
+        .unwrap()
+        .replace("\"version\":3", "\"version\":2");
+    assert_eq!(
+        Request::read(earlier.as_bytes()),
+        Err(Failure::new(
+            &save_request().request_id,
             Refusal::UnsupportedVersion
         ))
     );

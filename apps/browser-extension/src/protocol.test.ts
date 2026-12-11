@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, IDENTITY_FIELDS, IDENTITY_VERSION, identityRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type IdentityReply, type PasskeyReply, type SignupReply } from "./protocol.ts";
+import { answers, answersCard, answersIdentity, answersPasskey, answersSave, answersSignup, CARD_FIELDS, CARD_VERSION, cancel, cardRequest, explain, fillRequest, IDENTITY_FIELDS, IDENTITY_VERSION, identityRequest, MAX_MESSAGE_BYTES, NATIVE_HOST, pageOrigin, PASSKEY_VERSION, passkeyRequest, readResponse, SAVE_VERSION, saveRequest, SIGNUP_VERSION, signupRequest, VERSION, type CardReply, type FillReply, type IdentityReply, type PasskeyReply, type SaveReply, type SignupReply } from "./protocol.ts";
 import { outcomeOf } from "./passkey.ts";
 
 test("only an https page has an origin to ask for", () => {
@@ -336,5 +336,25 @@ test("the extension writes and reads the frozen messages of an identity fill", (
   ]) {
     assert.equal(readResponse(bad), null);
   }
+});
+
+const frozenSave = JSON.parse(readFileSync(new URL("../../../crates/browser-link/fixtures/messages-3-save.json", import.meta.url), "utf8"));
+
+test("the extension writes and reads the frozen messages of a save-login request", () => {
+  assert.equal(SAVE_VERSION, frozenSave.version);
+  const asked = JSON.parse(frozenSave.from_extension.save_request);
+  assert.equal(
+    JSON.stringify(saveRequest(asked.requestId, asked.tabId, asked.origin, asked.username, asked.password)),
+    frozenSave.from_extension.save_request,
+  );
+  const reply = readResponse(JSON.parse(frozenSave.to_extension.save_reply));
+  assert.ok(reply !== null && reply.type === "save_reply");
+  assert.ok(answersSave(reply as SaveReply, asked));
+  assert.equal((reply as SaveReply).updated, false);
+  const changed = JSON.parse(frozenSave.to_extension.save_reply) as SaveReply;
+  changed.origin = "https://other.example";
+  assert.equal(answersSave(changed, asked), false);
+  assert.equal(readResponse({ ...changed, extra: true }), null);
+  assert.equal(readResponse({ ...changed, updated: "yes" }), null);
 });
 

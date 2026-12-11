@@ -527,6 +527,12 @@ export type SignUpAsked = {
 };
 
 /** A request from a browser extension that waits for the owner. */
+/** Non-secret summary of a captured browser login waiting to be saved. */
+export type SaveAsked = {
+  username: string;
+  passwordLen: number;
+};
+
 export type FillAsked = {
   requestId: string;
   /** The origin of the page that would be filled. */
@@ -549,6 +555,8 @@ export type FillAsked = {
   passkey?: PasskeyAsked | null;
   /** For a sign-up or change-password form. */
   signUp?: SignUpAsked | null;
+  /** Present for a captured browser login waiting to be saved or updated (`save_request` v3). */
+  save?: SaveAsked | null;
 };
 
 export type BrowserInfo = {
@@ -687,6 +695,10 @@ export type DesktopBridge = {
   approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string) => Promise<string>;
   /** Updates the password of an existing login saved for the waiting page's exact origin and sends it to the page. */
   approveUpdatePassword: (requestId: string, itemId: string, session: string, password: string) => Promise<void>;
+  /** Saves a captured browser login (`save_request` v3) as a brand-new login for that exact origin. */
+  approveSaveNew: (requestId: string, session: string, title: string, username: string) => Promise<string>;
+  /** Updates an existing login for that exact origin with the captured password from a `save_request` v3. */
+  approveSaveUpdate: (requestId: string, itemId: string, session: string) => Promise<void>;
   approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
   approveIdentity: (requestId: string, itemId: string, session: string) => Promise<void>;
   /** Makes or uses the passkey a page asked for, as the owner chose; the owner is verified on the way when the site asks. */

@@ -5,8 +5,9 @@
 // form and shows nothing in the page. It runs apart from the page's
 // scripts, which cannot read it.
 
+import { looksLikeSinglePasswordSignup } from "./form-detect";
 import type { ToPage, FromPage } from "./page";
-import { CARD_FIELDS, IDENTITY_FIELDS, MAX_PASSWORD_LENGTH_HINT, type CardField, type CardValues, type IdentityField, type IdentityValues } from "./protocol";
+import { CARD_FIELDS, IDENTITY_FIELDS, MAX_PASSWORD_LENGTH_HINT, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME, type CardField, type CardValues, type IdentityField, type IdentityValues } from "./protocol";
 
 type Target = {
   username: HTMLInputElement | null;
@@ -146,16 +147,76 @@ function isCurrentPasswordHint(input: HTMLInputElement): boolean {
   return names.flatMap(wordsOf).some((word) => CURRENT_PASSWORD_WORDS.has(word));
 }
 
+function collectSinglePasswordContext(passwordInput: HTMLInputElement, allInputs: HTMLInputElement[]): boolean {
+  if (isCurrentPasswordHint(passwordInput)) return false;
+  const form = (getInputForm ? getInputForm.call(passwordInput) : passwordInput.form) as HTMLFormElement | null;
+  const scope: ParentNode = form ?? document;
+  const submitTexts: string[] = [];
+  const submitNodes = form
+    ? Array.from(form.querySelectorAll("button, input[type='submit'], input[type='button']"))
+    : Array.from(docQuerySelectorAll.call(document, "button[type='submit'], input[type='submit']"));
+  for (const node of submitNodes) {
+    if (node instanceof HTMLInputElement) {
+      if (node.value.trim()) submitTexts.push(node.value.trim());
+    } else if (node instanceof HTMLButtonElement) {
+      const btnType = (node.getAttribute("type") ?? "submit").toLowerCase();
+      if (btnType === "button" || btnType === "reset") continue;
+      if (node.textContent?.trim()) submitTexts.push(node.textContent.trim());
+    }
+  }
+  const headingTexts: string[] = [];
+  const headingNodes = Array.from(scope.querySelectorAll("h1, h2, h3, legend")).slice(0, 6);
+  for (const h of headingNodes) {
+    const text = h.textContent?.trim();
+    if (text) headingTexts.push(text);
+  }
+  if (headingTexts.length === 0 && document.title.trim()) {
+    headingTexts.push(document.title.trim());
+  }
+  const passwordAttrText = [
+    passwordInput.name,
+    passwordInput.id,
+    passwordInput.getAttribute("placeholder") ?? "",
+    passwordInput.getAttribute("aria-label") ?? "",
+    ...Array.from(passwordInput.labels ?? [], (label) => label.textContent ?? ""),
+  ].filter(Boolean).join(" ");
+  const extraSignupFieldCount = allInputs.filter((input) => {
+    if (input === passwordInput || !usable(input)) return false;
+    if (input.type === "checkbox") {
+      const text = [input.name, input.id, ...Array.from(input.labels ?? [], (l) => l.textContent ?? "")].join(" ");
+      return /terms|privacy|agree|consent|약관|동의/i.test(text);
+    }
+    if (input.type === "text" || input.type === "tel") {
+      const text = [input.name, input.id, input.autocomplete, input.getAttribute("placeholder") ?? ""].join(" ");
+      return /first|last|full.?name|given|family|display|nick|phone|mobile|invite|이름|성명|닉네임|전화|휴대폰/i.test(text);
+    }
+    return false;
+  }).length;
+  return looksLikeSinglePasswordSignup({
+    urlPathAndHash: `${window.location.pathname} ${window.location.hash}`,
+    formAction: form?.getAttribute("action") ?? "",
+    formAttrText: form ? [form.id, form.name, form.getAttribute("aria-label") ?? ""].filter(Boolean).join(" ") : "",
+    submitTexts,
+    headingTexts,
+    passwordAttrText,
+    extraSignupFieldCount,
+  });
+}
+
 /**
  * Finds the password inputs that take a new password (and its confirmation),
- * following the same rules as Android's `Form.newPasswords`:
+ * following the same rules as Android's `Form.newPasswords`, plus conservative
+ * single-password sign-up page detection when `autocomplete="new-password"` is
+ * omitted:
  * - Excludes numeric PIN fields (`inputmode="numeric"`).
  * - Uses inputs marked `autocomplete="new-password"` (plus any trailing
  *   non-current confirmation password input in the same form).
- * - Otherwise, when 2+ visible password inputs are present, takes all except
- *   any hinted/named as current/old password (or drops the first of 3+).
+ * - When 2+ visible password inputs are present, takes all except any
+ *   hinted/named as current/old password (or drops the first of 3+).
+ * - When 1 visible password input is present without a current-password hint,
+ *   recognizes explicit English/Korean sign-up forms conservatively.
  */
-function findNewPasswords(passwords: HTMLInputElement[]): HTMLInputElement[] {
+function findNewPasswords(passwords: HTMLInputElement[], allInputs: HTMLInputElement[]): HTMLInputElement[] {
   const candidates = passwords.filter((input) => input.inputMode.toLowerCase() !== "numeric");
   const said = candidates.filter((input) => autocompleteTokens(input).includes("new-password"));
   if (said.length > 0) {
@@ -164,6 +225,9 @@ function findNewPasswords(passwords: HTMLInputElement[]): HTMLInputElement[] {
       (input, index) => said.includes(input) || (index > firstNewIndex && !isCurrentPasswordHint(input)),
     );
     return matched.slice(0, 8);
+  }
+  if (candidates.length === 1) {
+    return collectSinglePasswordContext(candidates[0], allInputs) ? [candidates[0]] : [];
   }
   if (candidates.length < 2) return [];
   const current = candidates.filter(isCurrentPasswordHint);
@@ -191,7 +255,7 @@ function among(inputs: HTMLInputElement[], focused: Element | null): Target | nu
   const fields = inputs.filter(usable);
   const passwords = fields.filter(isPassword);
   if (passwords.length > 0) {
-    const newPasswords = findNewPasswords(passwords);
+    const newPasswords = findNewPasswords(passwords, fields);
     const currentPassword = newPasswords.length > 0
       ? passwords.find((input) => !newPasswords.includes(input)) ?? null
       : null;
@@ -515,6 +579,27 @@ function isTopHttpsDocument(): boolean {
   return window.top === window && window.location.protocol === "https:" && self.origin === window.location.origin;
 }
 
+function readTypedUsername(target: Target | null): string {
+  if (!target?.username || !target.username.isConnected || !usable(target.username)) return "";
+  const raw = target.username.value.trim();
+  if (!raw || raw.includes("\0") || raw.length > MAX_SAVE_USERNAME) return "";
+  return raw;
+}
+
+function readTypedPassword(target: Target | null): string {
+  if (!target) return "";
+  const candidates = [...target.newPasswords, target.password, target.currentPassword].filter(
+    (input): input is HTMLInputElement => input !== null && input.isConnected && usable(input),
+  );
+  for (const input of candidates) {
+    const raw = input.value;
+    if (raw.length > 0 && raw.length <= MAX_SAVE_PASSWORD && !raw.includes("\0")) {
+      return raw;
+    }
+  }
+  return "";
+}
+
 function attachPort(port: chrome.runtime.Port) {
   let target: Target | null = null;
   let card: CardTarget | null = null;
@@ -553,6 +638,18 @@ function attachPort(port: chrome.runtime.Port) {
             hasCurrent: target.currentPassword !== null,
           }
           : null,
+        typedUsername: readTypedUsername(target),
+        hasTypedPassword: readTypedPassword(target).length > 0,
+      });
+      return;
+    }
+    if (message.type === "read_typed") {
+      const allowed = !used && target !== null && isTopHttpsDocument()
+        && message.documentId === documentId && message.origin === self.origin;
+      say({
+        type: "typed_login",
+        username: allowed ? readTypedUsername(target) : "",
+        password: allowed ? readTypedPassword(target) : "",
       });
       return;
     }

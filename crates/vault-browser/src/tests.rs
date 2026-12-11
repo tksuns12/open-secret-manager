@@ -11,8 +11,8 @@ use osm_browser_link::{
     endpoint,
     frame::{self, Prefix, MAX_FRAME},
     Caller, CardField, CardFrame, CardRequest, Ceremony, FillRequest, Forwarded, ForwardedCard,
-    ForwardedPasskey, PasskeyRequest, Refusal, Response, CARD_VERSION, CHROMIUM_STORE_EXTENSION_ID,
-    PASSKEY_VERSION, VERSION,
+    ForwardedPasskey, ForwardedSave, PasskeyRequest, Refusal, Response, SaveReply, SaveRequest,
+    CARD_VERSION, CHROMIUM_STORE_EXTENSION_ID, PASSKEY_VERSION, SAVE_VERSION, VERSION,
 };
 use osm_vault_core::{Item, ItemKind, Vault};
 use tempfile::TempDir;
@@ -162,6 +162,14 @@ impl Client {
 
     /// Connects and brings one card's request.
     async fn bring_card(session: &Session, forwarded: &ForwardedCard) -> Self {
+        let mut client = Self::connect(session).await;
+        let body = frame::encode(forwarded).unwrap();
+        client.send(&Prefix::Socket.frame(&body).unwrap()).await;
+        client
+    }
+
+    /// Connects and brings one save-login request.
+    async fn bring_save(session: &Session, forwarded: &ForwardedSave) -> Self {
         let mut client = Self::connect(session).await;
         let body = frame::encode(forwarded).unwrap();
         client.send(&Prefix::Socket.frame(&body).unwrap()).await;
@@ -1444,4 +1452,120 @@ async fn approve_passkey_create_refuses_cross_rp_login_and_subdomain_no_passkey_
         assert_eq!(c.next().await, refusal(&id, Refusal::NoPasskey));
     }
     assert_eq!(holds_calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn save_request_saves_new_and_updates_existing_without_cross_origin_leak() {
+    let session = Session::start(Config::default());
+    let mut other = Item::new("Other");
+    other.username = "other@other.test".into();
+    other.password = "old-other".into();
+    other.url = "https://other.test/login".into();
+    let mut vault = vault_with(session.dir.path(), &[other]);
+    let other_id = vault.list().unwrap()[0].id.clone();
+
+    let caller = Caller::Chromium(format!("chrome-extension://{CHROMIUM_STORE_EXTENSION_ID}/"));
+    let save_new_req = ForwardedSave {
+        caller: caller.clone(),
+        save: SaveRequest {
+            version: SAVE_VERSION,
+            request_id: "save-new-1".into(),
+            tab_id: 5,
+            origin: "https://signup.test".into(),
+            username: "alice@signup.test".into(),
+            password: "Captured-New-Password!9".into(),
+        },
+    };
+    let mut client = Client::bring_save(&session, &save_new_req).await;
+    assert_eq!(client.next().await, waiting("save-new-1"));
+    let choices = session.asked(Some(&vault)).await;
+    let save_info = choices.save.expect("save choices present");
+    assert_eq!(save_info.username, "alice@signup.test");
+    assert_eq!(save_info.password_len, "Captured-New-Password!9".chars().count());
+    let unlock = choices.session.unwrap();
+
+    // Updating a login for a different origin must be refused.
+    assert!(matches!(
+        session
+            .desk
+            .approve_save_update("save-new-1", &other_id, unlock, &mut vault),
+        Err(Refused::NotForThisPage)
+    ));
+
+    // Saving as a brand-new login persists exact origin + captured password and replies with updated=false.
+    let created_id = session
+        .desk
+        .approve_save_new(
+            "save-new-1",
+            unlock,
+            &mut vault,
+            "Signup Test",
+            "alice@signup.test",
+        )
+        .unwrap();
+    assert_eq!(
+        client.last().await,
+        Some(Response::SaveReply(SaveReply {
+            request_id: "save-new-1".into(),
+            tab_id: 5,
+            origin: "https://signup.test".into(),
+            updated: false,
+        }))
+    );
+    let saved = vault.get(&created_id).unwrap();
+    assert_eq!(saved.item.title, "Signup Test");
+    assert_eq!(saved.item.username, "alice@signup.test");
+    assert_eq!(saved.item.password, "Captured-New-Password!9");
+    assert_eq!(saved.item.url, "https://signup.test");
+
+    // Second save request for the same origin can update the existing login cleanly (updated=true).
+    let save_upd_req = ForwardedSave {
+        caller: caller.clone(),
+        save: SaveRequest {
+            version: SAVE_VERSION,
+            request_id: "save-upd-2".into(),
+            tab_id: 5,
+            origin: "https://signup.test".into(),
+            username: "alice@signup.test".into(),
+            password: "Rotated-Password!2026".into(),
+        },
+    };
+    let mut client2 = Client::bring_save(&session, &save_upd_req).await;
+    assert_eq!(client2.next().await, waiting("save-upd-2"));
+    let choices2 = session.asked(Some(&vault)).await;
+    assert_eq!(choices2.logins.len(), 1);
+    assert_eq!(choices2.logins[0].id, created_id);
+    session
+        .desk
+        .approve_save_update("save-upd-2", &created_id, unlock, &mut vault)
+        .unwrap();
+    assert_eq!(
+        client2.last().await,
+        Some(Response::SaveReply(SaveReply {
+            request_id: "save-upd-2".into(),
+            tab_id: 5,
+            origin: "https://signup.test".into(),
+            updated: true,
+        }))
+    );
+    assert_eq!(vault.get(&created_id).unwrap().item.password, "Rotated-Password!2026");
+
+    // When a desk opts out of save requests (e.g. mobile before UI support), it refuses cleanly.
+    session.desk.reject_save_requests();
+    let save_rej_req = ForwardedSave {
+        caller,
+        save: SaveRequest {
+            version: SAVE_VERSION,
+            request_id: "save-rej-3".into(),
+            tab_id: 5,
+            origin: "https://signup.test".into(),
+            username: "alice@signup.test".into(),
+            password: "Another-Password!99".into(),
+        },
+    };
+    let mut client3 = Client::bring_save(&session, &save_rej_req).await;
+    assert_eq!(
+        client3.next().await,
+        refusal("save-rej-3", Refusal::UnsupportedMessage)
+    );
 }

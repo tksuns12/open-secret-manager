@@ -11,8 +11,8 @@
 // as the browser reports it; and it reaches a card form's frames of other
 // sites.
 
-import { answers, answersCard, answersIdentity, answersPasskey, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, identityRequest, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type IdentityField, type IdentityReply, type IdentityRequest, type PasskeyRequest, type SignupReply, type SignupRequest } from "./protocol";
-import { isFilled, isFilledCard, isFilledIdentity, isPrepared, type Field, type Prepared, type ToPage } from "./page";
+import { answers, answersCard, answersIdentity, answersPasskey, answersSave, answersSignup, cancel, cardRequest, explain, fillRequest, GIVE_UP_AFTER_MS, identityRequest, MAX_CARD_FRAMES, MAX_PASSKEY_OPTIONS, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME, NATIVE_HOST, pageOrigin, passkeyRequest, readResponse, saveRequest, signupRequest, type CardField, type CardFrame, type CardReply, type CardRequest, type CardValues, type FillReply, type FillRequest, type IdentityField, type IdentityReply, type IdentityRequest, type PasskeyRequest, type SaveRequest, type SignupReply, type SignupRequest } from "./protocol";
+import { isFilled, isFilledCard, isFilledIdentity, isPrepared, isTypedLogin, type Field, type Prepared, type ToPage, type TypedLogin } from "./page";
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
 import { msg } from "./i18n";
 import { defaultBrowserLabel, detectBrowserKind, loadRemoteConfig, RemoteFillSession, RemoteTransportError, runRemotePairing, saveRemoteConfig, toRemoteStatusSnapshot, type PairingProgress, type StoredRemoteConfig, type TransportMode } from "./relay-transport";
@@ -27,12 +27,26 @@ import { WASM_VAULT_AVAILABLE } from "./wasm-vault-avail";
  * document it names.
  */
 type Waiting = { tabId: number; giveUp: ReturnType<typeof setTimeout>; transport?: "native" | "remote" | "standalone" } & (
-  | { kind: "login"; request: FillRequest; page: chrome.runtime.Port }
-  | { kind: "signup"; request: SignupRequest; page: chrome.runtime.Port }
+  | { kind: "login"; request: FillRequest; page: chrome.runtime.Port; typedUsername: string; hasTypedPassword: boolean }
+  | { kind: "signup"; request: SignupRequest; page: chrome.runtime.Port; typedUsername: string; hasTypedPassword: boolean }
+  | { kind: "save"; request: SaveRequest }
   | { kind: "card"; request: CardRequest; pages: Map<number, chrome.runtime.Port> }
   | { kind: "identity"; request: IdentityRequest; page: chrome.runtime.Port; fallbackLogin: boolean }
   | { kind: "passkey"; request: PasskeyRequest; page: chrome.runtime.Port }
 );
+
+/**
+ * Volatile in-memory captured login waiting for the owner to click the amber
+ * `+` toolbar badge (never written to any storage area; auto-wiped after 2 min).
+ */
+type PendingSave = {
+  tabId: number;
+  origin: string;
+  siteKey: string;
+  username: string;
+  password: string;
+  timer: ReturnType<typeof setTimeout>;
+};
 
 /** A document of the tab, connected to, and what its script found. */
 type Document = { frameId: number; port: chrome.runtime.Port; found: Prepared; attested: string | "null" | null };
@@ -43,7 +57,7 @@ type PendingFillPort = {
   resolve: (connected: { port: chrome.runtime.Port; attested: string | "null" | null }) => void;
 };
 
-type Mark = "waiting" | "filled" | "problem" | "none";
+type Mark = "waiting" | "filled" | "save" | "problem" | "none";
 
 const actionTitle = () => msg("actionTitle", "Fill a login from Open Secret Manager");
 const notConnectedText = () => msg("errNotConnected", "This browser is not connected to Open Secret Manager. In the app, open Browser and connect it.");
@@ -51,6 +65,10 @@ const notConnectedText = () => msg("errNotConnected", "This browser is not conne
 const PAGE_ANSWERS_WITHIN_MS = 5_000;
 /** How long the mark for a finished fill stays on the button. */
 const FILLED_MARK_MS = 6_000;
+/** How long a captured login stays in volatile memory before auto-wipe (2 minutes). */
+const PENDING_SAVE_TTL_MS = 120_000;
+/** Suppresses re-capturing the exact login OSM itself just autofilled into a tab. */
+const RECENT_FILL_SUPPRESS_MS = 30_000;
 /** How long a site's requests for passkeys go to the browser's own after the owner turned one down, or let it run out. */
 const PASSKEY_PAUSE_MS = 60_000;
 /** How many silent `no_passkey` responses in a window trigger a per-origin/site cooldown. */
@@ -121,6 +139,51 @@ const pendingFillPorts = new Map<string, PendingFillPort>();
 const tabStatus = new Map<number, { mark: Mark; text: string }>();
 /** Open status popup ports per tab, receiving live status updates. */
 const popupPorts = new Map<number, Set<chrome.runtime.Port>>();
+/** Volatile in-memory captured logins awaiting owner confirmation via the amber `+` badge. */
+const pendingSaves = new Map<number, PendingSave>();
+/** Volatile 30s memory of logins OSM itself just filled, so submitting them unchanged does not re-prompt. */
+const recentlyFilled = new Map<number, { origin: string; username: string; password: string; until: number }>();
+
+function clearPendingSave(tabId: number, clearBadge = true) {
+  const existing = pendingSaves.get(tabId);
+  if (!existing) return;
+  clearTimeout(existing.timer);
+  existing.username = "";
+  existing.password = "";
+  pendingSaves.delete(tabId);
+  if (clearBadge && tabStatus.get(tabId)?.mark === "save") {
+    show(tabId, "none", "");
+  }
+}
+
+function storePendingSave(tabId: number, origin: string, username: string, password: string) {
+  clearPendingSave(tabId, false);
+  const timer = setTimeout(() => clearPendingSave(tabId, true), PENDING_SAVE_TTL_MS);
+  pendingSaves.set(tabId, {
+    tabId,
+    origin,
+    siteKey: siteKeyOf(origin),
+    username,
+    password,
+    timer,
+  });
+  let host = origin;
+  try { host = new URL(origin).hostname; } catch { /* fallback to origin */ }
+  show(tabId, "save", msg("statusSaveBadge", "Save login for $1", host));
+}
+
+function saveOfferPayload(pending: PendingSave, mode: "native" | "remote" | "standalone") {
+  // Never expose plaintext password to Tier 1 popup DOM: Tier 1 forwards the
+  // captured password straight from background volatile memory into save_request v3.
+  return {
+    type: "save:offer" as const,
+    origin: pending.origin,
+    username: pending.username,
+    passwordLen: pending.password.length,
+    standalone: mode === "standalone",
+    ...(mode === "standalone" ? { password: pending.password } : {}),
+  };
+}
 
 function sessionStorageArea(): chrome.storage.StorageArea | undefined {
   return (chrome.storage as { session?: chrome.storage.StorageArea } | undefined)?.session;
@@ -205,8 +268,8 @@ function recordNoPasskeyHit(origin: string, options?: string) {
 /** Says on the toolbar button, for one tab, how its request stands. */
 function show(tabId: number, mark: Mark, text: string) {
   tabStatus.set(tabId, { mark, text });
-  const badge = { waiting: "…", filled: "✓", problem: "!", none: "" }[mark];
-  const color = mark === "problem" ? "#b3402a" : "#8d673a";
+  const badge = { waiting: "…", filled: "✓", save: "+", problem: "!", none: "" }[mark];
+  const color = mark === "problem" ? "#b3402a" : mark === "save" ? "#b57524" : "#8d673a";
   // Chain title -> color -> badge text so any caller observing the badge already sees the matching title.
   const baseTitle = actionTitle();
   void chrome.action.setTitle({ tabId, title: text ? `${baseTitle}\n${text}` : baseTitle })
@@ -396,6 +459,14 @@ async function ask(tab: chrome.tabs.Tab) {
     for (const port of pages.values()) port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
+  const notifyTypedAvailable = (typedOrigin: string, typedUsername: string, hasTypedPassword: boolean) => {
+    if (!hasTypedPassword) return;
+    const popups = popupPorts.get(tabId);
+    if (!popups) return;
+    for (const port of [...popups]) {
+      try { port.postMessage({ type: "typed:available", origin: typedOrigin, username: typedUsername }); } catch { popups.delete(port); }
+    }
+  };
   if (top.found.newPassword !== null) {
     release([0]);
     begin(requestId, {
@@ -409,15 +480,27 @@ async function ask(tab: chrome.tabs.Tab) {
         top.found.newPassword.hasCurrent,
       ),
       page: top.port,
+      typedUsername: top.found.typedUsername,
+      hasTypedPassword: top.found.hasTypedPassword,
       tabId,
       giveUp: giveUp(requestId),
     });
+    notifyTypedAvailable(origin, top.found.typedUsername, top.found.hasTypedPassword);
     top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
   if (top.found.fields.includes("password")) {
     release([0]);
-    begin(requestId, { kind: "login", request: fillRequest(requestId, tabId, top.found.documentId, origin), page: top.port, tabId, giveUp: giveUp(requestId) });
+    begin(requestId, {
+      kind: "login",
+      request: fillRequest(requestId, tabId, top.found.documentId, origin),
+      page: top.port,
+      typedUsername: top.found.typedUsername,
+      hasTypedPassword: top.found.hasTypedPassword,
+      tabId,
+      giveUp: giveUp(requestId),
+    });
+    notifyTypedAvailable(origin, top.found.typedUsername, top.found.hasTypedPassword);
     top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
@@ -436,7 +519,15 @@ async function ask(tab: chrome.tabs.Tab) {
   }
   if (top.found.fields.length > 0) {
     release([0]);
-    begin(requestId, { kind: "login", request: fillRequest(requestId, tabId, top.found.documentId, origin), page: top.port, tabId, giveUp: giveUp(requestId) });
+    begin(requestId, {
+      kind: "login",
+      request: fillRequest(requestId, tabId, top.found.documentId, origin),
+      page: top.port,
+      typedUsername: top.found.typedUsername,
+      hasTypedPassword: top.found.hasTypedPassword,
+      tabId,
+      giveUp: giveUp(requestId),
+    });
     top.port.onDisconnect.addListener(() => end(requestId, "none", "", true));
     return;
   }
@@ -541,8 +632,11 @@ function dispatchRequest(requestId: string, request: Waiting) {
       }
       const popups = popupPorts.get(request.tabId);
       if (popups) {
+        const context = request.kind === "login" || request.kind === "signup"
+          ? { typedUsername: request.typedUsername, hasTypedPassword: request.hasTypedPassword }
+          : undefined;
         for (const port of [...popups]) {
-          try { port.postMessage({ type: "standalone:request", request: request.request }); } catch { popups.delete(port); }
+          try { port.postMessage({ type: "standalone:request", request: request.request, context }); } catch { popups.delete(port); }
         }
       }
     });
@@ -662,7 +756,11 @@ function finish(request: Waiting, mark: Mark, text: string, outcome?: Outcome) {
   if (request.kind === "passkey") {
     try { request.page.postMessage(outcome ?? toBrowser()); } catch { /* the page went away */ }
   }
-  const pages = request.kind === "card" ? [...request.pages.values()] : [request.page];
+  const pages = request.kind === "save"
+    ? []
+    : request.kind === "card"
+      ? [...request.pages.values()]
+      : [request.page];
   for (const page of pages) {
     try { page.disconnect(); } catch { /* already closed */ }
   }
@@ -681,16 +779,22 @@ function fromHost(message: unknown) {
   if (response.type === "waiting") {
     show(request.tabId, "waiting", request.kind === "passkey"
       ? msg("statusWaitingPasskey", "The page asks for a passkey. Choose in Open Secret Manager how to answer it.")
-      : request.kind === "signup"
-        ? msg("statusWaitingSignup", "Waiting for you in Open Secret Manager. Make a strong password or choose a login there.")
-        : request.kind === "card"
-          ? msg("statusWaitingCard", "Waiting for you in Open Secret Manager. Choose a card there.")
-          : request.kind === "identity"
-            ? msg("statusWaitingIdentity", "Waiting for you in Open Secret Manager. Choose an identity there.")
-            : msg("statusWaitingLogin", "Waiting for you in Open Secret Manager. Choose a login there."));
+      : request.kind === "save"
+        ? msg("statusWaitingSave", "Waiting for you in Open Secret Manager. Confirm saving or updating this login there.")
+        : request.kind === "signup"
+          ? msg("statusWaitingSignup", "Waiting for you in Open Secret Manager. Make a strong password or choose a login there.")
+          : request.kind === "card"
+            ? msg("statusWaitingCard", "Waiting for you in Open Secret Manager. Choose a card there.")
+            : request.kind === "identity"
+              ? msg("statusWaitingIdentity", "Waiting for you in Open Secret Manager. Choose an identity there.")
+              : msg("statusWaitingLogin", "Waiting for you in Open Secret Manager. Choose a login there."));
     return;
   }
   if (response.type === "error") {
+    if (request.kind === "save" && (response.code === "unsupported_message" || response.code === "unsupported_version")) {
+      end(response.requestId, "problem", msg("errSaveUnsupported", "Open Secret Manager on this device does not support saving logins from the browser yet. Update the app, or save it in the app."), false);
+      return;
+    }
     if ((request.kind === "signup" || (request.kind === "identity" && request.fallbackLogin)) && (response.code === "unsupported_message" || response.code === "unsupported_version")) {
       // Older desktop app that predates signup_request/identity_request v2: fall back transparently to v1 fill_request.
       waiting.delete(response.requestId);
@@ -701,6 +805,8 @@ function fromHost(message: unknown) {
         kind: "login",
         request: fillRequest(fallbackId, request.request.tabId, request.request.documentId, request.request.origin),
         page: request.page,
+        typedUsername: request.kind === "signup" ? request.typedUsername : "",
+        hasTypedPassword: request.kind === "signup" ? request.hasTypedPassword : false,
         tabId: request.tabId,
         giveUp: giveUp(fallbackId),
       });
@@ -730,6 +836,14 @@ function fromHost(message: unknown) {
     void deliver(request, response, "new_password");
   } else if (response.type === "fill_reply" && request.kind === "signup" && answersSignup(response, request.request)) {
     void deliver(request, response, "login");
+  } else if (response.type === "save_reply" && request.kind === "save" && answersSave(response, request.request)) {
+    finish(
+      request,
+      "filled",
+      response.updated
+        ? msg("statusSavedUpdated", "Updated the saved password in Open Secret Manager.")
+        : msg("statusSavedNew", "Saved the new login in Open Secret Manager."),
+    );
   } else if (response.type === "card_reply" && request.kind === "card" && answersCard(response, request.request)) {
     void deliverCard(request, response);
   } else if (response.type === "identity_reply" && request.kind === "identity" && answersIdentity(response, request.request)) {
@@ -793,6 +907,12 @@ async function deliver(
     }
   });
   if (filled.length > 0) {
+    recentlyFilled.set(tabId, {
+      origin,
+      username: reply.username,
+      password: reply.password,
+      until: Date.now() + RECENT_FILL_SUPPRESS_MS,
+    });
     const names = filled.map((field) => field === "username" ? msg("fieldUsername", "user name") : msg("fieldPassword", "password"));
     finish(request, "filled", msg("statusFilledLogin", "Filled the $1. The form was not submitted.", listed(names)));
   } else {
@@ -983,6 +1103,9 @@ function followAccess() {
       for (const [requestId, request] of [...waiting]) {
         if (request.kind === "passkey") end(requestId, "none", "", true, toBrowser());
       }
+      for (const tabId of [...pendingSaves.keys()]) {
+        clearPendingSave(tabId, true);
+      }
     }
     const registered = await chrome.scripting.getRegisteredContentScripts({ ids: PASSKEY_SCRIPTS.map((script) => script.id) });
     if (granted && registered.length === PASSKEY_SCRIPTS.length) return;
@@ -992,14 +1115,20 @@ function followAccess() {
 }
 
 /** Ends the request made in a tab, when the browser says the tab navigated or closed. */
-function tabLeft(tabId: number) {
+function tabLeft(tabId: number, closing = false) {
+  let endedAny = false;
   for (const [requestId, request] of waiting) {
-    if (request.tabId === tabId) end(requestId, "none", "", true);
+    if (request.tabId === tabId && (closing || request.kind !== "save")) {
+      end(requestId, "none", "", true);
+      endedAny = true;
+    }
   }
-  const popups = popupPorts.get(tabId);
-  if (popups) {
-    for (const port of [...popups]) {
-      try { port.postMessage({ type: "close" }); } catch { /* already closed */ }
+  if (closing || endedAny) {
+    const popups = popupPorts.get(tabId);
+    if (popups) {
+      for (const port of [...popups]) {
+        try { port.postMessage({ type: "close" }); } catch { /* already closed */ }
+      }
     }
   }
 }
@@ -1115,6 +1244,90 @@ function servePopup(port: chrome.runtime.Port) {
       }
       return;
     }
+    if (type === "save:dismiss") {
+      clearPendingSave(tabId, true);
+      try { port.postMessage({ type: "status", mark: "none", text: msg("statusSaveDismissed", "Login not saved.") }); } catch { unbind(false); }
+      return;
+    }
+    if (type === "save:done") {
+      const updated = Boolean((msgObj as { updated?: unknown }).updated);
+      clearPendingSave(tabId, false);
+      const text = updated
+        ? msg("statusSavedUpdated", "Updated the saved password in Open Secret Manager.")
+        : msg("statusSavedNew", "Saved the new login in Open Secret Manager.");
+      show(tabId, "filled", text);
+      setTimeout(() => show(tabId, "none", ""), FILLED_MARK_MS);
+      return;
+    }
+    if (type === "save:send") {
+      void configReady.then(() => {
+        const pending = pendingSaves.get(tabId);
+        if (!pending) {
+          try { port.postMessage({ type: "status", mark: "problem", text: msg("errSaveExpired", "The captured login expired. Submit the form again to save it.") }); } catch { unbind(false); }
+          return;
+        }
+        const { origin, username, password } = pending;
+        clearPendingSave(tabId, false);
+        const requestId = crypto.randomUUID();
+        begin(requestId, {
+          kind: "save",
+          request: saveRequest(requestId, tabId, origin, username, password),
+          tabId,
+          giveUp: giveUp(requestId),
+        });
+      });
+      return;
+    }
+    if (type === "save:from-page") {
+      void configReady.then(async () => {
+        const active = [...waiting.values()].find(
+          (other): other is Waiting & ({ kind: "login" } | { kind: "signup" }) =>
+            other.tabId === tabId && (other.kind === "login" || other.kind === "signup"),
+        );
+        if (!active) return;
+        const { documentId, origin } = active.request;
+        const typed = await new Promise<TypedLogin | null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), PAGE_ANSWERS_WITHIN_MS);
+          const onMsg = (m: unknown) => {
+            if (!isTypedLogin(m)) return;
+            clearTimeout(timer);
+            active.page.onMessage.removeListener(onMsg);
+            resolve(m);
+          };
+          active.page.onMessage.addListener(onMsg);
+          try {
+            active.page.postMessage({ type: "read_typed", documentId, origin } satisfies ToPage);
+          } catch {
+            clearTimeout(timer);
+            active.page.onMessage.removeListener(onMsg);
+            resolve(null);
+          }
+        });
+        if (!typed || !typed.password) {
+          try { port.postMessage({ type: "status", mark: "problem", text: msg("errNoTypedPassword", "No typed password was found in the form.") }); } catch { unbind(false); }
+          return;
+        }
+        end(active.request.requestId, "none", "", true);
+        const mode = activeTransportMode();
+        storePendingSave(tabId, origin, typed.username, typed.password);
+        const pending = pendingSaves.get(tabId);
+        if (!pending) return;
+        if (mode === "standalone") {
+          try { port.postMessage(saveOfferPayload(pending, mode)); } catch { unbind(false); }
+        } else {
+          const { username, password } = pending;
+          clearPendingSave(tabId, false);
+          const requestId = crypto.randomUUID();
+          begin(requestId, {
+            kind: "save",
+            request: saveRequest(requestId, tabId, origin, username, password),
+            tabId,
+            giveUp: giveUp(requestId),
+          });
+        }
+      });
+      return;
+    }
     if (type === "open" || type === "ask") {
       void configReady.then(async () => {
         const mode = activeTransportMode();
@@ -1124,16 +1337,29 @@ function servePopup(port: chrome.runtime.Port) {
         } catch { unbind(false); return; }
 
         if (type === "open") {
+          const pendingSave = pendingSaves.get(tabId);
+          if (pendingSave) {
+            try { port.postMessage(saveOfferPayload(pendingSave, mode)); } catch { unbind(false); }
+            return;
+          }
           const existing = [...waiting.values()].find((other) => other.tabId === tabId && other.kind !== "passkey");
           if (existing) {
             if (mode === "standalone" && existing.transport === "standalone") {
-              try { port.postMessage({ type: "standalone:request", request: existing.request }); } catch { unbind(false); }
+              const context = existing.kind === "login" || existing.kind === "signup"
+                ? { typedUsername: existing.typedUsername, hasTypedPassword: existing.hasTypedPassword }
+                : undefined;
+              try { port.postMessage({ type: "standalone:request", request: existing.request, context }); } catch { unbind(false); }
             } else {
               const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: msg("statusWaitingGeneric", "Waiting for you in Open Secret Manager.") };
               try { port.postMessage({ type: "status", ...current }); } catch { unbind(false); }
             }
+            if ((existing.kind === "login" || existing.kind === "signup") && existing.hasTypedPassword) {
+              try { port.postMessage({ type: "typed:available", origin: existing.request.origin, username: existing.typedUsername }); } catch { unbind(false); }
+            }
             return;
           }
+        } else {
+          clearPendingSave(tabId, false);
         }
         void chrome.tabs.get(tabId).then((tab) => ask(tab), () => {
           try { port.postMessage({ type: "status", mark: "problem", text: msg("errTabReadFailed", "This tab could not be read.") }); } catch { unbind(false); }
@@ -1404,17 +1630,68 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
+chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (typeof message !== "object" || message === null) return;
+  const obj = message as { type?: unknown; username?: unknown; password?: unknown };
+  if (obj.type !== "capture_login") return;
+  const tabId = sender.tab?.id;
+  if (tabId === undefined || sender.frameId !== 0) return;
+  const origin = attestedOrigin(sender);
+  if (!origin || origin === "null" || pageOrigin(sender.tab?.url) !== origin) return;
+  if (typeof obj.username !== "string" || typeof obj.password !== "string") return;
+  if (
+    obj.username.length > MAX_SAVE_USERNAME
+    || obj.password.length === 0
+    || obj.password.length > MAX_SAVE_PASSWORD
+    || obj.username.includes("\0")
+    || obj.password.includes("\0")
+  ) {
+    return;
+  }
+  const username = obj.username.trim();
+  const password = obj.password;
+  void chrome.permissions.contains({ origins: ALL_SITES }).then((granted) => {
+    if (!granted) return;
+    const recent = recentlyFilled.get(tabId);
+    if (recent && Date.now() < recent.until) {
+      if (recent.origin === origin && recent.password === password && (recent.username === username || !username)) {
+        return;
+      }
+    }
+    storePendingSave(tabId, origin, username, password);
+  }).catch(() => {});
+});
+
 chrome.action.onClicked.addListener((tab) => { void ask(tab); });
 chrome.tabs.onRemoved.addListener((tabId) => {
-  tabLeft(tabId);
+  tabLeft(tabId, true);
+  clearPendingSave(tabId, false);
+  recentlyFilled.delete(tabId);
   tabStatus.delete(tabId);
   popupPorts.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading" || changeInfo.url !== undefined) tabLeft(tabId);
+  if (changeInfo.status === "loading" || changeInfo.url !== undefined) tabLeft(tabId, false);
+  const pending = pendingSaves.get(tabId);
+  if (!pending) return;
+  if (changeInfo.url !== undefined) {
+    const nextOrigin = pageOrigin(changeInfo.url);
+    if (!nextOrigin || siteKeyOf(nextOrigin) !== pending.siteKey) {
+      clearPendingSave(tabId, true);
+      return;
+    }
+  }
+  if (changeInfo.status === "complete") {
+    let host = pending.origin;
+    try { host = new URL(pending.origin).hostname; } catch { /* fallback */ }
+    show(tabId, "save", msg("statusSaveBadge", "Save login for $1", host));
+  }
 });
 chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
-  tabLeft(removedTabId);
+  tabLeft(removedTabId, true);
+  clearPendingSave(removedTabId, false);
+  recentlyFilled.delete(removedTabId);
   tabStatus.delete(removedTabId);
   popupPorts.delete(removedTabId);
 });

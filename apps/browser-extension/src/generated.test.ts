@@ -6,8 +6,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isFilled, isPrepared } from "./page.ts";
-import { answers, answersSignup, CARD_FIELDS, fillRequest, MAX_MESSAGE_BYTES, MAX_PASSWORD_LENGTH_HINT, pageOrigin, readResponse, signupRequest, type FillReply, type SignupReply } from "./protocol.ts";
+import { isFilled, isPrepared, isTypedLogin } from "./page.ts";
+import { answers, answersSave, answersSignup, CARD_FIELDS, fillRequest, IDENTITY_FIELDS, MAX_MESSAGE_BYTES, MAX_PASSWORD_LENGTH_HINT, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME, pageOrigin, readResponse, saveRequest, signupRequest, type FillReply, type SaveReply, type SignupReply } from "./protocol.ts";
 
 const SEEDS = process.env.OSM_SEED ? [Number(process.env.OSM_SEED)] : Array.from({ length: 16 }, (_, index) => 0x5eed + index);
 const CASES = 400;
@@ -93,9 +93,10 @@ const fieldsOnceEach = (fields: unknown) => Array.isArray(fields) && fields.ever
 
 each("the page's script is believed only when it says what a page's script says", (g) => {
   const message = g.int(3) === 0 ? anything(g) : changed(g, [
-    { type: "prepared", documentId: "8c5ad2a4-0f7c-4e7e-9a53-1f0e8a4e3b11", origin: "https://example.com", fields: ["username", "password"], card: [], newPassword: null },
-    { type: "prepared", documentId: "d1", origin: "https://example.com", fields: ["username", "password"], card: [], newPassword: { count: 2, maxLength: 32, hasCurrent: false } },
-    { type: "prepared", documentId: "d1", origin: "https://example.com", fields: [], card: ["number", "security_code"], newPassword: null },
+    { type: "prepared", documentId: "8c5ad2a4-0f7c-4e7e-9a53-1f0e8a4e3b11", origin: "https://example.com", fields: ["username", "password"], card: [], identity: [], newPassword: null, typedUsername: "alice@example.com", hasTypedPassword: true },
+    { type: "prepared", documentId: "d1", origin: "https://example.com", fields: ["username", "password"], card: [], identity: [], newPassword: { count: 2, maxLength: 32, hasCurrent: false }, typedUsername: "", hasTypedPassword: false },
+    { type: "prepared", documentId: "d1", origin: "https://example.com", fields: [], card: ["number", "security_code"], identity: [], newPassword: null, typedUsername: "", hasTypedPassword: false },
+    { type: "typed_login", username: "alice@example.com", password: "secret" },
     { type: "filled", fields: ["password"] },
     { type: "filled", fields: ["username", "password"] },
   ]);
@@ -105,6 +106,7 @@ each("the page's script is believed only when it says what a page's script says"
     assert.equal(typeof message.origin, "string");
     assert.ok(fieldsOnceEach(message.fields), JSON.stringify(message.fields));
     assert.ok(Array.isArray(message.card) && message.card.every((field) => CARD_FIELDS.includes(field)) && new Set(message.card).size === message.card.length, JSON.stringify(message.card));
+    assert.ok(Array.isArray(message.identity) && message.identity.every((field) => IDENTITY_FIELDS.includes(field)) && new Set(message.identity).size === message.identity.length, JSON.stringify(message.identity));
     assert.ok(
       message.newPassword === null
       || (isObject(message.newPassword)
@@ -114,7 +116,18 @@ each("the page's script is believed only when it says what a page's script says"
         && typeof message.newPassword.hasCurrent === "boolean"),
       JSON.stringify(message.newPassword),
     );
-    assert.ok(keysAre(message, ["type", "documentId", "origin", "fields", "card", "newPassword"]), JSON.stringify(message));
+    assert.equal(typeof message.typedUsername, "string");
+    assert.ok(message.typedUsername.length <= MAX_SAVE_USERNAME && !message.typedUsername.includes("\0"));
+    assert.equal(typeof message.hasTypedPassword, "boolean");
+    assert.ok(keysAre(message, ["type", "documentId", "origin", "fields", "card", "identity", "newPassword", "typedUsername", "hasTypedPassword"]), JSON.stringify(message));
+  }
+  if (isTypedLogin(message)) {
+    assert.ok(isObject(message) && message.type === "typed_login", JSON.stringify(message));
+    assert.equal(typeof message.username, "string");
+    assert.equal(typeof message.password, "string");
+    assert.ok(message.username.length <= MAX_SAVE_USERNAME && !message.username.includes("\0"));
+    assert.ok(message.password.length <= MAX_SAVE_PASSWORD && !message.password.includes("\0"));
+    assert.ok(keysAre(message, ["type", "username", "password"]), JSON.stringify(message));
   }
   if (isFilled(message)) {
     assert.ok(isObject(message) && message.type === "filled", JSON.stringify(message));
@@ -126,13 +139,16 @@ each("the page's script is believed only when it says what a page's script says"
 
 const request = fillRequest("request-1", 12, "document-1", "https://example.com");
 const signupReq = signupRequest("request-2", 12, "document-1", "https://example.com", 32, false);
+const saveReq = saveRequest("request-3", 12, "https://example.com", "alice", "new-strong-password");
 const reply: FillReply = { type: "fill_reply", requestId: "request-1", tabId: 12, frameId: 0, documentId: "document-1", origin: "https://example.com", username: "alice", password: "correct horse" };
 const signupRep: SignupReply = { type: "signup_reply", requestId: "request-2", tabId: 12, frameId: 0, documentId: "document-1", origin: "https://example.com", username: "alice", password: "new-strong-password" };
+const saveRep: SaveReply = { type: "save_reply", requestId: "request-3", tabId: 12, origin: "https://example.com", updated: false };
 
 each("only a response exactly as specified is read from the host, and nothing in it is thrown at", (g) => {
   const message = g.int(3) === 0 ? anything(g) : changed(g, [
     reply as unknown as Record<string, unknown>,
     signupRep as unknown as Record<string, unknown>,
+    saveRep as unknown as Record<string, unknown>,
     { type: "waiting", requestId: "request-1" },
     { type: "error", requestId: "request-1", code: "denied" },
     { type: "error", requestId: null, code: "invalid_message" },
@@ -152,6 +168,10 @@ each("only a response exactly as specified is read from the host, and nothing in
     case "signup_reply":
       assert.ok(keysAre(read, ["type", "requestId", "tabId", "frameId", "documentId", "origin", "username", "password"]), JSON.stringify(read));
       assert.ok(strings("requestId", "documentId", "origin", "username", "password") && typeof read.tabId === "number" && typeof read.frameId === "number");
+      break;
+    case "save_reply":
+      assert.ok(keysAre(read, ["type", "requestId", "tabId", "origin", "updated"]), JSON.stringify(read));
+      assert.ok(strings("requestId", "origin") && typeof read.tabId === "number" && typeof read.updated === "boolean");
       break;
     case "error":
       assert.ok(keysAre(read, ["type", "requestId", "code"]) && strings("code") && (read.requestId === null || strings("requestId")), JSON.stringify(read));
@@ -175,6 +195,9 @@ each("a reply answers the request only when everything it names is the same", (g
   const signupCandidate = { ...signupRep, ...changes } as SignupReply;
   const sameSignup = (["requestId", "tabId", "frameId", "documentId", "origin"] as const).every((name) => Object.is(signupCandidate[name], signupReq[name]) || (signupCandidate[name] === signupReq[name]));
   assert.equal(answersSignup(signupCandidate, signupReq), sameSignup, JSON.stringify(signupCandidate));
+  const saveCandidate = { ...saveRep, ...changes } as SaveReply;
+  const sameSave = (["requestId", "tabId", "origin"] as const).every((name) => Object.is(saveCandidate[name], saveReq[name]) || (saveCandidate[name] === saveReq[name]));
+  assert.equal(answersSave(saveCandidate, saveReq), sameSave, JSON.stringify(saveCandidate));
 });
 
 each("a tab's address gives an origin only when it is an https page with no one's name in it", (g) => {

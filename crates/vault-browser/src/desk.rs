@@ -1,13 +1,16 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 
 use osm_browser_link::{
     Caller, CardField, CardFrame, CardReply, CardValues, Ceremony, Failure, FillReply,
     IdentityField, IdentityReply, IdentityValues, Origin, PasskeyReply, PasskeyRequest, Refusal,
-    Response, SignupReply,
+    Response, SaveReply, SignupReply,
 };
 use osm_vault_core::{
     card, identity,
@@ -74,6 +77,9 @@ pub struct Choices {
     pub passkey: Option<PasskeyChoices>,
     /// For a sign-up or change-password form: the new-password field hints.
     pub sign_up: Option<SignUpChoices>,
+    /// For a save-login request: non-secret summary (username and password
+    /// length). The captured password stays strictly inside `Desk` until saved.
+    pub save: Option<SaveChoices>,
 }
 
 /// Hints from a browser sign-up or change-password form.
@@ -83,6 +89,13 @@ pub struct SignUpChoices {
     pub max_length: u32,
     /// True when the form also has a current-password field.
     pub has_current_password: bool,
+}
+
+/// Non-secret summary of a captured login the owner may save or update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveChoices {
+    pub username: String,
+    pub password_len: usize,
 }
 
 /// What a page's request for a passkey asks, and what may answer it.
@@ -221,6 +234,8 @@ pub struct Desk {
     /// Answers a page's sign-in at once when the vault holds no passkey it
     /// takes (see [`Desk::answer_sign_ins_with`]).
     holds: Mutex<Option<Box<HoldsPasskey>>>,
+    /// Whether `save_request` v3 is supported by this desk's UI.
+    accept_save: AtomicBool,
 }
 
 impl Desk {
@@ -234,7 +249,15 @@ impl Desk {
             }),
             changed: watch::Sender::new(0),
             holds: Mutex::new(None),
+            accept_save: AtomicBool::new(true),
         })
+    }
+
+    /// Marks this desk as not yet supporting browser `save_request` v3 prompts,
+    /// causing incoming save requests to be refused cleanly with
+    /// [`Refusal::UnsupportedMessage`].
+    pub fn reject_save_requests(&self) {
+        self.accept_save.store(false, Ordering::Relaxed);
     }
 
     /// From now on, a page's sign-in that the vault holds no passkey for,
@@ -275,11 +298,11 @@ impl Desk {
         };
         let session = vault.and_then(Vault::unlock_session);
         let unlocked = vault.filter(|_| session.is_some());
-        let (logins, card, identity, sign_up) = match (&pending.asked, unlocked) {
+        let (logins, card, identity, sign_up, save) = match (&pending.asked, unlocked) {
             (Asked::Login(_), Some(vault)) => {
-                (vault.logins_for_origin(&pending.origin)?, None, None, None)
+                (vault.logins_for_origin(&pending.origin)?, None, None, None, None)
             }
-            (Asked::Login(_), None) => (Vec::new(), None, None, None),
+            (Asked::Login(_), None) => (Vec::new(), None, None, None, None),
             (Asked::Signup(request), Some(vault)) => (
                 vault.logins_for_origin(&pending.origin)?,
                 None,
@@ -288,6 +311,7 @@ impl Desk {
                     max_length: request.max_length,
                     has_current_password: request.has_current_password,
                 }),
+                None,
             ),
             (Asked::Signup(request), None) => (
                 Vec::new(),
@@ -297,8 +321,29 @@ impl Desk {
                     max_length: request.max_length,
                     has_current_password: request.has_current_password,
                 }),
+                None,
             ),
-            (Asked::Passkey(..), _) => (Vec::new(), None, None, None),
+            (Asked::Save(request), Some(vault)) => (
+                vault.logins_for_origin(&pending.origin)?,
+                None,
+                None,
+                None,
+                Some(SaveChoices {
+                    username: request.username.clone(),
+                    password_len: request.password.chars().count(),
+                }),
+            ),
+            (Asked::Save(request), None) => (
+                Vec::new(),
+                None,
+                None,
+                None,
+                Some(SaveChoices {
+                    username: request.username.clone(),
+                    password_len: request.password.chars().count(),
+                }),
+            ),
+            (Asked::Passkey(..), _) => (Vec::new(), None, None, None, None),
             (Asked::Card(request), vault) => {
                 let cards = match vault {
                     Some(vault) => vault
@@ -309,7 +354,7 @@ impl Desk {
                     None => Vec::new(),
                 };
                 let frames = request.frames.clone();
-                (Vec::new(), Some(CardChoices { frames, cards }), None, None)
+                (Vec::new(), Some(CardChoices { frames, cards }), None, None, None)
             }
             (Asked::Identity(request), vault) => {
                 let identities = match vault {
@@ -325,6 +370,7 @@ impl Desk {
                     Vec::new(),
                     None,
                     Some(IdentityChoices { fields, identities }),
+                    None,
                     None,
                 )
             }
@@ -347,6 +393,7 @@ impl Desk {
             identity,
             passkey,
             sign_up,
+            save,
         }))
     }
 
@@ -757,7 +804,7 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                Asked::Save(_) | Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
                     Err(Refused::NotForThisPage)
                 }
             })
@@ -858,7 +905,7 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                Asked::Save(_) | Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
                     Err(Refused::NotForThisPage)
                 }
             })
@@ -913,7 +960,7 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match pending.asked {
                 Asked::Login(_) | Asked::Signup(_) => Ok(pending.origin.clone()),
-                Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
+                Asked::Save(_) | Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => {
                     Err(Refused::NotForThisPage)
                 }
             })
@@ -947,6 +994,135 @@ impl Desk {
         self.answer(state, pending.ticket, reply)
     }
 
+    /// The owner chose to save a captured browser login (`save_request` v3) as
+    /// a new login item for the waiting page's exact origin. The password is
+    /// read straight from the pending `SaveRequest` inside `Desk` and never
+    /// crosses back from the UI. Returns the newly created item's ID.
+    pub fn approve_save_new(
+        &self,
+        request_id: &str,
+        session: UnlockSession,
+        vault: &mut Vault,
+        title: &str,
+        username: &str,
+    ) -> Result<String, Refused> {
+        if vault.unlock_session() != Some(session) {
+            return Err(Refused::Locked);
+        }
+        let now = Instant::now();
+        let mut state = self.state();
+        let (origin, tab_id, origin_str, password) = state
+            .broker
+            .pending(now)
+            .filter(|pending| pending.asked.request_id() == request_id)
+            .map(|pending| match &pending.asked {
+                Asked::Save(save) => Ok((
+                    pending.origin.clone(),
+                    save.tab_id,
+                    save.origin.clone(),
+                    zeroize::Zeroizing::new(save.password.clone()),
+                )),
+                Asked::Login(_)
+                | Asked::Signup(_)
+                | Asked::Card(_)
+                | Asked::Identity(_)
+                | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+            })
+            .ok_or(Refused::NotPending)??;
+        let title_trimmed = title.trim();
+        let effective_title = if title_trimmed.is_empty() {
+            origin.host()
+        } else {
+            title_trimmed
+        };
+        let mut item = osm_vault_core::Item::new(effective_title);
+        item.username = username.trim().to_owned();
+        item.password = (*password).clone();
+        item.url = origin.to_string();
+        let id = item.id.clone();
+        vault.put(item).map_err(|error| match error {
+            osm_vault_core::Error::Locked => Refused::Locked,
+            other => Refused::Vault(other),
+        })?;
+        let pending = state
+            .broker
+            .take(request_id, now)
+            .ok_or(Refused::NotPending)?;
+        let reply = Response::SaveReply(SaveReply {
+            request_id: request_id.to_owned(),
+            tab_id,
+            origin: origin_str,
+            updated: false,
+        });
+        self.answer(state, pending.ticket, reply)?;
+        Ok(id)
+    }
+
+    /// The owner chose to update an existing login for the waiting page's
+    /// exact origin with the captured password from a `save_request` v3.
+    /// Prior passwords remain in item history.
+    pub fn approve_save_update(
+        &self,
+        request_id: &str,
+        item_id: &str,
+        session: UnlockSession,
+        vault: &mut Vault,
+    ) -> Result<(), Refused> {
+        if vault.unlock_session() != Some(session) {
+            return Err(Refused::Locked);
+        }
+        let now = Instant::now();
+        let mut state = self.state();
+        let (origin, tab_id, origin_str, password) = state
+            .broker
+            .pending(now)
+            .filter(|pending| pending.asked.request_id() == request_id)
+            .map(|pending| match &pending.asked {
+                Asked::Save(save) => Ok((
+                    pending.origin.clone(),
+                    save.tab_id,
+                    save.origin.clone(),
+                    zeroize::Zeroizing::new(save.password.clone()),
+                )),
+                Asked::Login(_)
+                | Asked::Signup(_)
+                | Asked::Card(_)
+                | Asked::Identity(_)
+                | Asked::Passkey(..) => Err(Refused::NotForThisPage),
+            })
+            .ok_or(Refused::NotPending)??;
+        let found = vault.get(item_id).map_err(|error| match error {
+            osm_vault_core::Error::Locked => Refused::Locked,
+            osm_vault_core::Error::NotFound => Refused::NotForThisPage,
+            other => Refused::Vault(other),
+        })?;
+        if found.item.kind != ItemKind::Login
+            || found.conflict
+            || Origin::of_url(&found.item.url).as_ref() != Some(&origin)
+        {
+            return Err(Refused::NotForThisPage);
+        }
+        let mut updated = found.item;
+        updated.password = (*password).clone();
+        vault
+            .update(updated, &found.revision)
+            .map_err(|error| match error {
+                osm_vault_core::Error::Locked => Refused::Locked,
+                other => Refused::Vault(other),
+            })?;
+        let pending = state
+            .broker
+            .take(request_id, now)
+            .ok_or(Refused::NotPending)?;
+        let reply = Response::SaveReply(SaveReply {
+            request_id: request_id.to_owned(),
+            tab_id,
+            origin: origin_str,
+            updated: true,
+        });
+        self.answer(state, pending.ticket, reply)
+    }
+
     /// The owner chose a card for the waiting card's request, under
     /// `session`. If the vault is still in that unlock and the item is a
     /// card no two devices changed at once, its fields go as the answer:
@@ -970,9 +1146,11 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match &pending.asked {
                 Asked::Card(request) => Ok(move |field| request.asks(field)),
-                Asked::Login(_) | Asked::Signup(_) | Asked::Identity(_) | Asked::Passkey(..) => {
-                    Err(Refused::NotForThisPage)
-                }
+                Asked::Login(_)
+                | Asked::Signup(_)
+                | Asked::Save(_)
+                | Asked::Identity(_)
+                | Asked::Passkey(..) => Err(Refused::NotForThisPage),
             })
             .ok_or(Refused::NotPending)??;
         let found = vault.get(item_id).map_err(|error| match error {
@@ -1039,9 +1217,11 @@ impl Desk {
             .filter(|pending| pending.asked.request_id() == request_id)
             .map(|pending| match &pending.asked {
                 Asked::Identity(request) => Ok(move |field| request.asks(field)),
-                Asked::Login(_) | Asked::Signup(_) | Asked::Card(_) | Asked::Passkey(..) => {
-                    Err(Refused::NotForThisPage)
-                }
+                Asked::Login(_)
+                | Asked::Signup(_)
+                | Asked::Save(_)
+                | Asked::Card(_)
+                | Asked::Passkey(..) => Err(Refused::NotForThisPage),
             })
             .ok_or(Refused::NotPending)??;
         let found = vault.get(item_id).map_err(|error| match error {
@@ -1127,6 +1307,9 @@ impl Desk {
         let request_id = asked.request_id().to_owned();
         if !caller.is_allowed() {
             return Err(Failure::new(&request_id, Refusal::ExtensionNotAllowed));
+        }
+        if matches!(asked, Asked::Save(_)) && !self.accept_save.load(Ordering::Relaxed) {
+            return Err(Failure::new(&request_id, Refusal::UnsupportedMessage));
         }
         let origin = match asked.check() {
             Ok(origin) => origin,
@@ -1355,7 +1538,7 @@ fn login_reply(
             username,
             password,
         })),
-        Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => None,
+        Asked::Save(_) | Asked::Card(_) | Asked::Identity(_) | Asked::Passkey(..) => None,
     }
 }
 

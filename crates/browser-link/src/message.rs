@@ -27,8 +27,18 @@ pub const SIGNUP_VERSION: u32 = 2;
 /// it by its type (`unsupported_message`).
 pub const IDENTITY_VERSION: u32 = 2;
 
+/// The protocol version of a browser save-login request (`save_request` /
+/// `save_reply`): an older app refuses it by its type (`unsupported_message`).
+pub const SAVE_VERSION: u32 = 3;
+
 /// Upper bound on a new-password field's reported `maxlength` hint.
 pub const MAX_PASSWORD_LENGTH_HINT: u32 = 1024;
+
+/// Upper bound on a save-login request's username (in UTF-8 bytes).
+pub const MAX_SAVE_USERNAME: usize = 256;
+
+/// Upper bound on a save-login request's password (in UTF-8 bytes).
+pub const MAX_SAVE_PASSWORD: usize = 1024;
 
 /// The most documents of a tab one card request may name.
 const MAX_FRAMES: usize = 8;
@@ -419,6 +429,63 @@ impl PasskeyRequest {
     }
 }
 
+/// Asks the owner to save a login captured on a top-level HTTPS page into the
+/// vault for that exact origin, or to update an existing login for that origin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveRequest {
+    pub version: u32,
+    /// Chosen by the extension, at random, for this one request.
+    pub request_id: String,
+    pub tab_id: i64,
+    /// The page's origin, as the browser reports it for the tab.
+    pub origin: String,
+    /// The username or email typed on the page (may be empty).
+    pub username: String,
+    /// The password typed on the page (must be non-empty).
+    pub password: String,
+}
+
+impl SaveRequest {
+    /// Checks everything that can be checked without a vault and returns
+    /// the page's origin.
+    pub fn check(&self) -> Result<Origin, Refusal> {
+        if self.version != SAVE_VERSION {
+            return Err(Refusal::UnsupportedVersion);
+        }
+        if !is_id(&self.request_id)
+            || self.tab_id < 0
+            || self.username.len() > MAX_SAVE_USERNAME
+            || self.password.is_empty()
+            || self.password.len() > MAX_SAVE_PASSWORD
+            || self.username.contains('\0')
+            || self.password.contains('\0')
+        {
+            return Err(Refusal::InvalidMessage);
+        }
+        Origin::parse(&self.origin).ok_or(Refusal::OriginRejected)
+    }
+}
+
+impl Drop for SaveRequest {
+    fn drop(&mut self) {
+        self.username.zeroize();
+        self.password.zeroize();
+    }
+}
+
+impl fmt::Debug for SaveRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveRequest")
+            .field("version", &self.version)
+            .field("request_id", &self.request_id)
+            .field("tab_id", &self.tab_id)
+            .field("origin", &self.origin)
+            .field("credentials", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Withdraws a request, when its page went away.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -433,6 +500,7 @@ pub struct Cancel {
 pub enum Request {
     FillRequest(FillRequest),
     SignupRequest(SignupRequest),
+    SaveRequest(SaveRequest),
     Cancel(Cancel),
     CardRequest(CardRequest),
     IdentityRequest(IdentityRequest),
@@ -561,6 +629,7 @@ impl Request {
         let version = match field("type").and_then(serde_json::Value::as_str) {
             Some("fill_request" | "cancel") => VERSION,
             Some("signup_request") => SIGNUP_VERSION,
+            Some("save_request") => SAVE_VERSION,
             Some("card_request") => CARD_VERSION,
             Some("identity_request") => IDENTITY_VERSION,
             Some("passkey_create" | "passkey_get") => PASSKEY_VERSION,
@@ -578,6 +647,9 @@ impl Request {
             }
             Self::SignupRequest(signup) => {
                 signup.check().map_err(refuse)?;
+            }
+            Self::SaveRequest(save) => {
+                save.check().map_err(refuse)?;
             }
             Self::CardRequest(card) => {
                 card.check().map_err(refuse)?;
@@ -857,6 +929,29 @@ impl PasskeyReply {
     }
 }
 
+/// Confirms that the owner saved (or updated) the login in the vault for the
+/// one request it answers. Carries no secret material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveReply {
+    pub request_id: String,
+    pub tab_id: i64,
+    pub origin: String,
+    /// `true` if an existing login's password was updated; `false` if a new
+    /// login item was created.
+    pub updated: bool,
+}
+
+impl SaveReply {
+    /// Whether this is a reply to exactly `request`: the same request, tab,
+    /// and origin.
+    pub fn answers(&self, request: &SaveRequest) -> bool {
+        self.request_id == request.request_id
+            && self.tab_id == request.tab_id
+            && self.origin == request.origin
+    }
+}
+
 /// A refusal, for the request it names if it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -889,6 +984,7 @@ pub enum Response {
     Waiting(Waiting),
     FillReply(FillReply),
     SignupReply(SignupReply),
+    SaveReply(SaveReply),
     Error(Failure),
     CardReply(CardReply),
     IdentityReply(Box<IdentityReply>),
@@ -916,6 +1012,7 @@ impl Response {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
             Self::SignupReply(_)
+            | Self::SaveReply(_)
             | Self::CardReply(_)
             | Self::IdentityReply(_)
             | Self::PasskeyReply(_) => false,
@@ -933,7 +1030,26 @@ impl Response {
             Self::Error(failure) => {
                 failure.request_id.as_deref() == Some(request.request_id.as_str())
             }
-            Self::CardReply(_) | Self::IdentityReply(_) | Self::PasskeyReply(_) => false,
+            Self::SaveReply(_)
+            | Self::CardReply(_)
+            | Self::IdentityReply(_)
+            | Self::PasskeyReply(_) => false,
+        }
+    }
+
+    /// As [`Response::answers`], for a save-login request.
+    pub fn answers_save(&self, request: &SaveRequest) -> bool {
+        match self {
+            Self::Waiting(waiting) => waiting.request_id == request.request_id,
+            Self::SaveReply(reply) => reply.answers(request),
+            Self::Error(failure) => {
+                failure.request_id.as_deref() == Some(request.request_id.as_str())
+            }
+            Self::FillReply(_)
+            | Self::SignupReply(_)
+            | Self::CardReply(_)
+            | Self::IdentityReply(_)
+            | Self::PasskeyReply(_) => false,
         }
     }
 
@@ -947,6 +1063,7 @@ impl Response {
             }
             Self::FillReply(_)
             | Self::SignupReply(_)
+            | Self::SaveReply(_)
             | Self::IdentityReply(_)
             | Self::PasskeyReply(_) => false,
         }
@@ -962,6 +1079,7 @@ impl Response {
             }
             Self::FillReply(_)
             | Self::SignupReply(_)
+            | Self::SaveReply(_)
             | Self::CardReply(_)
             | Self::PasskeyReply(_) => false,
         }
@@ -977,6 +1095,7 @@ impl Response {
             }
             Self::FillReply(_)
             | Self::SignupReply(_)
+            | Self::SaveReply(_)
             | Self::CardReply(_)
             | Self::IdentityReply(_) => false,
         }
@@ -1051,6 +1170,15 @@ pub struct Forwarded {
 pub struct ForwardedSignup {
     pub caller: Caller,
     pub signup: SignupRequest,
+}
+
+/// What the host passes to the desktop session for a save-login request: a
+/// request it has checked, and who made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForwardedSave {
+    pub caller: Caller,
+    pub save: SaveRequest,
 }
 
 /// What the host passes to the desktop session for a card: a request it
@@ -1730,6 +1858,61 @@ mod tests {
         assert!(!debug.contains("12 Oak St"));
         let response = Response::IdentityReply(Box::new(reply));
         assert!(response.answers_identity(&identity));
+        assert!(!response.answers(&request()));
+        let encoded = serde_json::to_vec(&response).unwrap();
+        assert_eq!(Response::read(&encoded).unwrap(), response);
+    }
+
+    #[test]
+    fn save_request_and_reply_validate_bounds_origin_and_redaction() {
+        let json = r#"{"type":"save_request","version":3,"requestId":"req-save-1","tabId":8,"origin":"https://signup.example","username":"alice@signup.example","password":"Captured-Password!42"}"#;
+        let Request::SaveRequest(save) = Request::read(json.as_bytes()).unwrap() else {
+            panic!("expected SaveRequest");
+        };
+        assert_eq!(save.version, SAVE_VERSION);
+        assert_eq!(
+            save.check().unwrap().to_string(),
+            "https://signup.example"
+        );
+        let debug = format!("{save:?}");
+        assert!(!debug.contains("Captured-Password!42"));
+        assert!(!debug.contains("alice@signup.example"));
+        assert!(debug.contains("[REDACTED]"));
+
+        // Empty password, oversized password/username, NUL byte, non-HTTPS origin, or wrong version are refused.
+        assert_eq!(
+            refused(&json.replace("Captured-Password!42", "")),
+            (Some("req-save-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace("Captured-Password!42", &"p".repeat(MAX_SAVE_PASSWORD + 1))),
+            (Some("req-save-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace("alice@signup.example", &"u".repeat(MAX_SAVE_USERNAME + 1))),
+            (Some("req-save-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace("Captured-Password!42", "abc\\u0000def")),
+            (Some("req-save-1".into()), Refusal::InvalidMessage)
+        );
+        assert_eq!(
+            refused(&json.replace("https://signup.example", "http://signup.example")),
+            (Some("req-save-1".into()), Refusal::OriginRejected)
+        );
+        assert_eq!(
+            refused(&json.replace(r#""version":3"#, r#""version":2"#)),
+            (Some("req-save-1".into()), Refusal::UnsupportedVersion)
+        );
+
+        let reply = SaveReply {
+            request_id: "req-save-1".into(),
+            tab_id: 8,
+            origin: "https://signup.example".into(),
+            updated: false,
+        };
+        let response = Response::SaveReply(reply);
+        assert!(response.answers_save(&save));
         assert!(!response.answers(&request()));
         let encoded = serde_json::to_vec(&response).unwrap();
         assert_eq!(Response::read(&encoded).unwrap(), response);

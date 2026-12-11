@@ -332,8 +332,8 @@
 
   <section class="option-section" aria-labelledby="all-sites-label">
     <h2 data-i18n="optionsPermissionsHeading">Site permissions</h2>
-    <label class="check" id="all-sites-label"><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
-    <p id="all-sites-on-desc" class="perm-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
+    <label class="check" id="all-sites-label"><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Passkeys, cross-origin card frames, and toolbar save badge on form submit</span></label>
+    <p id="all-sites-on-desc" class="perm-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them (never injecting visible page overlays). A page's call for a passkey goes to Open Secret Manager; a card's number in a payment provider's frame can be filled; and submitting a newly typed password shows an amber + badge on the toolbar button for 2 minutes in volatile memory so you can save or update it with one click.</p>
     <p id="all-sites-off-desc" class="perm-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
     <p id="state" class="perm-desc" role="status" aria-live="polite" aria-atomic="true"></p>
   </section>

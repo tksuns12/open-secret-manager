@@ -80,6 +80,10 @@
     background: var(--filled-bg);
     color: var(--filled-fg);
   }
+  #badge[data-mark="save"] {
+    background: var(--primary-bg);
+    color: var(--primary-fg);
+  }
   #message {
     margin: 0 0 11px;
     padding: 10px 12px;
@@ -255,6 +259,87 @@
     font-family: var(--font-mono);
     font-size: 12px;
   }
+  .gen-row button {
+    padding: 6px 9px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .gen-opts-box {
+    margin-top: 8px;
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--surface-border);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .gen-mode-row {
+    display: flex;
+    gap: 6px;
+  }
+  .gen-mode-row button {
+    flex: 1;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .gen-range-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .gen-range-row input[type="range"] {
+    flex: 1;
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+  .gen-checks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    font-size: 12px;
+  }
+  .gen-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+  .gen-check input {
+    width: auto;
+    margin: 0;
+  }
+  .save-btn-row {
+    display: flex;
+    gap: 7px;
+    margin-top: 9px;
+  }
+  .save-btn-row button {
+    flex: 1;
+  }
+  .typed-save-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    margin: 0 0 11px;
+  }
+  .typed-save-bar span {
+    font-size: 12px;
+    color: var(--ink);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .typed-save-bar button {
+    font-size: 12px;
+    padding: 5px 10px;
+    flex-shrink: 0;
+  }
   .actions {
     display: flex;
     gap: 7px;
@@ -283,6 +368,26 @@
 </header>
 <main>
   <p id="message" data-mark="none" role="status" aria-live="polite" aria-atomic="true" data-i18n="popupChecking">Checking this page…</p>
+
+  <div id="typed-save-bar" class="card typed-save-bar" hidden>
+    <span id="typed-save-label" data-i18n="popupTypedSavePrompt">Save the login you typed?</span>
+    <button id="typed-save-btn" type="button" class="primary" data-i18n="popupTypedSaveBtn">Save login</button>
+  </div>
+
+  <div id="save-offer-card" class="card" hidden>
+    <div class="origin-row">
+      <span class="kind-label" data-i18n="popupKindSave">Save login</span>
+    </div>
+    <div id="save-offer-origin" class="origin-pill"></div>
+    <p id="save-offer-meta" class="note"></p>
+    <div id="save-offer-tier1-actions">
+      <button id="save-offer-send-btn" type="button" class="primary full-btn" data-i18n="popupSaveSendBtn">Save in Open Secret Manager</button>
+      <div class="save-btn-row">
+        <button id="save-offer-dismiss-btn" type="button" data-i18n="popupSaveDismissBtn">Dismiss</button>
+        <button id="save-offer-fill-btn" type="button" data-i18n="popupSaveFillInsteadBtn">Fill instead</button>
+      </div>
+    </div>
+  </div>
 
   <section id="standalone-section" hidden data-vault-state="locked" aria-label="Standalone vault unlock">
     <div id="standalone-setup-box" class="card" hidden>
