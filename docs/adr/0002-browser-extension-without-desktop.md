@@ -1,6 +1,6 @@
 # Browser filling without the desktop app uses two tracks over one relayed PQ-mTLS transport
 
-Status: proposed, 2026-12-11. Not yet implemented; the shared transport spike is specified in [docs/wasm-pq-relay-spike.md](../wasm-pq-relay-spike.md).
+Status: proposed, 2026-12-11. Spike milestones M1 and M2 verified ([docs/wasm-pq-relay-spike.md](../wasm-pq-relay-spike.md)); M3–M4 and product tracks not yet implemented.
 
 ## Context
 
@@ -56,4 +56,4 @@ Adopt a two-track architecture built on one shared browser transport foundation 
 
 ## Verification
 
-Milestone M1 of the transport spike ([docs/wasm-pq-relay-spike.md](../wasm-pq-relay-spike.md)) passed on 2026-12-11: `crates/peer-tls` (`osm-peer-tls`, `unsafe_code = "forbid"`, zero new external crates) interoperates byte-for-byte with `osm-vault-peer`'s `ring` + `libcrux-ml-kem` TLS 1.3 stack (`X25519MLKEM768`, 1-RTT classical `X25519` fallback, ChaCha20-Poly1305 and AES-256-GCM, multi-record fragmentation, TLS 1.3 `KeyUpdate`, and a live `serve_relay` + `Relay` bridge). Milestones M2 (`wasm32-unknown-unknown` build/sizing), M3 (`osm-relay --ws-listen` WebSocket bridge), and M4 (headless Chromium and Firefox E2E) have not been built or run yet; Track 1 and Track 2 work starts only after the remaining spike gates pass.
+Milestones M1 and M2 of the transport spike ([docs/wasm-pq-relay-spike.md](../wasm-pq-relay-spike.md)) passed on 2026-12-11: `crates/peer-tls` (`osm-peer-tls`, `unsafe_code = "forbid"`, zero new external crates) interoperates byte-for-byte with `osm-vault-peer`'s `ring` + `libcrux-ml-kem` TLS 1.3 stack (`X25519MLKEM768`, 1-RTT classical `X25519` fallback, ChaCha20-Poly1305 and AES-256-GCM, multi-record fragmentation, TLS 1.3 `KeyUpdate`, and a live `serve_relay` + `Relay` bridge), and `crates/wasm-bridge` compiles cleanly to `wasm32-unknown-unknown` (249.3 KiB gzipped under `--profile wasm-release`, 3.29 ms median both-sides / 1.64 ms estimated client-side `X25519MLKEM768` handshake in V8 WASM, and zero linear memory growth with 4 MiB pre-allocation). Milestones M3 (`osm-relay --ws-listen` WebSocket bridge) and M4 (headless Chromium and Firefox E2E) have not been built or run yet; Track 1 and Track 2 work starts only after the remaining spike gates pass.

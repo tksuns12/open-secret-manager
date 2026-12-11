@@ -6,7 +6,7 @@ listener on `osm-relay` paired with a pure-Rust WebAssembly pinned mutual TLS 1.
 (`X25519MLKEM768`) implementation that interoperates byte-for-byte with unmodified
 native Open Secret Manager devices.
 
-Status: M1 verified on 2026-12-11 (`crates/peer-tls` + `crates/vault-peer/tests/peer_tls_interop.rs`); M2–M4 not yet implemented.
+Status: M1 and M2 verified on 2026-12-11 (`crates/peer-tls`, `crates/wasm-bridge`, `crates/vault-peer/tests/peer_tls_interop.rs`); M3–M4 not yet implemented.
 
 ## Goal and constraints
 
@@ -104,13 +104,15 @@ The pure-Rust `CryptoProvider` therefore implements only the minimal surface:
 - **Randomness and time on `wasm32-unknown-unknown`:**
   - `SecureRandom` delegates to `getrandom::fill`. Verified via
     `cargo tree -p osm-peer-tls -e normal`: `osm-peer-tls` pulls only a single
-    `getrandom` version (`0.3.4`), so M2's WASM build only needs
-    `getrandom/wasm_js` with `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'`.
-  - `std::time::SystemTime::now()` panics on `wasm32-unknown-unknown`. Both
-    `ClientConfig` and `ServerConfig` must be constructed with
-    `builder_with_details(provider, time_provider)` using a `WasmTimeProvider`
-    backed by `js_sys::Date::now()` (or `FixedTimeProvider`, since OSM disables
-    session resumption and authenticates strictly by SHA-256 certificate pin).
+    `getrandom` version (`0.3.4`), wired on `wasm32` with `getrandom/wasm_js`
+    and `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'`.
+  - `std::time::SystemTime::now()` panics on `wasm32-unknown-unknown`, and
+    `rustls/std` also references `UnixTime::now()` internally. Enabling
+    `rustls-pki-types/web` (`web-time 1.1.0`, `MIT OR Apache-2.0`) strictly
+    under `[target.'cfg(target_arch = "wasm32")'.dependencies]` satisfies
+    `rustls/std` on `wasm32` without adding `web-time` to native or mobile
+    targets, while `crates/wasm-bridge` injects `WasmTimeProvider`
+    (`js_sys::Date::now()`) via `builder_with_details`.
 - **Linear memory hygiene:**
   - Pre-allocate WASM initial linear memory (`-C link-arg=--initial-memory=...`)
     in release builds so runtime `memory.grow()` does not copy pages holding
@@ -273,12 +275,37 @@ Rust) and cross-provider integration tests in
   `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
   `node scripts/dependencies.mjs --offline` all passed.
 
+## M2 results (2026-12-11)
+
+Implemented `crates/wasm-bridge` (`osm-wasm-bridge`, `#![deny(unsafe_code)]`,
+`wasm-bindgen 0.2.128`) and the V8 WebAssembly harness
+`crates/wasm-bridge/test-wasm.mjs` on macOS (`aarch64-apple-darwin`, Node.js
+v19.9.0, `wasm-bindgen-cli 0.2.128`), linked with
+`RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C link-arg=--initial-memory=4194304'`
+(4 MiB pre-allocated linear memory):
+
+| Profile | Raw `.wasm` | Gzipped `.wasm.gz` (gate `< 350 KiB`) | JS glue | Both-sides `X25519MLKEM768` handshake median / p95 (50 runs, gate `< 30 ms`) | Est. client-side median | Linear memory growth |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--release` (`opt-level = 3`, `lto = "thin"`) | 899 KiB | 331.9 KiB (339,895 B) | 31 KiB | 1.10 ms / 1.33 ms | 0.55 ms | — |
+| `--profile wasm-release` (`opt-level = "s"`, `lto = "fat"`) | 672 KiB | **249.3 KiB** (255,328 B) | 32 KiB | **3.29 ms** / 3.77 ms | **1.64 ms** | **0** (`4,194,304 -> 4,194,304 B`, `grew: false`) |
+
+- **Dependency impact:** only `web-time 1.1.0` (`MIT OR Apache-2.0`) was added
+  to `Cargo.lock`, gated to `target_arch = "wasm32"` via
+  `rustls-pki-types/web`; desktop, Android, and iOS dependency trees are
+  unchanged.
+- **V8 WASM verification (`node crates/wasm-bridge/test-wasm.mjs`):** passed
+  identity generation via Web Crypto `crypto.getRandomValues`, deterministic
+  `from_seed`, full `X25519MLKEM768` pinned mTLS 1.3 handshake, 40 KB
+  multi-record transfer, TLS 1.3 `KeyUpdate`, `close_notify`, pin-mismatch
+  rejection, relay frame encoding/bounds rejection, and zero `memory.grow()`
+  across 55 handshakes (5 warmup + 50 measured).
+- **Lints & policy:** `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `wasm32-unknown-unknown` clippy (`-D warnings`) on `osm-peer-tls` and
+  `osm-wasm-bridge`, and `node scripts/dependencies.mjs --offline` all passed.
+
 ## Not done
 
-- **M2 (`crates/wasm-bridge`):** `wasm32-unknown-unknown` target
-  (`rustup target add wasm32-unknown-unknown`) and `wasm-bindgen-cli` are not
-  yet installed on this machine; WASM bundle size and browser handshake latency
-  are not measured yet.
 - **M3 (`osm-relay --ws-listen`):** `relay.rs` `RelayStream` generalization and
   `tokio-tungstenite` (`relay-ws` feature) are not yet added.
 - **M4 (headless Chromium & Firefox E2E):** not yet built or run.

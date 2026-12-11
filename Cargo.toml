@@ -6,6 +6,7 @@ members = [
     "crates/browser-link",
     "crates/win-pipe-acl",
     "crates/peer-tls",
+    "crates/wasm-bridge",
     "crates/vault-core",
     "crates/vault-browser",
     "crates/vault-sync",
@@ -35,3 +36,8 @@ opt-level = 2
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = "fat"

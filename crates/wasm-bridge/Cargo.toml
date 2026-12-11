@@ -1,0 +1,26 @@
+[package]
+name = "osm-wasm-bridge"
+description = "WebAssembly bindings for Open Secret Manager's pure-Rust pinned PQ-mTLS 1.3 transport"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+
+# Not `lints.workspace`: the workspace forbids `unsafe`, while `wasm-bindgen`
+# macro expansions emit FFI glue around the exported functions. This crate's own
+# code contains no `unsafe` (`#![deny(unsafe_code)]` in `src/lib.rs`).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+js-sys = "0.3.105"
+osm-peer-tls = { path = "../peer-tls" }
+rustls = { version = "0.23.48", default-features = false, features = ["std"] }
+rustls-pki-types = { version = "1.15.1", default-features = false, features = ["alloc"] }
+wasm-bindgen = "0.2.128"
+zeroize = { version = "1.8.2", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3.4", features = ["wasm_js"] }
+rustls-pki-types = { version = "1.15.1", default-features = false, features = ["alloc", "web"] }
