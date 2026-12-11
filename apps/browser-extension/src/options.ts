@@ -10,11 +10,22 @@
 import { applyDocumentI18n, msg } from "./i18n.ts";
 import { defaultBrowserLabel, type RemoteStatusSnapshot } from "./relay-transport.ts";
 import type { StandaloneStatusSnapshot } from "./standalone-storage.ts";
+import { initExtensionTheme } from "./theme.ts";
 
 // Only https sites, all the extension serves: `<all_urls>` would also take
 // plain http pages and the computer's own files, which Firefox lists as a
 // second switch.
 const ALL_SITES = { origins: ["https://*/*"] };
+const themeSelect = document.getElementById("theme-select") as HTMLSelectElement | null;
+const modeCardNative = document.getElementById("mode-card-native") as HTMLButtonElement | null;
+const modeCardRemote = document.getElementById("mode-card-remote") as HTMLButtonElement | null;
+const modeCardStandalone = document.getElementById("mode-card-standalone") as HTMLButtonElement | null;
+const modeCardNativeStatus = document.getElementById("mode-card-native-status") as HTMLElement | null;
+const modeCardRemoteStatus = document.getElementById("mode-card-remote-status") as HTMLElement | null;
+const modeCardStandaloneStatus = document.getElementById("mode-card-standalone-status") as HTMLElement | null;
+const sectionRemote = document.getElementById("section-remote") as HTMLElement | null;
+const sectionStandalone = document.getElementById("section-standalone") as HTMLElement | null;
+
 const box = document.getElementById("all-sites") as HTMLInputElement;
 const state = document.getElementById("state") as HTMLElement;
 
@@ -60,6 +71,7 @@ let latestRemote: RemoteStatusSnapshot | null = null;
 let latestStandalone: StandaloneStatusSnapshot | null = null;
 
 applyDocumentI18n();
+initExtensionTheme(themeSelect);
 browserNameInput.value = defaultBrowserLabel();
 
 async function shown() {
@@ -94,13 +106,52 @@ function setStandaloneStatus(kind: "info" | "error" | "none", text: string) {
 
 function syncModeRadios() {
   const standaloneActive = Boolean(latestStandalone?.enabled && latestStandalone.active);
+  const remoteActive = !standaloneActive && Boolean(latestRemote?.paired && latestRemote.mode === "remote");
+  const nativeActive = !standaloneActive && !remoteActive;
+
   if (latestRemote?.paired) {
-    modeRemoteRadio.checked = !standaloneActive && latestRemote.mode === "remote";
-    modeNativeRadio.checked = !standaloneActive && latestRemote.mode === "native";
+    modeRemoteRadio.checked = remoteActive;
+    modeNativeRadio.checked = nativeActive;
   }
   if (latestStandalone?.enabled) {
     modeStandaloneRadio.checked = standaloneActive;
     modeTier1Radio.checked = !standaloneActive;
+  }
+
+  if (modeCardNative) modeCardNative.dataset.active = String(nativeActive);
+  if (modeCardRemote) modeCardRemote.dataset.active = String(remoteActive);
+  if (modeCardStandalone) modeCardStandalone.dataset.active = String(standaloneActive);
+  if (sectionRemote) sectionRemote.dataset.highlight = String(remoteActive);
+  if (sectionStandalone) sectionStandalone.dataset.highlight = String(standaloneActive);
+
+  if (modeCardNativeStatus) {
+    modeCardNativeStatus.textContent = nativeActive
+      ? msg("optionsCardStatusActive", "Active")
+      : msg("optionsCardStatusSwitch", "Click to use");
+  }
+  if (modeCardRemoteStatus) {
+    if (!latestRemote?.wasmAvailable) {
+      modeCardRemoteStatus.textContent = msg("optionsCardStatusUnavailable", "Unavailable");
+    } else if (remoteActive && latestRemote.paired) {
+      modeCardRemoteStatus.textContent = msg("optionsCardStatusActiveNamed", "Active · $1", latestRemote.paired.deviceLabel);
+    } else if (latestRemote.paired) {
+      modeCardRemoteStatus.textContent = msg("optionsCardStatusReadyNamed", "Paired · $1", latestRemote.paired.deviceLabel);
+    } else {
+      modeCardRemoteStatus.textContent = msg("optionsCardStatusNotPaired", "Not paired");
+    }
+  }
+  if (modeCardStandaloneStatus) {
+    if (!latestStandalone?.wasmVaultAvailable) {
+      modeCardStandaloneStatus.textContent = msg("optionsCardStatusUnavailable", "Unavailable");
+    } else if (standaloneActive) {
+      modeCardStandaloneStatus.textContent = latestStandalone.hasVault
+        ? msg("optionsCardStatusActive", "Active")
+        : msg("optionsCardStatusNeedsVault", "Active · Create vault");
+    } else if (latestStandalone.enabled) {
+      modeCardStandaloneStatus.textContent = msg("optionsCardStatusSwitch", "Click to use");
+    } else {
+      modeCardStandaloneStatus.textContent = msg("optionsCardStatusOptIn", "Opt-in");
+    }
   }
 }
 
@@ -281,6 +332,37 @@ wipeConfirmBtn.addEventListener("click", () => {
   wipeConfirmBox.hidden = true;
   optionsPort.postMessage({ type: "standalone:wipe" });
   setStandaloneStatus("info", msg("optionsStandaloneWipedNotice", "Local standalone vault deleted and standalone mode disabled."));
+});
+
+modeCardNative?.addEventListener("click", () => {
+  if (latestStandalone?.enabled && latestStandalone.active) {
+    optionsPort.postMessage({ type: "standalone:set-mode", mode: "native" });
+  } else if (latestRemote?.paired && latestRemote.mode !== "native") {
+    optionsPort.postMessage({ type: "remote:set-mode", mode: "native" });
+  }
+});
+
+modeCardRemote?.addEventListener("click", () => {
+  if (latestRemote?.paired) {
+    if (latestStandalone?.enabled && latestStandalone.active) {
+      optionsPort.postMessage({ type: "standalone:set-mode", mode: "remote" });
+    } else {
+      optionsPort.postMessage({ type: "remote:set-mode", mode: "remote" });
+    }
+  } else {
+    sectionRemote?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!pairForm.hidden) linkCodeInput.focus();
+  }
+});
+
+modeCardStandalone?.addEventListener("click", () => {
+  if (latestStandalone?.enabled) {
+    optionsPort.postMessage({ type: "standalone:set-mode", mode: "standalone" });
+    setStandaloneStatus("none", "");
+  } else {
+    sectionStandalone?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!standaloneConsentPanel.hidden) standaloneConsentCheck.focus();
+  }
 });
 
 optionsPort.postMessage({ type: "remote:status" });

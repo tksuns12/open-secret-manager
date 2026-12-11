@@ -4,63 +4,73 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Secret Manager</title>
+<link rel="stylesheet" href="osm-theme.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    font: 13px/1.45 system-ui, -apple-system, sans-serif;
-    --badge-bg: rgba(117, 79, 32, 0.14);
-    --badge-fg: #6b491c;
-    --problem-bg: rgba(164, 42, 23, 0.14);
-    --problem-fg: #9a2514;
-    --problem-border: rgba(164, 42, 23, 0.38);
-    --filled-bg: rgba(27, 102, 59, 0.14);
-    --filled-fg: #1b6339;
-    --muted-fg: #55514a;
-    --primary-bg: #754f20;
-    --primary-fg: #ffffff;
-    --focus-ring: #6b491c;
-    --surface-border: rgba(127, 127, 127, 0.35);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --badge-bg: rgba(240, 196, 127, 0.18);
-      --badge-fg: #f3cf94;
-      --problem-bg: rgba(245, 132, 114, 0.2);
-      --problem-fg: #ffb4a8;
-      --problem-border: rgba(245, 132, 114, 0.48);
-      --filled-bg: rgba(125, 214, 158, 0.2);
-      --filled-fg: #9ce5b7;
-      --muted-fg: #c2bcb2;
-      --primary-bg: #dda45b;
-      --primary-fg: #1d1408;
-      --focus-ring: #f0c47f;
-      --surface-border: rgba(255, 255, 255, 0.22);
-    }
-  }
   body {
-    width: 340px;
+    width: 360px;
     margin: 0;
-    padding: 14px;
-    box-sizing: border-box;
+    padding: 14px 16px 16px;
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 10px;
+    padding-bottom: 11px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--surface-border);
+  }
+  .header-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
   h1 {
     font-size: 14px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
     margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .header-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  #mode-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    color: var(--muted-fg);
   }
   #badge {
     font-size: 11px;
-    font-weight: 600;
-    padding: 2px 7px;
+    font-weight: 700;
+    padding: 2px 8px;
     border-radius: 999px;
     background: var(--badge-bg);
     color: var(--badge-fg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  #badge[data-mark="waiting"]::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: osm-pulse 1.3s ease-in-out infinite;
+  }
+  @keyframes osm-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
   }
   #badge[data-mark="problem"] {
     background: var(--problem-bg);
@@ -71,49 +81,72 @@
     color: var(--filled-fg);
   }
   #message {
-    margin: 0 0 10px;
-    padding: 10px;
-    border-radius: 8px;
-    background: rgba(127, 127, 127, 0.12);
+    margin: 0 0 11px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-card);
+    border: 1px solid var(--surface-border);
+    font-size: 13px;
     word-break: break-word;
   }
   #message[data-mark="problem"] {
     background: var(--problem-bg);
     color: var(--problem-fg);
-    border: 1px solid var(--problem-border);
+    border-color: var(--problem-border);
+  }
+  #message[data-mark="filled"] {
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+    border-color: var(--filled-border);
   }
   .note {
-    margin: 0 0 10px;
-    font-size: 11.5px;
+    margin: 0;
+    font-size: 12px;
     color: var(--muted-fg);
+    line-height: 1.45;
   }
   .card {
-    margin: 0 0 10px;
-    padding: 10px;
-    border-radius: 8px;
+    padding: 12px 13px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--surface-border);
+    background: var(--surface-card);
+    margin: 0 0 11px;
   }
-  .origin-pill {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    font-weight: 600;
-    word-break: break-all;
-    margin-top: 3px;
+  .origin-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
   }
   .kind-label {
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
     font-weight: 700;
-    color: var(--badge-fg);
-    background: var(--badge-bg);
-    display: inline-block;
-    padding: 1px 7px;
-    border-radius: 999px;
-    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+  }
+  .origin-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--surface-border);
+    word-break: break-all;
+    margin: 0 0 10px;
   }
   .error-box {
-    margin: 8px 0;
+    margin-top: 9px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--problem-bg);
     color: var(--problem-fg);
     border: 1px solid var(--problem-border);
@@ -122,56 +155,70 @@
   label.field {
     display: block;
     font-size: 12px;
-    font-weight: 600;
-    margin: 8px 0 4px;
-  }
-  input[type="password"], input[type="text"], select {
-    display: block;
-    width: 100%;
-    box-sizing: border-box;
-    font: inherit;
-    padding: 7px 9px;
-    border-radius: 6px;
-    border: 1px solid var(--surface-border);
-    background: transparent;
-    color: inherit;
+    font-weight: 650;
+    margin: 9px 0 4px;
   }
   .full-btn {
     width: 100%;
-    margin-top: 8px;
-    text-align: center;
+    margin-top: 9px;
   }
   .picker-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
     margin: 6px 0 10px;
-    max-height: 220px;
+    max-height: 235px;
     overflow-y: auto;
   }
   .item-btn {
     width: 100%;
     text-align: left;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--surface-border);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
+    background: var(--surface);
+    color: var(--ink);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    font-weight: 400;
+  }
+  .item-btn:hover {
+    border-color: var(--accent);
+    background: var(--surface-subtle);
+  }
+  .item-btn-copy {
+    min-width: 0;
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
-  .item-btn:hover {
-    border-color: var(--focus-ring);
-  }
   .item-title {
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .item-sub {
     font-size: 11.5px;
     color: var(--muted-fg);
-    word-break: break-all;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+    flex-shrink: 0;
   }
   details.override {
     margin-top: 8px;
@@ -181,13 +228,17 @@
   details.override summary {
     cursor: pointer;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 650;
     color: var(--muted-fg);
+    padding: 2px 0;
+  }
+  details.override summary:hover {
+    color: var(--ink);
   }
   .override-warn {
-    margin: 6px 0;
-    padding: 6px 8px;
-    border-radius: 6px;
+    margin: 7px 0;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
     font-size: 11.5px;
     background: var(--problem-bg);
     color: var(--problem-fg);
@@ -201,53 +252,34 @@
   }
   .gen-row input {
     flex: 1;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
   }
   .actions {
     display: flex;
-    gap: 8px;
+    gap: 7px;
     justify-content: flex-end;
     flex-wrap: wrap;
-    margin-top: 10px;
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid var(--surface-border);
   }
-  button {
-    font: inherit;
-    font-weight: 600;
+  .actions button {
+    font-size: 12.5px;
     padding: 6px 11px;
-    border-radius: 6px;
-    border: 1px solid var(--surface-border);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-  }
-  button.primary {
-    background: var(--primary-bg);
-    border-color: var(--primary-bg);
-    color: var(--primary-fg);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  :is(button, a, input, select, summary):focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
-    }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1 data-i18n="extName">Open Secret Manager</h1>
-  <span id="badge" data-mark="none" aria-live="polite" data-i18n="badgeReady">Ready</span>
+  <div class="header-brand">
+    <img src="icons/icon-32.png" alt="" class="brand-mark" width="24" height="24">
+    <h1 data-i18n="extName">Open Secret Manager</h1>
+  </div>
+  <div class="header-pills">
+    <span id="mode-pill" hidden></span>
+    <span id="badge" data-mark="none" aria-live="polite" data-i18n="badgeReady">Ready</span>
+  </div>
 </header>
 <main>
   <p id="message" data-mark="none" role="status" aria-live="polite" aria-atomic="true" data-i18n="popupChecking">Checking this page…</p>
@@ -259,7 +291,9 @@
     </div>
 
     <div id="standalone-request-card" class="card" hidden>
-      <span id="standalone-kind-label" class="kind-label"></span>
+      <div class="origin-row">
+        <span id="standalone-kind-label" class="kind-label"></span>
+      </div>
       <div id="standalone-origin" class="origin-pill"></div>
       <div id="standalone-extra-meta" class="note" hidden></div>
 

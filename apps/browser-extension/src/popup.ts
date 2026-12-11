@@ -13,6 +13,7 @@
 import { applyDocumentI18n, msg } from "./i18n.ts";
 import type { CardReply, CardRequest, FillReply, FillRequest, IdentityReply, IdentityRequest, PasskeyReply, PasskeyRequest, SignupReply, SignupRequest } from "./protocol.ts";
 import { loadStandaloneSnapshotBytes, saveStandaloneSnapshotBytes } from "./standalone-storage.ts";
+import { avatarGlyphFor, initExtensionTheme } from "./theme.ts";
 import { loadWasmVault } from "./wasm-vault.ts";
 import type {
   FillCredentialsDto,
@@ -31,6 +32,7 @@ type Mark = "waiting" | "filled" | "problem" | "none";
 type Mode = "native" | "remote" | "standalone";
 type ActiveStandaloneRequest = FillRequest | SignupRequest | CardRequest | IdentityRequest | PasskeyRequest;
 
+const modePillEl = document.getElementById("mode-pill") as HTMLSpanElement | null;
 const badgeEl = document.getElementById("badge") as HTMLSpanElement;
 const messageEl = document.getElementById("message") as HTMLParagraphElement;
 const noteEl = document.getElementById("note") as HTMLParagraphElement;
@@ -56,6 +58,7 @@ const pickerBody = document.getElementById("standalone-picker-body") as HTMLDivE
 const errorBox = document.getElementById("standalone-error") as HTMLDivElement;
 
 applyDocumentI18n();
+initExtensionTheme();
 
 const LABELS: Record<Mark, string> = {
   waiting: msg("badgeWaiting", "Waiting"),
@@ -126,11 +129,21 @@ function render(mark: Mark, text: string) {
 function applyMode(mode: Mode, hasVault: boolean) {
   currentMode = mode;
   const standalone = mode === "standalone";
+  if (modePillEl) {
+    modePillEl.hidden = false;
+    modePillEl.textContent = mode === "standalone"
+      ? msg("popupModeStandalone", "Standalone")
+      : mode === "remote"
+        ? msg("popupModeRemote", "Phone")
+        : msg("popupModeDesktop", "Desktop");
+  }
   openVaultBtn.hidden = !standalone;
   standaloneSection.hidden = !standalone;
   noteEl.textContent = standalone
     ? msg("popupStandaloneNote", "Standalone vault (Tier 2). Unlocks only for this fill and wipes keys immediately afterward.")
-    : msg("popupNote", "Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.");
+    : mode === "remote"
+      ? msg("popupRemoteNote", "Approve this fill on your paired device. This extension never sees your vault list.")
+      : msg("popupNote", "Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.");
   if (standalone) {
     setupBox.hidden = hasVault;
     if (!hasVault) {
@@ -246,24 +259,61 @@ function sendStandaloneErrorAndWipe(requestId: string, code: string) {
   }
 }
 
-function createItemButton(title: string, subtitle: string, onClick: () => void, testId?: string): HTMLButtonElement {
+function createItemButton(
+  title: string,
+  subtitle: string,
+  onClick: () => void,
+  testId?: string,
+  opts?: { kind?: string; badge?: string },
+): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "item-btn";
   if (testId) btn.dataset.itemId = testId;
+  const kind = opts?.kind ?? "login";
+  const avatar = document.createElement("span");
+  avatar.className = `kind-avatar kind-${kind}`;
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.textContent = avatarGlyphFor(kind, title);
+  btn.appendChild(avatar);
+
+  const copy = document.createElement("span");
+  copy.className = "item-btn-copy";
   const titleSpan = document.createElement("span");
   titleSpan.className = "item-title";
   titleSpan.textContent = title;
-  btn.appendChild(titleSpan);
+  copy.appendChild(titleSpan);
   if (subtitle) {
     const subSpan = document.createElement("span");
     subSpan.className = "item-sub";
     subSpan.textContent = subtitle;
-    btn.appendChild(subSpan);
+    copy.appendChild(subSpan);
+  }
+  btn.appendChild(copy);
+  if (opts?.badge) {
+    const tag = document.createElement("span");
+    tag.className = "item-tag";
+    tag.textContent = opts.badge;
+    btn.appendChild(tag);
   }
   btn.addEventListener("click", onClick);
   return btn;
 }
+
+pickerBody.addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const buttons = Array.from(pickerBody.querySelectorAll<HTMLButtonElement>(".item-btn"))
+    .filter((btn) => btn.offsetParent !== null);
+  if (buttons.length === 0) return;
+  const currentIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  let nextIdx = 0;
+  if (event.key === "ArrowDown") nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % buttons.length;
+  else if (event.key === "ArrowUp") nextIdx = currentIdx <= 0 ? buttons.length - 1 : currentIdx - 1;
+  else if (event.key === "Home") nextIdx = 0;
+  else if (event.key === "End") nextIdx = buttons.length - 1;
+  event.preventDefault();
+  buttons[nextIdx]?.focus();
+});
 
 function generateStrongPasswordForSignup(maxLength: number): string {
   if (!activeWasm) return "";
@@ -322,9 +372,11 @@ function renderUnlockedPicker() {
               }
             },
             item.id,
+            { kind: "login", badge: item.hasTotp ? "2FA" : undefined },
           ));
         }
         pickerBody.appendChild(list);
+        list.querySelector<HTMLButtonElement>(".item-btn")?.focus();
       }
 
       // Explicit cross-origin override expander (collapsed by default).
@@ -536,9 +588,10 @@ function renderUnlockedPicker() {
           } catch (err) {
             showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
           }
-        }, card.id));
+        }, card.id, { kind: "card" }));
       }
       pickerBody.appendChild(list);
+      list.querySelector<HTMLButtonElement>(".item-btn")?.focus();
       return;
     }
 
@@ -570,9 +623,10 @@ function renderUnlockedPicker() {
           } catch (err) {
             showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
           }
-        }, item.id));
+        }, item.id, { kind: "identity" }));
       }
       pickerBody.appendChild(list);
+      list.querySelector<HTMLButtonElement>(".item-btn")?.focus();
       return;
     }
 
@@ -674,9 +728,11 @@ function renderUnlockedPicker() {
               })();
             },
             pk.credentialId,
+            { kind: "login", badge: "Passkey" },
           ));
         }
         pickerBody.appendChild(list);
+        list.querySelector<HTMLButtonElement>(".item-btn")?.focus();
       }
       const useBrowserBtn = document.createElement("button");
       useBrowserBtn.type = "button";

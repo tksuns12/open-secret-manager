@@ -1,0 +1,420 @@
+/* Shared Open Secret Manager design tokens & base primitives for the browser
+ * extension (popup.html, options.html, vault.html).
+ *
+ * Matches OSM's cross-platform Warm Paper (#FAF7F0) + Warm Obsidian (#11100E)
+ * + Amber (#DDA45B / #7A4E1A) identity from iOS, Android, and Desktop while
+ * meeting WCAG 2.1 AA (>= 4.5:1) contrast in both Light and Dark themes.
+ */
+
+:root {
+  color-scheme: light dark;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Warm Paper (Light) */
+  --bg: #faf7f0;
+  --bg-accent: radial-gradient(circle at 88% 0%, rgba(181, 126, 56, 0.12), transparent 40%);
+  --surface: #ffffff;
+  --surface-card: #f3ede0;
+  --surface-subtle: #ebe3d3;
+  --surface-hover: #e5dcc9;
+  --surface-border: #d9cfbc;
+  --border-strong: #bfb29a;
+
+  --ink: #191612;
+  --muted-fg: #595247;
+  --accent: #825219;
+  --focus-ring: #7a4c17;
+
+  --primary-bg: #7a4e1a;
+  --primary-hover: #643e13;
+  --primary-fg: #ffffff;
+
+  --badge-bg: #efe2ca;
+  --badge-fg: #663f12;
+
+  --filled-bg: #deede3;
+  --filled-fg: #195d35;
+  --filled-border: #a7cfba;
+
+  --problem-bg: #fae4e0;
+  --problem-fg: #942212;
+  --problem-border: #dfa49a;
+
+  /* Item-kind avatar tokens (matching iOS/Android/Desktop) */
+  --kind-login-bg: #f6e3c4;
+  --kind-login-fg: #6f4514;
+  --kind-note-bg: #ddebe5;
+  --kind-note-fg: #265447;
+  --kind-card-bg: #dceaf5;
+  --kind-card-fg: #204c6f;
+  --kind-identity-bg: #e7e0f5;
+  --kind-identity-fg: #4e3b7d;
+
+  --shadow-sm: 0 1px 2px rgba(25, 22, 18, 0.06);
+  --shadow-md: 0 8px 24px rgba(25, 22, 18, 0.09);
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Warm Obsidian (Dark) */
+    --bg: #11100e;
+    --bg-accent: radial-gradient(circle at 88% 0%, rgba(164, 114, 52, 0.14), transparent 42%);
+    --surface: #171512;
+    --surface-card: #1d1b17;
+    --surface-subtle: #25221d;
+    --surface-hover: #2b2721;
+    --surface-border: #322e27;
+    --border-strong: #4c453b;
+
+    --ink: #f4f0e7;
+    --muted-fg: #b5ada2;
+    --accent: #dda45b;
+    --focus-ring: #f0c47f;
+
+    --primary-bg: #dda45b;
+    --primary-hover: #ebb770;
+    --primary-fg: #17130e;
+
+    --badge-bg: #2e2417;
+    --badge-fg: #f2c885;
+
+    --filled-bg: #19291e;
+    --filled-fg: #9ce3b4;
+    --filled-border: #2e5339;
+
+    --problem-bg: #331c19;
+    --problem-fg: #ffb4a8;
+    --problem-border: #6e3a32;
+
+    --kind-login-bg: #342a1e;
+    --kind-login-fg: #e4b36d;
+    --kind-note-bg: #222c29;
+    --kind-note-fg: #9cc2b6;
+    --kind-card-bg: #1d2b36;
+    --kind-card-fg: #9cc5e3;
+    --kind-identity-bg: #29233b;
+    --kind-identity-fg: #c1b3de;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #faf7f0;
+  --bg-accent: radial-gradient(circle at 88% 0%, rgba(181, 126, 56, 0.12), transparent 40%);
+  --surface: #ffffff;
+  --surface-card: #f3ede0;
+  --surface-subtle: #ebe3d3;
+  --surface-hover: #e5dcc9;
+  --surface-border: #d9cfbc;
+  --border-strong: #bfb29a;
+  --ink: #191612;
+  --muted-fg: #595247;
+  --accent: #825219;
+  --focus-ring: #7a4c17;
+  --primary-bg: #7a4e1a;
+  --primary-hover: #643e13;
+  --primary-fg: #ffffff;
+  --badge-bg: #efe2ca;
+  --badge-fg: #663f12;
+  --filled-bg: #deede3;
+  --filled-fg: #195d35;
+  --filled-border: #a7cfba;
+  --problem-bg: #fae4e0;
+  --problem-fg: #942212;
+  --problem-border: #dfa49a;
+  --kind-login-bg: #f6e3c4;
+  --kind-login-fg: #6f4514;
+  --kind-note-bg: #ddebe5;
+  --kind-note-fg: #265447;
+  --kind-card-bg: #dceaf5;
+  --kind-card-fg: #204c6f;
+  --kind-identity-bg: #e7e0f5;
+  --kind-identity-fg: #4e3b7d;
+  --shadow-sm: 0 1px 2px rgba(25, 22, 18, 0.06);
+  --shadow-md: 0 8px 24px rgba(25, 22, 18, 0.09);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11100e;
+  --bg-accent: radial-gradient(circle at 88% 0%, rgba(164, 114, 52, 0.14), transparent 42%);
+  --surface: #171512;
+  --surface-card: #1d1b17;
+  --surface-subtle: #25221d;
+  --surface-hover: #2b2721;
+  --surface-border: #322e27;
+  --border-strong: #4c453b;
+  --ink: #f4f0e7;
+  --muted-fg: #b5ada2;
+  --accent: #dda45b;
+  --focus-ring: #f0c47f;
+  --primary-bg: #dda45b;
+  --primary-hover: #ebb770;
+  --primary-fg: #17130e;
+  --badge-bg: #2e2417;
+  --badge-fg: #f2c885;
+  --filled-bg: #19291e;
+  --filled-fg: #9ce3b4;
+  --filled-border: #2e5339;
+  --problem-bg: #331c19;
+  --problem-fg: #ffb4a8;
+  --problem-border: #6e3a32;
+  --kind-login-bg: #342a1e;
+  --kind-login-fg: #e4b36d;
+  --kind-note-bg: #222c29;
+  --kind-note-fg: #9cc2b6;
+  --kind-card-bg: #1d2b36;
+  --kind-card-fg: #9cc5e3;
+  --kind-identity-bg: #29233b;
+  --kind-identity-fg: #c1b3de;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-image: var(--bg-accent);
+  background-attachment: fixed;
+}
+
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: block;
+  box-shadow: var(--shadow-sm);
+}
+
+.brand-mark-lg {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.muted {
+  color: var(--muted-fg);
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.badge, .tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  white-space: nowrap;
+}
+
+.badge.ok, .tier-badge.tier1 {
+  background: var(--filled-bg);
+  color: var(--filled-fg);
+}
+
+.badge.problem, .tier-badge.problem {
+  background: var(--problem-bg);
+  color: var(--problem-fg);
+}
+
+.kind-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: var(--kind-login-bg);
+  color: var(--kind-login-fg);
+}
+
+.kind-avatar.kind-login { background: var(--kind-login-bg); color: var(--kind-login-fg); }
+.kind-avatar.kind-secure_note { background: var(--kind-note-bg); color: var(--kind-note-fg); }
+.kind-avatar.kind-card { background: var(--kind-card-bg); color: var(--kind-card-fg); }
+.kind-avatar.kind-identity { background: var(--kind-identity-bg); color: var(--kind-identity-fg); }
+
+input[type="text"],
+input[type="password"],
+input[type="url"],
+input[type="search"],
+input[type="number"],
+input[type="file"],
+textarea,
+select {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 13.5px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background: var(--surface);
+  color: var(--ink);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted-fg);
+  opacity: 0.85;
+}
+
+input:hover:not(:disabled),
+textarea:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+textarea {
+  resize: vertical;
+}
+
+button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 7px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+button.primary {
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
+  color: var(--primary-fg);
+  font-weight: 700;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+button.danger {
+  background: var(--problem-bg);
+  border-color: var(--problem-border);
+  color: var(--problem-fg);
+}
+
+button.danger:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted-fg);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.card {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm);
+}
+
+.card.notice {
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  border-color: transparent;
+}
+
+.card.warn,
+.card.warning {
+  background: var(--problem-bg);
+  color: var(--problem-fg);
+  border-color: var(--problem-border);
+}
+
+.card.ok,
+.card.paired {
+  background: var(--filled-bg);
+  color: var(--filled-fg);
+  border-color: var(--filled-border);
+}
+
+.theme-select {
+  width: auto;
+  min-width: 96px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

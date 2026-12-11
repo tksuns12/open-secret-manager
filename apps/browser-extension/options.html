@@ -4,175 +4,341 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Secret Manager</title>
+<link rel="stylesheet" href="osm-theme.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    font: 14px/1.5 system-ui, sans-serif;
-    --muted-fg: #55514a;
-    --focus-ring: #6b491c;
-    --primary-bg: #754f20;
-    --primary-fg: #ffffff;
-    --badge-bg: rgba(117, 79, 32, 0.14);
-    --badge-fg: #6b491c;
-    --filled-bg: rgba(27, 102, 59, 0.14);
-    --filled-fg: #1b6339;
-    --problem-bg: rgba(164, 42, 23, 0.14);
-    --problem-fg: #9a2514;
-    --problem-border: rgba(164, 42, 23, 0.38);
-    --surface-border: rgba(127, 127, 127, 0.32);
+  body {
+    max-width: 52rem;
+    margin: 0 auto;
+    padding: 24px 20px 48px;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --muted-fg: #c2bcb2;
-      --focus-ring: #f0c47f;
-      --primary-bg: #dda45b;
-      --primary-fg: #1d1408;
-      --badge-bg: rgba(240, 196, 127, 0.18);
-      --badge-fg: #f3cf94;
-      --filled-bg: rgba(125, 214, 158, 0.2);
-      --filled-fg: #9ce5b7;
-      --problem-bg: rgba(245, 132, 114, 0.2);
-      --problem-fg: #ffb4a8;
-      --problem-border: rgba(245, 132, 114, 0.48);
-      --surface-border: rgba(255, 255, 255, 0.2);
+  .page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding-bottom: 18px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--surface-border);
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-row h1 {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    margin: 0;
+  }
+  .brand-sub {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--muted-fg);
+  }
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .header-controls label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-fg);
+  }
+  .section-eyebrow {
+    margin: 0 0 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+  @media (max-width: 720px) {
+    .mode-grid {
+      grid-template-columns: 1fr;
     }
   }
-  body { max-width: 38rem; margin: 24px auto; padding: 0 16px 32px; }
-  h1 { font-size: 18px; }
-  h2 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  section + section { border-top: 1px solid var(--surface-border); padding-top: 20px; margin-top: 22px; }
-  .tier-badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--badge-bg);
-    color: var(--badge-fg);
-  }
-  .tier-badge.tier1 {
-    background: var(--filled-bg);
-    color: var(--filled-fg);
-  }
-  label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; cursor: pointer; }
-  label.field { display: block; font-weight: 600; margin: 12px 0 4px; }
-  label.radio { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
-  input[type="checkbox"], input[type="radio"] { margin-top: 3px; }
-  input[type="text"], textarea, select {
-    display: block;
+  .mode-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
     width: 100%;
-    box-sizing: border-box;
-    font: inherit;
-    padding: 8px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--surface-border);
-    background: transparent;
-    color: inherit;
+    padding: 15px 16px;
+    text-align: left;
+    border-radius: var(--radius-md);
+    border: 1.5px solid var(--surface-border);
+    background: var(--surface-card);
+    color: var(--ink);
+    box-shadow: var(--shadow-sm);
+    font-weight: 400;
   }
-  select { max-width: 16rem; }
-  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; resize: vertical; }
-  p { margin: 8px 0; }
-  ul.limits { margin: 8px 0 12px; padding-left: 20px; }
-  ul.limits li { margin: 6px 0; }
-  .muted { color: var(--muted-fg); }
-  #state { color: var(--muted-fg); }
+  .mode-card:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--surface-subtle);
+  }
+  .mode-card[data-active="true"] {
+    border-color: var(--accent);
+    background: var(--surface);
+    box-shadow: 0 0 0 1px var(--accent), var(--shadow-md);
+  }
+  .mode-card-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mode-card-title {
+    font-size: 14.5px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+  }
+  .mode-card-desc {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--muted-fg);
+  }
+  .mode-card-foot {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--surface-border);
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--muted-fg);
+  }
+  .mode-card[data-active="true"] .mode-card-foot {
+    color: var(--accent);
+  }
+  .active-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--border-strong);
+    flex-shrink: 0;
+  }
+  .mode-card[data-active="true"] .active-dot {
+    background: var(--filled-fg);
+  }
+  .option-section {
+    padding: 20px 22px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--surface-border);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 16px;
+  }
+  .option-section[data-highlight="true"] {
+    border-color: var(--accent);
+  }
+  .option-section h2 {
+    font-size: 16px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .option-section p {
+    margin: 8px 0;
+  }
+  label.check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  label.field {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 650;
+    margin: 12px 0 5px;
+  }
+  label.radio {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    margin: 7px 0;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: auto;
+    margin: 3px 0 0;
+    accent-color: var(--accent);
+  }
+  input[type="radio"] {
+    margin-top: 0;
+  }
+  select#standalone-idle-lock {
+    max-width: 15rem;
+  }
+  textarea {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+  ul.limits {
+    margin: 10px 0 14px;
+    padding-left: 18px;
+    font-size: 13px;
+  }
+  ul.limits li {
+    margin: 6px 0;
+  }
+  #state {
+    color: var(--muted-fg);
+    font-size: 12.5px;
+    margin-bottom: 0;
+  }
   .card {
     margin: 12px 0;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--surface-border);
+    background: var(--surface);
   }
   .card.sas {
     background: var(--badge-bg);
     color: var(--badge-fg);
     border-color: transparent;
-  }
-  .card.paired {
-    background: var(--filled-bg);
-    color: var(--filled-fg);
-    border-color: transparent;
-  }
-  .card.warning {
-    background: var(--problem-bg);
-    color: var(--problem-fg);
-    border-color: var(--problem-border);
+    text-align: center;
+    padding: 18px;
   }
   .sas-code {
-    font: 700 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
-    letter-spacing: 0.14em;
-    margin: 8px 0;
-  }
-  #remote-status, #standalone-status {
+    font-family: var(--font-mono);
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: 0.16em;
     margin: 10px 0;
-    min-height: 1.5em;
-    color: var(--muted-fg);
   }
-  #remote-status[data-kind="error"], #standalone-status[data-kind="error"] {
-    padding: 10px 12px;
-    border-radius: 8px;
+  #remote-status,
+  #standalone-status {
+    margin: 10px 0 0;
+    min-height: 1.4em;
+    font-size: 13px;
+  }
+  #remote-status[data-kind="error"],
+  #standalone-status[data-kind="error"] {
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
     background: var(--problem-bg);
     color: var(--problem-fg);
     border: 1px solid var(--problem-border);
   }
+  #remote-status[data-kind="info"],
+  #standalone-status[data-kind="info"] {
+    color: var(--muted-fg);
+  }
   .actions {
+    margin-top: 14px;
     display: flex;
     gap: 8px;
-    margin-top: 12px;
     flex-wrap: wrap;
   }
-  button {
-    font: inherit;
-    font-weight: 600;
-    padding: 7px 14px;
-    border-radius: 6px;
-    border: 1px solid var(--surface-border);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-  }
-  button.primary {
-    background: var(--primary-bg);
-    border-color: var(--primary-bg);
-    color: var(--primary-fg);
-  }
-  button.danger {
-    background: var(--problem-bg);
-    border-color: var(--problem-border);
-    color: var(--problem-fg);
-  }
-  button:disabled { opacity: 0.5; cursor: default; }
   fieldset {
     border: 1px solid var(--surface-border);
-    border-radius: 8px;
-    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    padding: 10px 14px;
     margin: 12px 0;
   }
-  legend { font-weight: 600; padding: 0 4px; }
-  :is(input, textarea, select, button, a):focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
+  legend {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 0 6px;
+    color: var(--muted-fg);
   }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
-    }
+  .perm-desc {
+    font-size: 13px;
+    color: var(--muted-fg);
+    margin: 8px 0 6px 24px;
   }
 </style>
 </head>
 <body>
 <main>
-  <h1 data-i18n="extName">Open Secret Manager</h1>
+  <header class="page-header">
+    <div class="brand-row">
+      <img src="icons/icon-32.png" alt="" class="brand-mark brand-mark-lg" width="30" height="30">
+      <div>
+        <h1 data-i18n="extName">Open Secret Manager</h1>
+        <p class="brand-sub" data-i18n="optionsSubtitle">Choose how this browser connects to your encrypted vault.</p>
+      </div>
+    </div>
+    <div class="header-controls">
+      <label for="theme-select" data-i18n="themeLabel">Theme</label>
+      <select id="theme-select" class="theme-select">
+        <option value="system" data-i18n="themeSystem">System</option>
+        <option value="light" data-i18n="themeLight">Light</option>
+        <option value="dark" data-i18n="themeDark">Dark</option>
+      </select>
+    </div>
+  </header>
 
-  <section aria-labelledby="all-sites-label">
+  <p class="section-eyebrow" data-i18n="optionsActiveModeEyebrow">ACTIVE CUSTODY MODE</p>
+  <div id="mode-cards" class="mode-grid" role="group" aria-label="Vault custody mode">
+    <button type="button" id="mode-card-native" class="mode-card" data-active="true">
+      <div class="mode-card-top">
+        <span class="mode-card-title" data-i18n="optionsCardDesktopTitle">Desktop app</span>
+        <span class="tier-badge tier1" data-i18n="optionsCardTier1Short">Tier 1</span>
+      </div>
+      <p class="mode-card-desc" data-i18n="optionsCardDesktopDesc">Connects locally to the Open Secret Manager desktop app. Zero vault data in this browser.</p>
+      <div class="mode-card-foot">
+        <span id="mode-card-native-status" data-i18n="optionsCardStatusActive">Active</span>
+        <span class="active-dot" aria-hidden="true"></span>
+      </div>
+    </button>
+
+    <button type="button" id="mode-card-remote" class="mode-card" data-active="false">
+      <div class="mode-card-top">
+        <span class="mode-card-title" data-i18n="optionsCardRemoteTitle">Remote phone</span>
+        <span class="tier-badge tier1" data-i18n="optionsCardTier1Short">Tier 1</span>
+      </div>
+      <p class="mode-card-desc" data-i18n="optionsCardRemoteDesc">Approve fills on your paired phone over your self-hosted relay with PQ-mTLS.</p>
+      <div class="mode-card-foot">
+        <span id="mode-card-remote-status" data-i18n="optionsCardStatusNotPaired">Not paired</span>
+        <span class="active-dot" aria-hidden="true"></span>
+      </div>
+    </button>
+
+    <button type="button" id="mode-card-standalone" class="mode-card" data-active="false">
+      <div class="mode-card-top">
+        <span class="mode-card-title" data-i18n="optionsCardStandaloneTitle">Standalone vault</span>
+        <span class="tier-badge" data-i18n="optionsCardTier2Short">Tier 2</span>
+      </div>
+      <p class="mode-card-desc" data-i18n="optionsCardStandaloneDesc">Encrypted WASM vault in this browser with Zero Standing Key popups.</p>
+      <div class="mode-card-foot">
+        <span id="mode-card-standalone-status" data-i18n="optionsCardStatusOptIn">Opt-in</span>
+        <span class="active-dot" aria-hidden="true"></span>
+      </div>
+    </button>
+  </div>
+
+  <section class="option-section" aria-labelledby="all-sites-label">
+    <h2 data-i18n="optionsPermissionsHeading">Site permissions</h2>
     <label class="check" id="all-sites-label"><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Take part in sign-ins with passkeys, and fill card fields in a payment provider's frame</span></label>
-    <p id="all-sites-on-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
-    <p id="all-sites-off-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
-    <p id="state" role="status" aria-live="polite" aria-atomic="true"></p>
+    <p id="all-sites-on-desc" class="perm-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them. A page's call for a passkey then goes to Open Secret Manager, which asks you what to do; one the app does not answer goes to the browser's own passkeys. A card's number in another site's frame, as a payment provider's, can then be filled when you press the button.</p>
+    <p id="all-sites-off-desc" class="perm-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
+    <p id="state" class="perm-desc" role="status" aria-live="polite" aria-atomic="true"></p>
   </section>
 
-  <section aria-labelledby="remote-heading">
+  <section id="section-remote" class="option-section" aria-labelledby="remote-heading">
     <h2 id="remote-heading">
       <span data-i18n="optionsRemoteHeading">Remote device (phone or other computer)</span>
       <span class="tier-badge tier1" data-i18n="optionsTier1Badge">Tier 1 · Recommended</span>
@@ -210,7 +376,7 @@
       <strong data-i18n="optionsRemoteSasTitle">Compare this code on your device</strong>
       <div id="remote-sas-code" class="sas-code"></div>
       <p id="remote-sas-prompt"></p>
-      <div class="actions">
+      <div class="actions" style="justify-content: center;">
         <button id="remote-pair-cancel" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
       </div>
     </div>
@@ -218,7 +384,7 @@
     <p id="remote-status" role="status" aria-live="polite" aria-atomic="true"></p>
   </section>
 
-  <section aria-labelledby="standalone-heading">
+  <section id="section-standalone" class="option-section" aria-labelledby="standalone-heading">
     <h2 id="standalone-heading">
       <span data-i18n="optionsStandaloneHeading">Standalone vault in this browser</span>
       <span class="tier-badge" data-i18n="optionsTier2Badge">Tier 2 · Opt-in</span>

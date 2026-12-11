@@ -20,6 +20,7 @@ import {
   STANDALONE_CONFIG_KEY,
 } from "./standalone-storage.ts";
 import { ActiveJoinController, runUnlockedLearnerSync } from "./standalone-sync.ts";
+import { avatarGlyphFor, initExtensionTheme } from "./theme.ts";
 import { isWasmVaultAvailable, loadWasmVault } from "./wasm-vault.ts";
 import type {
   CxfExportOutDto,
@@ -39,8 +40,13 @@ import type {
 import { enrollWebAuthnPrf, evaluateWebAuthnPrf } from "./webauthn-prf.ts";
 
 applyDocumentI18n();
+const themeSelect = document.getElementById("theme-select") as HTMLSelectElement | null;
+initExtensionTheme(themeSelect);
 
 const statusEl = document.getElementById("vault-status") as HTMLParagraphElement;
+const sidebarNewBtn = document.getElementById("sidebar-new-btn") as HTMLButtonElement | null;
+const sidebarItemsCountEl = document.getElementById("sidebar-items-count") as HTMLSpanElement | null;
+const detailAvatarEl = document.getElementById("detail-avatar") as HTMLSpanElement | null;
 const idleInfoEl = document.getElementById("idle-info") as HTMLSpanElement;
 const lockNowBtn = document.getElementById("lock-now-btn") as HTMLButtonElement;
 const openOptionsBtn = document.getElementById("open-options-btn") as HTMLButtonElement;
@@ -381,8 +387,11 @@ function renderItemList() {
   if (!vault || !vault.is_unlocked()) return;
   const query = searchInput.value.trim();
   const filter = kindFilter.value;
-  const raw = query ? vault.search_items_json(query) : vault.list_items_json();
-  let items = JSON.parse(raw) as ItemSummaryDto[];
+  const allItems = JSON.parse(vault.list_items_json()) as ItemSummaryDto[];
+  if (sidebarItemsCountEl) {
+    sidebarItemsCountEl.textContent = allItems.length > 0 ? String(allItems.length) : "";
+  }
+  let items = query ? (JSON.parse(vault.search_items_json(query)) as ItemSummaryDto[]) : allItems;
   if (filter !== "all") {
     items = items.filter((i) => i.kind === filter);
   }
@@ -390,6 +399,8 @@ function renderItemList() {
   if (items.length === 0) {
     const p = document.createElement("p");
     p.className = "muted";
+    p.style.textAlign = "center";
+    p.style.padding = "18px 8px";
     p.textContent = msg("vaultNoItems", "No items found.");
     itemListEl.appendChild(p);
     return;
@@ -400,19 +411,68 @@ function renderItemList() {
     btn.className = "item-row";
     btn.dataset.itemId = item.id;
     if (item.id === selectedItemId) btn.setAttribute("aria-current", "true");
+
+    const avatar = document.createElement("span");
+    avatar.className = `kind-avatar kind-${item.kind}`;
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = avatarGlyphFor(item.kind, item.title);
+
+    const copy = document.createElement("span");
+    copy.className = "item-row-copy";
     const t = document.createElement("span");
     t.className = "item-row-title";
-    t.textContent = item.favorite ? `★ ${item.title}` : item.title;
+    t.textContent = item.title;
     const s = document.createElement("span");
     s.className = "item-row-sub";
     s.textContent = item.kind === "card"
       ? [item.brand, item.cardEnding ? `•••• ${item.cardEnding}` : ""].filter(Boolean).join(" · ")
       : item.username || item.url || item.kind;
-    btn.append(t, s);
+    copy.append(t, s);
+
+    btn.append(avatar, copy);
+
+    if (item.favorite || item.hasTotp) {
+      const meta = document.createElement("span");
+      meta.className = "item-row-meta";
+      if (item.hasTotp) {
+        const totpTag = document.createElement("span");
+        totpTag.className = "badge";
+        totpTag.textContent = "2FA";
+        meta.appendChild(totpTag);
+      }
+      if (item.favorite) {
+        const star = document.createElement("span");
+        star.className = "fav-star";
+        star.setAttribute("aria-label", msg("vaultFieldFavorite", "Favorite"));
+        star.textContent = "★";
+        meta.appendChild(star);
+      }
+      btn.appendChild(meta);
+    }
+
     btn.addEventListener("click", () => openItemDetail(item.id));
     itemListEl.appendChild(btn);
   }
 }
+
+itemListEl.addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const rows = Array.from(itemListEl.querySelectorAll<HTMLButtonElement>(".item-row"));
+  if (rows.length === 0) return;
+  const idx = rows.indexOf(document.activeElement as HTMLButtonElement);
+  let next = 0;
+  if (event.key === "ArrowDown") next = idx < 0 ? 0 : (idx + 1) % rows.length;
+  else if (event.key === "ArrowUp") next = idx <= 0 ? rows.length - 1 : idx - 1;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = rows.length - 1;
+  event.preventDefault();
+  rows[next]?.focus();
+});
+
+sidebarNewBtn?.addEventListener("click", () => {
+  selectTab("panel-items");
+  newItemBtn.click();
+});
 
 searchInput.addEventListener("input", renderItemList);
 kindFilter.addEventListener("change", renderItemList);
@@ -490,6 +550,10 @@ function openItemDetail(itemId: string) {
     itemEmptyEl.hidden = true;
     itemForm.hidden = true;
     itemDetailEl.hidden = false;
+    if (detailAvatarEl) {
+      detailAvatarEl.className = `kind-avatar kind-${detail.kind}`;
+      detailAvatarEl.textContent = avatarGlyphFor(detail.kind, detail.title);
+    }
     detailTitleEl.textContent = detail.title;
     detailBodyEl.textContent = "";
 

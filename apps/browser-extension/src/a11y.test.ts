@@ -4,7 +4,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { avatarGlyphFor, parseThemePreference } from "./theme.ts";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
+const themeCss = readFileSync(path.resolve(here, "../osm-theme.css"), "utf8");
 const popupHtml = readFileSync(path.resolve(here, "../popup.html"), "utf8");
 const optionsHtml = readFileSync(path.resolve(here, "../options.html"), "utf8");
 const vaultHtml = readFileSync(path.resolve(here, "../vault.html"), "utf8");
@@ -71,122 +74,147 @@ function extractVars(cssBlock: string): Record<string, string> {
   return vars;
 }
 
-function extractThemeBlocks(html: string): { light: Record<string, string>; dark: Record<string, string> } {
-  const darkMatch = html.match(/@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\}/);
-  assert.ok(darkMatch, "expected dark-mode :root variables block");
-  const withoutDark = html.replace(darkMatch[0], "");
-  const lightMatch = withoutDark.match(/:root\s*\{([\s\S]*?)\}/);
-  assert.ok(lightMatch, "expected light-mode :root variables block");
+function extractSharedThemes(css: string): {
+  light: Record<string, string>;
+  dark: Record<string, string>;
+  explicitLight: Record<string, string>;
+  explicitDark: Record<string, string>;
+} {
+  const darkMediaMatch = css.match(/@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{[\s\S]*?:root\s*\{([\s\S]*?)\}/);
+  assert.ok(darkMediaMatch, "expected dark-mode :root variables block in osm-theme.css");
+  const explicitLightMatch = css.match(/:root\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+  assert.ok(explicitLightMatch, "expected :root[data-theme='light'] block in osm-theme.css");
+  const explicitDarkMatch = css.match(/:root\[data-theme="dark"\]\s*\{([\s\S]*?)\}/);
+  assert.ok(explicitDarkMatch, "expected :root[data-theme='dark'] block in osm-theme.css");
+  const withoutBlocks = css
+    .replace(darkMediaMatch[0], "")
+    .replace(explicitLightMatch[0], "")
+    .replace(explicitDarkMatch[0], "");
+  const lightMatch = withoutBlocks.match(/:root\s*\{([\s\S]*?)\}/);
+  assert.ok(lightMatch, "expected light-mode :root variables block in osm-theme.css");
   return {
     light: extractVars(lightMatch[1]),
-    dark: extractVars(darkMatch[1]),
+    dark: extractVars(darkMediaMatch[1]),
+    explicitLight: extractVars(explicitLightMatch[1]),
+    explicitDark: extractVars(explicitDarkMatch[1]),
   };
 }
 
-test("popup.html exposes landmarks, live regions, focus rings, and reduced-motion styles", () => {
+test("shared osm-theme.css provides focus rings, reduced-motion, and is linked by all extension pages", () => {
+  assert.match(themeCss, /:focus-visible/);
+  assert.match(themeCss, /prefers-reduced-motion:\s*reduce/);
+  assert.doesNotMatch(themeCss, /GrayText/);
+  for (const [name, html] of [
+    ["popup.html", popupHtml],
+    ["options.html", optionsHtml],
+    ["vault.html", vaultHtml],
+  ]) {
+    assert.match(html, /<link\s+rel="stylesheet"\s+href="osm-theme\.css"/, `${name} must link osm-theme.css`);
+    assert.doesNotMatch(html, /GrayText/, `${name} must not use GrayText`);
+  }
+});
+
+test("popup.html exposes landmarks and live regions", () => {
   assert.match(popupHtml, /<html\s+lang="en">/);
   assert.match(popupHtml, /<header>[\s\S]*?<h1\b[^>]*>[\s\S]*?<\/header>/);
   assert.match(popupHtml, /<main>[\s\S]*?<\/main>/);
   assert.match(popupHtml, /id="badge"[^>]*aria-live="polite"/);
   assert.match(popupHtml, /id="message"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-  assert.match(popupHtml, /:focus-visible/);
-  assert.match(popupHtml, /prefers-reduced-motion:\s*reduce/);
-  assert.doesNotMatch(popupHtml, /GrayText/);
 });
 
-test("options.html exposes main landmark, aria-describedby linkage, live status, and focus styles", () => {
+test("options.html exposes main landmark, mode switcher, aria-describedby linkage, and live status", () => {
   assert.match(optionsHtml, /<html\s+lang="en">/);
   assert.match(optionsHtml, /<main>[\s\S]*?<h1\b[^>]*>[\s\S]*?<\/main>/);
+  assert.match(optionsHtml, /id="mode-card-native"/);
+  assert.match(optionsHtml, /id="mode-card-remote"/);
+  assert.match(optionsHtml, /id="mode-card-standalone"/);
   const describedBy = optionsHtml.match(/id="all-sites"[^>]*aria-describedby="([^"]+)"/);
   assert.ok(describedBy, "expected #all-sites to declare aria-describedby");
   for (const refId of describedBy[1].trim().split(/\s+/)) {
     assert.match(optionsHtml, new RegExp(`id="${refId}"`), `missing referenced description #${refId}`);
   }
   assert.match(optionsHtml, /id="state"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-  assert.match(optionsHtml, /:focus-visible/);
-  assert.match(optionsHtml, /prefers-reduced-motion:\s*reduce/);
-  assert.doesNotMatch(optionsHtml, /GrayText/);
 });
 
-test("popup.html and options.html color tokens meet WCAG 2.1 AA (>= 4.5:1) in light and dark schemes", () => {
-  const popupThemes = extractThemeBlocks(popupHtml);
-  const surfaces: Array<{ mode: "light" | "dark"; base: RGB }> = [
-    { mode: "light", base: [255, 255, 255] },
-    { mode: "dark", base: [30, 30, 30] },
-    { mode: "dark", base: [43, 42, 51] },
-  ];
-
-  for (const { mode, base } of surfaces) {
-    const vars = popupThemes[mode];
-    const pairs: Array<[string, string, string | null]> = [
-      ["badge", vars["--badge-fg"], vars["--badge-bg"]],
-      ["problem", vars["--problem-fg"], vars["--problem-bg"]],
-      ["filled", vars["--filled-fg"], vars["--filled-bg"]],
-      ["muted", vars["--muted-fg"], null],
-      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
-    ];
-    for (const [label, fgRaw, bgRaw] of pairs) {
-      const bg = bgRaw ? composite(parseColor(bgRaw), base) : base;
-      const fg = composite(parseColor(fgRaw), bg);
-      const ratio = contrastRatio(fg, bg);
-      assert.ok(
-        ratio >= 4.5,
-        `popup.html ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1 (base ${base.join(",")})`,
-      );
-    }
-  }
-
-  const optionsThemes = extractThemeBlocks(optionsHtml);
-  for (const { mode, base } of surfaces) {
-    const vars = optionsThemes[mode];
-    const pairs: Array<[string, string, string | null]> = [
-      ["muted", vars["--muted-fg"], null],
-      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
-      ["badge / sas", vars["--badge-fg"], vars["--badge-bg"]],
-      ["paired", vars["--filled-fg"], vars["--filled-bg"]],
-      ["problem", vars["--problem-fg"], vars["--problem-bg"]],
-    ];
-    for (const [label, fgRaw, bgRaw] of pairs) {
-      const bg = bgRaw ? composite(parseColor(bgRaw), base) : base;
-      const fg = composite(parseColor(fgRaw), bg);
-      const ratio = contrastRatio(fg, bg);
-      assert.ok(
-        ratio >= 4.5,
-        `options.html ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1 (base ${base.join(",")})`,
-      );
-    }
-  }
-
-  const vaultThemes = extractThemeBlocks(vaultHtml);
-  for (const { mode, base } of surfaces) {
-    const vars = vaultThemes[mode];
-    const pairs: Array<[string, string, string | null]> = [
-      ["muted", vars["--muted-fg"], null],
-      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
-      ["badge / notice", vars["--badge-fg"], vars["--badge-bg"]],
-      ["ok / filled", vars["--filled-fg"], vars["--filled-bg"]],
-      ["problem / warn", vars["--problem-fg"], vars["--problem-bg"]],
-    ];
-    for (const [label, fgRaw, bgRaw] of pairs) {
-      const bg = bgRaw ? composite(parseColor(bgRaw), base) : base;
-      const fg = composite(parseColor(fgRaw), bg);
-      const ratio = contrastRatio(fg, bg);
-      assert.ok(
-        ratio >= 4.5,
-        `vault.html ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1 (base ${base.join(",")})`,
-      );
-    }
-  }
-});
-
-test("vault.html exposes landmarks, tablist semantics, live status, focus rings, and reduced-motion styles", () => {
+test("vault.html exposes landmarks, vertical tablist semantics, and live status", () => {
   assert.match(vaultHtml, /<html\s+lang="en">/);
   assert.match(vaultHtml, /<header>[\s\S]*?<h1\b[^>]*>[\s\S]*?<\/header>/);
   assert.match(vaultHtml, /<main>[\s\S]*?<\/main>/);
   assert.match(vaultHtml, /id="vault-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.match(vaultHtml, /role="tablist"/);
   assert.match(vaultHtml, /role="tabpanel"/);
-  assert.match(vaultHtml, /:focus-visible/);
-  assert.match(vaultHtml, /prefers-reduced-motion:\s*reduce/);
-  assert.doesNotMatch(vaultHtml, /GrayText/);
+});
+
+test("osm-theme.css Warm Paper (light) and Warm Obsidian (dark) color tokens meet WCAG 2.1 AA (>= 4.5:1)", () => {
+  const { light, dark, explicitLight, explicitDark } = extractSharedThemes(themeCss);
+
+  // Explicit theme override blocks must match the media-query defaults.
+  for (const token of ["--bg", "--surface", "--surface-card", "--ink", "--muted-fg", "--primary-bg", "--primary-fg", "--badge-bg", "--badge-fg", "--filled-bg", "--filled-fg", "--problem-bg", "--problem-fg"]) {
+    assert.equal(explicitLight[token], light[token], `explicit light ${token} diverged from :root`);
+    assert.equal(explicitDark[token], dark[token], `explicit dark ${token} diverged from prefers-color-scheme: dark`);
+  }
+
+  for (const [mode, vars] of [
+    ["light", light],
+    ["dark", dark],
+  ] as const) {
+    const surfaces: Array<[string, RGB]> = [
+      ["--bg", composite(parseColor(vars["--bg"]), [255, 255, 255])],
+      ["--surface", composite(parseColor(vars["--surface"]), [255, 255, 255])],
+      ["--surface-card", composite(parseColor(vars["--surface-card"]), [255, 255, 255])],
+    ];
+
+    for (const [surfaceName, base] of surfaces) {
+      const textTokens: Array<[string, string]> = [
+        ["--ink", vars["--ink"]],
+        ["--muted-fg", vars["--muted-fg"]],
+        ["--accent", vars["--accent"]],
+      ];
+      for (const [label, fgRaw] of textTokens) {
+        const fg = composite(parseColor(fgRaw), base);
+        const ratio = contrastRatio(fg, base);
+        assert.ok(
+          ratio >= 4.5,
+          `osm-theme.css ${mode} ${label} on ${surfaceName} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
+        );
+      }
+    }
+
+    const baseBg = composite(parseColor(vars["--bg"]), [255, 255, 255]);
+    const pairedTokens: Array<[string, string, string]> = [
+      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
+      ["primary hover", vars["--primary-fg"], vars["--primary-hover"]],
+      ["badge", vars["--badge-fg"], vars["--badge-bg"]],
+      ["filled", vars["--filled-fg"], vars["--filled-bg"]],
+      ["problem", vars["--problem-fg"], vars["--problem-bg"]],
+      ["kind-login avatar", vars["--kind-login-fg"], vars["--kind-login-bg"]],
+      ["kind-note avatar", vars["--kind-note-fg"], vars["--kind-note-bg"]],
+      ["kind-card avatar", vars["--kind-card-fg"], vars["--kind-card-bg"]],
+      ["kind-identity avatar", vars["--kind-identity-fg"], vars["--kind-identity-bg"]],
+    ];
+    for (const [label, fgRaw, bgRaw] of pairedTokens) {
+      const bg = composite(parseColor(bgRaw), baseBg);
+      const fg = composite(parseColor(fgRaw), bg);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `osm-theme.css ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1`,
+      );
+    }
+  }
+});
+
+test("theme helper validates preferences and generates kind avatar glyphs cleanly", () => {
+  assert.equal(parseThemePreference("light"), "light");
+  assert.equal(parseThemePreference("dark"), "dark");
+  assert.equal(parseThemePreference("system"), "system");
+  assert.equal(parseThemePreference("invalid"), "system");
+  assert.equal(parseThemePreference(null), "system");
+
+  assert.equal(avatarGlyphFor("login", "GitHub"), "G");
+  assert.equal(avatarGlyphFor("login", "네이버"), "네");
+  assert.equal(avatarGlyphFor("login", ""), "•");
+  assert.equal(avatarGlyphFor("card", "Visa"), "▭");
+  assert.equal(avatarGlyphFor("identity", "Alice"), "A");
+  assert.equal(avatarGlyphFor("secure_note", "Recovery"), "≡");
 });

@@ -274,7 +274,7 @@ test("background.ts never imports osm-wasm-vault or chrome.storage.sync (Tier 1 
   const bgSrc = stripComments(readFileSync(path.resolve(here, "./background.ts"), "utf8"));
   assert.doesNotMatch(bgSrc, /from\s+["']\.\/wasm-vault(?:-impl)?(?:\.ts)?["']/);
   assert.doesNotMatch(bgSrc, /chrome\.storage\.sync/);
-  for (const file of ["./standalone-storage.ts", "./popup.ts", "./vault.ts", "./options.ts"]) {
+  for (const file of ["./standalone-storage.ts", "./popup.ts", "./vault.ts", "./options.ts", "./theme.ts"]) {
     const src = stripComments(readFileSync(path.resolve(here, file), "utf8"));
     assert.doesNotMatch(src, /chrome\.storage\.sync/, `${file} must never touch chrome.storage.sync`);
   }

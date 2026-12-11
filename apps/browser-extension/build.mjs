@@ -119,6 +119,7 @@ for (const browser of ["chromium", "firefox"]) {
     await copyFile(wasmVaultBinPath, new URL("osm_wasm_vault_bg.wasm", out));
   }
   await copyFile(new URL(`manifest.${browser}.json`, here), new URL("manifest.json", out));
+  await copyFile(new URL("osm-theme.css", here), new URL("osm-theme.css", out));
   await copyFile(new URL("options.html", here), new URL("options.html", out));
   await copyFile(new URL("popup.html", here), new URL("popup.html", out));
   await copyFile(new URL("vault.html", here), new URL("vault.html", out));
