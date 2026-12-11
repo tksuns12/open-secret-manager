@@ -120,6 +120,9 @@ import org.opensecretmanager.vault.PasskeyDetail
 import org.opensecretmanager.vault.ItemDraft
 import org.opensecretmanager.vault.ItemKind
 import org.opensecretmanager.vault.ItemSummary
+import org.opensecretmanager.vault.PairedBrowserInfo
+import org.opensecretmanager.vault.RemoteBrowserKind
+import org.opensecretmanager.vault.RemoteBrowserRequest
 import org.opensecretmanager.vault.SyncState
 import org.opensecretmanager.vault.SyncStatus
 import org.opensecretmanager.vault.checkCardNumber
@@ -171,7 +174,7 @@ fun VaultScreen(
         remember(editor) { EditorFields(editor.detail, editor.draft, editor.generated) }
     }
     val atItems = fields == null && state.screen == Screen.UNLOCKED && state.detail == null && state.history == null &&
-        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport
+        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.remoteBrowsers
     val inSettings = atItems && place.settings
     // An item shown on its own, as after restoring one, is closed to the list, not to the settings it came from.
     LaunchedEffect(state.detail != null) { if (state.detail != null) place.settings = false }
@@ -187,6 +190,7 @@ fun VaultScreen(
                         fields == null && state.passwordChange -> tr("Change password")
                         fields == null && state.cxfImport -> tr("Import FIDO CXF")
                         fields == null && state.cxfExport -> tr("Export as FIDO CXF")
+                        fields == null && state.remoteBrowsers -> tr("Remote browsers")
                         inSettings -> tr("Settings")
                         fields == null -> null
                         state.editor?.detail == null -> tr("New item")
@@ -234,6 +238,26 @@ fun VaultScreen(
         // The keyboard's own room: edge to edge, the window no longer shrinks for it.
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             if (fields == null && state.screen == Screen.UNLOCKED) WaitingSave()
+            if (state.screen == Screen.LOCKED) {
+                state.remoteRequest?.let { pending ->
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("remote-request-locked"),
+                    ) {
+                        Text(
+                            tr(
+                                "Remote request from {browser} for {origin} · unlock to decide",
+                                "browser" to pending.browserLabel.ifBlank { pending.browser },
+                                "origin" to pending.origin,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (state.screen) {
                     Screen.OPENING -> Message(tr("Opening…"))
@@ -246,6 +270,7 @@ fun VaultScreen(
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
                         ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
                         ?: state.cxfExport.takeIf { it }?.let { CxfExportScreen(state, session) }
+                        ?: state.remoteBrowsers.takeIf { it }?.let { RemoteBrowsersScreen(state, session) }
                         ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), session) }
                         ?: if (place.settings) SettingsScreen(state, session, place) else Items(state, session, place)
                     Screen.REMOVED -> Message(
@@ -259,6 +284,11 @@ fun VaultScreen(
             // A row of its own under the screen, inside the keyboard's room: over the screen it would cover
             // a button and swallow its taps, and in the Scaffold's own place the keyboard can be over it.
             SnackbarHost(snackbar)
+        }
+        if (state.screen == Screen.UNLOCKED) {
+            state.remoteRequest?.takeIf { !it.locked }?.let { request ->
+                RemoteBrowserRequestDialog(request = request, session = session)
+            }
         }
     }
 }
@@ -714,7 +744,18 @@ private fun SettingsScreen(state: UiState, session: VaultSession, place: ListPla
         SectionLabel(tr("Security"))
         CardRows(listOf({ StayUnlockedChoice() }, { LanguageChoice() }))
         SectionLabel(tr("Filling and syncing"))
-        CardRows(listOf({ BackgroundSyncSwitch() }))
+        CardRows(
+            listOf(
+                {
+                    SettingRow(
+                        tr("Remote browsers"),
+                        tr("Pair a desktop browser over your relay without installing the desktop app"),
+                        Modifier.clickable(onClick = session::openRemoteBrowsers).testTag("remote-browsers"),
+                    ) { Chevron() }
+                },
+                { BackgroundSyncSwitch() },
+            ),
+        )
         AutofillOffer()
         OtherFieldChoice()
         Spacer(Modifier.height(24.dp))
@@ -2296,4 +2337,366 @@ private fun SyncLine(sync: SyncStatus?, session: VaultSession) {
         )
         TextButton(onClick = session::syncNow) { Text(tr("Sync now")) }
     }
+}
+
+/** Track 1 remote browser pairing (`OSM-BROWSER1-` + 6-digit SAS) and revocation screen. */
+@Composable
+private fun RemoteBrowsersScreen(state: UiState, session: VaultSession) {
+    BackHandler(onBack = session::closeRemoteBrowsers)
+    var wsUrl by remember(state.relayWsUrl) { mutableStateOf(state.relayWsUrl) }
+    var deviceLabel by remember { mutableStateOf(android.os.Build.MODEL ?: "Android") }
+    var confirmingRemove by remember { mutableStateOf<PairedBrowserInfo?>(null) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextButton(onClick = session::closeRemoteBrowsers, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
+        Text(
+            tr("Pair a browser extension on another computer over your relay so it can ask this phone to fill logins, cards, identities, or passkeys. The browser never receives your vault or item list."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        val prompt = state.browserPairPrompt
+        val start = state.browserPairStart
+        if (prompt != null) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.fillMaxWidth().testTag("browser-pair-sas-card"),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        tr("Compare this code in your browser"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    val formattedSas = if (prompt.sas.length == 6) "${prompt.sas.substring(0, 3)} ${prompt.sas.substring(3)}" else prompt.sas
+                    Text(
+                        formattedSas,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.testTag("browser-pair-sas"),
+                    )
+                    Text(
+                        tr("{label} ({kind}) wants to pair with this phone.", "label" to prompt.label, "kind" to prompt.browserKind),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { session.confirmBrowserPairing(true) },
+                            enabled = state.busy == null,
+                            modifier = Modifier.weight(1f).testTag("browser-pair-approve"),
+                        ) { Text(tr("Approve")) }
+                        OutlinedButton(
+                            onClick = { session.confirmBrowserPairing(false) },
+                            enabled = state.busy == null,
+                            modifier = Modifier.weight(1f).testTag("browser-pair-decline"),
+                        ) { Text(tr("Decline")) }
+                    }
+                }
+            }
+        } else if (start != null) {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr("Paste this code in your browser extension's Options"), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        start.linkCode,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("browser-pair-code"),
+                    )
+                    Text(
+                        tr("Waiting for your browser to connect…"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { session.copyBrowserPairCode(start.linkCode) },
+                            modifier = Modifier.weight(1f).testTag("browser-pair-copy"),
+                        ) { Text(tr("Copy code")) }
+                        OutlinedButton(
+                            onClick = session::cancelBrowserPairing,
+                            modifier = Modifier.weight(1f).testTag("browser-pair-cancel"),
+                        ) { Text(tr("Cancel")) }
+                    }
+                }
+            }
+        } else {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = wsUrl,
+                        onValueChange = { wsUrl = it },
+                        label = { Text(tr("Relay WebSocket URL")) },
+                        placeholder = { Text("wss://relay.example/osm-relay") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("remote-relay-ws-url"),
+                    )
+                    OutlinedTextField(
+                        value = deviceLabel,
+                        onValueChange = { deviceLabel = it },
+                        label = { Text(tr("Name for this phone")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("remote-device-label"),
+                    )
+                    Button(
+                        onClick = { session.startBrowserPairing(wsUrl, deviceLabel) },
+                        enabled = wsUrl.isNotBlank() && state.busy == null,
+                        modifier = Modifier.fillMaxWidth().testTag("browser-pair-start"),
+                    ) { Text(tr("Pair a browser")) }
+                }
+            }
+        }
+
+        SectionLabel(tr("Paired browsers"))
+        if (state.pairedBrowsers.isEmpty()) {
+            Text(
+                tr("No remote browsers paired yet."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            CardRows(
+                state.pairedBrowsers.map { browser ->
+                    {
+                        SettingRow(
+                            title = browser.label,
+                            help = "${browser.browserKind} · ${browser.pinHex.take(12)}",
+                            modifier = Modifier.testTag("paired-browser:${browser.pinHex.take(12)}"),
+                        ) {
+                            TextButton(onClick = { confirmingRemove = browser }) { Text(tr("Remove")) }
+                        }
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    confirmingRemove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmingRemove = null },
+            title = { Text(tr("Remove remote browser?")) },
+            text = { Text(tr("Remove {label}? It will no longer be able to request fills from this phone.", "label" to target.label)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingRemove = null
+                        session.removePairedBrowser(target.pinHex)
+                    },
+                ) { Text(tr("Remove")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingRemove = null }) { Text(tr("Cancel")) }
+            },
+        )
+    }
+}
+
+/** Approval dialog shown when a paired Track 1 remote browser asks to fill a page. */
+@Composable
+private fun RemoteBrowserRequestDialog(request: RemoteBrowserRequest, session: VaultSession) {
+    var signupTitle by remember(request.requestId) { mutableStateOf(request.origin.removePrefix("https://")) }
+    var signupUsername by remember(request.requestId) { mutableStateOf("") }
+    var generatedPassword by remember(request.requestId) {
+        mutableStateOf(if (request.kind == RemoteBrowserKind.SIGNUP) session.generatePassword() else "")
+    }
+    var verifyPassword by remember(request.requestId) { mutableStateOf("") }
+    var userVerified by remember(request.requestId) { mutableStateOf(!request.userVerificationRequired) }
+    val browserName = request.browserLabel.ifBlank { request.browser }
+
+    AlertDialog(
+        onDismissRequest = { session.denyRemoteBrowserRequest(request.requestId) },
+        title = {
+            Text(
+                when (request.kind) {
+                    RemoteBrowserKind.LOGIN -> tr("Remote login request")
+                    RemoteBrowserKind.SIGNUP -> tr("Remote password request")
+                    RemoteBrowserKind.CARD -> tr("Remote card request")
+                    RemoteBrowserKind.IDENTITY -> tr("Remote identity request")
+                    RemoteBrowserKind.PASSKEY_CREATE -> tr("Remote passkey creation")
+                    RemoteBrowserKind.PASSKEY_GET -> tr("Remote passkey sign-in")
+                },
+            )
+        },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    tr("From {browser} ({kind})", "browser" to browserName, "kind" to request.browser),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    request.origin,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("remote-request-origin"),
+                )
+                when (request.kind) {
+                    RemoteBrowserKind.LOGIN -> {
+                        if (request.logins.isEmpty()) {
+                            Text(tr("No matching login saved for this exact site."), style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            request.logins.forEach { item ->
+                                OutlinedButton(
+                                    onClick = { session.approveRemoteLogin(request.requestId, item.id) },
+                                    modifier = Modifier.fillMaxWidth().testTag("remote-approve:${item.id}"),
+                                ) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text(item.title, fontWeight = FontWeight.SemiBold)
+                                        if (item.username.isNotEmpty()) {
+                                            Text(item.username, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    RemoteBrowserKind.SIGNUP -> {
+                        if (request.hasCurrentPassword && request.logins.isNotEmpty()) {
+                            Text(tr("Fill existing login or update its password:"), style = MaterialTheme.typography.labelMedium)
+                            request.logins.forEach { item ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { session.approveRemoteLogin(request.requestId, item.id) },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    Button(
+                                        onClick = {
+                                            val pw = generatedPassword.ifEmpty { session.generatePassword() }
+                                            session.approveRemoteUpdatePassword(request.requestId, item.id, pw)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(tr("Update password")) }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = signupTitle,
+                            onValueChange = { signupTitle = it },
+                            label = { Text(tr("Title")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = signupUsername,
+                            onValueChange = { signupUsername = it },
+                            label = { Text(tr("Username")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                val pw = generatedPassword.ifEmpty { session.generatePassword() }
+                                session.approveRemoteNewLogin(request.requestId, signupTitle.trim().ifEmpty { request.origin }, signupUsername.trim(), pw)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(tr("Save & fill strong password")) }
+                    }
+                    RemoteBrowserKind.CARD -> {
+                        if (request.cards.isEmpty()) {
+                            Text(tr("No cards saved in your vault."), style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            request.cards.forEach { card ->
+                                OutlinedButton(
+                                    onClick = { session.approveRemoteCard(request.requestId, card.id) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("${card.title} · ${cardLine(card.brand, card.cardEnding)}")
+                                }
+                            }
+                        }
+                    }
+                    RemoteBrowserKind.IDENTITY -> {
+                        if (request.identities.isEmpty()) {
+                            Text(tr("No identities saved in your vault."), style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            request.identities.forEach { identity ->
+                                OutlinedButton(
+                                    onClick = { session.approveRemoteIdentity(request.requestId, identity.id) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text(identity.title) }
+                            }
+                        }
+                    }
+                    RemoteBrowserKind.PASSKEY_CREATE, RemoteBrowserKind.PASSKEY_GET -> {
+                        request.rpId?.let { rp ->
+                            Text(tr("Site: {rp}", "rp" to rp), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!userVerified) {
+                            Text(
+                                tr("This site requires verifying it is you. Enter this phone's vault password to verify."),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            OutlinedTextField(
+                                value = verifyPassword,
+                                onValueChange = { verifyPassword = it },
+                                label = { Text(tr("Vault password")) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    val candidate = verifyPassword
+                                    verifyPassword = ""
+                                    session.verifyVaultPassword(candidate) { ok -> if (ok) userVerified = true }
+                                },
+                                enabled = verifyPassword.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(tr("Verify")) }
+                        } else if (request.kind == RemoteBrowserKind.PASSKEY_CREATE) {
+                            Button(
+                                onClick = { session.approveRemotePasskeyCreate(request.requestId, null, request.userVerificationRequired) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(tr("Save new passkey")) }
+                            request.logins.forEach { item ->
+                                OutlinedButton(
+                                    onClick = { session.approveRemotePasskeyCreate(request.requestId, item.id, request.userVerificationRequired) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text(tr("Add to {title}", "title" to item.title)) }
+                            }
+                        } else {
+                            if (request.passkeys.isEmpty()) {
+                                Text(tr("No matching passkey for this site."), style = MaterialTheme.typography.bodyMedium)
+                            } else {
+                                request.passkeys.forEach { pk ->
+                                    OutlinedButton(
+                                        onClick = { session.approveRemotePasskeyGet(request.requestId, pk.itemId, pk.credentialId, request.userVerificationRequired) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Text(pk.title, fontWeight = FontWeight.SemiBold)
+                                            if (pk.userName.isNotEmpty()) Text(pk.userName, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = { session.useBrowserRemotePasskey(request.requestId) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(tr("Use browser's passkey")) }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = { session.denyRemoteBrowserRequest(request.requestId) },
+                modifier = Modifier.testTag("remote-deny"),
+            ) { Text(tr("Deny")) }
+        },
+    )
 }

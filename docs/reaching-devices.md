@@ -198,3 +198,25 @@ Mac and in a Linux container, written for one.
    do this too.
 6. To stop: Stop using it, in the same panel; the other devices stop with
    their next sync.
+
+## Browser WebSocket adapter (Track 1, since 2026-12-11)
+
+To pair a browser extension directly with an enrolled phone without installing
+the desktop app ([ADR 0002](adr/0002-browser-extension-without-desktop.md)),
+build `osm-relay` with the opt-in `relay-ws` feature:
+
+```sh
+cargo build --release --locked -p osm-vault-peer --features relay-ws --bin osm-relay
+```
+
+Run it with `--ws-listen 127.0.0.1:8080` (or `[::]:8080` in a container) behind
+a TLS-terminating reverse proxy (such as Caddy, Nginx, or Fly.io) forwarding
+`wss://<host>/osm-relay` to that address, and pass
+`--ws-trust-proxy-header x-forwarded-for` (or `fly-client-ip`) so per-IP
+pre-auth rate limits see real client addresses. Outer WebPKI TLS satisfies the
+browser's `wss://` requirement while every relay control frame and peer fill
+session stays inside a second, pinned `X25519MLKEM768` + Ed25519 mutual TLS 1.3
+stream. By default, `--ws-listen` allows only the published Chrome Web Store
+extension origin and `moz-extension://<uuid>` origins (refusing ordinary web
+pages with HTTP 403); pass `--ws-allow-origin <origin>` only for local unpacked
+extension testing.

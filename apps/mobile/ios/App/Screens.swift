@@ -11,7 +11,7 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, detail, history, deleted, password, cxfImport, cxfExport, editor }
+    private enum Route { case items, settings, detail, history, deleted, password, cxfImport, cxfExport, remoteBrowsers, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
@@ -20,6 +20,7 @@ struct RootView: View {
         if model.passwordChange { return .password }
         if model.cxfImport { return .cxfImport }
         if model.cxfExport { return .cxfExport }
+        if model.remoteBrowsers { return .remoteBrowsers }
         if model.detail != nil { return .detail }
         if model.settings { return .settings }
         return .items
@@ -34,6 +35,7 @@ struct RootView: View {
         case .password: return L("Change password")
         case .cxfImport: return L("Import FIDO CXF")
         case .cxfExport: return L("Export as FIDO CXF")
+        case .remoteBrowsers: return L("Remote browsers")
         default: return ""
         }
     }
@@ -48,6 +50,7 @@ struct RootView: View {
         case .password: (L("Settings"), model.closePasswordChange)
         case .cxfImport: (L("Settings"), model.closeCxfImport)
         case .cxfExport: (L("Settings"), model.closeCxfExport)
+        case .remoteBrowsers: (L("Settings"), model.closeRemoteBrowsers)
         case .items, .editor: nil
         }
     }
@@ -102,6 +105,18 @@ struct RootView: View {
         }
         .overlay { if let busy = model.busy { BusyCover(what: busy) } }
         .overlay(alignment: .bottom) { NoticeBanner(notice: $model.notice) }
+        .sheet(isPresented: Binding(
+            get: { model.screen == .unlocked && model.remoteRequest?.locked == false },
+            set: { shown in
+                if !shown, let req = model.remoteRequest {
+                    model.denyRemoteBrowserRequest(requestId: req.requestId)
+                }
+            }
+        )) {
+            if let req = model.remoteRequest {
+                RemoteBrowserRequestSheet(model: model, request: req)
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -115,6 +130,16 @@ struct RootView: View {
         case .locked:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let pending = model.remoteRequest {
+                        let browserName = pending.browserLabel.isEmpty ? pending.browser : pending.browserLabel
+                        Text(L("Remote request from %@ for %@ · unlock to decide", browserName, pending.origin))
+                            .font(.subheadline)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(OSM.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityIdentifier("remote-request-locked")
+                    }
                     UnlockFields(
                         biometric: model.biometric,
                         busy: model.busy != nil,
@@ -142,6 +167,8 @@ struct RootView: View {
                 CxfImportScreen(model: model)
             case .cxfExport:
                 CxfExportScreen(model: model)
+            case .remoteBrowsers:
+                RemoteBrowsersScreen(model: model)
             case .detail:
                 if let detail = model.detail { Detail(model: model, detail: detail) }
             case .settings:
@@ -496,6 +523,8 @@ private struct SettingsList: View {
             }
             .listRowBackground(OSM.card)
             Section("Filling and syncing") {
+                row(L("Remote browsers"), L("Pair a desktop browser over your relay without installing the desktop app"), model.openRemoteBrowsers)
+                    .accessibilityIdentifier("remote-browsers")
                 if autofill == false {
                     AutofillOffer(enabled: $autofill)
                 } else if autofill == true {
@@ -1833,6 +1862,357 @@ private struct SyncLine: View {
             Text(text).font(.caption).accessibilityIdentifier("sync")
             Spacer()
             Button("Sync now", action: model.syncNow).buttonStyle(.borderless)
+        }
+    }
+}
+
+/// Track 1 remote browser pairing (`OSM-BROWSER1-` + 6-digit SAS) and revocation screen.
+private struct RemoteBrowsersScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var wsUrl = ""
+    @State private var deviceLabel = UIDevice.current.name
+    @State private var confirmingRemove: PairedBrowserInfo?
+
+    private func formatSas(_ sas: String) -> String {
+        guard sas.count == 6 else { return sas }
+        let idx = sas.index(sas.startIndex, offsetBy: 3)
+        return "\(sas[..<idx]) \(sas[idx...])"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Text(L("Pair a browser extension on another computer over your relay so it can ask this phone to fill logins, cards, identities, or passkeys. The browser never receives your vault or item list."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .listRowBackground(Color.clear)
+
+            if let prompt = model.browserPairPrompt {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L("Compare this code in your browser"))
+                            .font(.headline)
+                        Text(formatSas(prompt.sas))
+                            .font(.system(.largeTitle, design: .monospaced).bold())
+                            .accessibilityIdentifier("browser-pair-sas")
+                        Text(L("%@ (%@) wants to pair with this phone.", prompt.label, prompt.browserKind))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button(L("Approve")) { model.confirmBrowserPairing(true) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.busy != nil)
+                                .accessibilityIdentifier("browser-pair-approve")
+                            Button(L("Decline"), role: .destructive) { model.confirmBrowserPairing(false) }
+                                .buttonStyle(.bordered)
+                                .disabled(model.busy != nil)
+                                .accessibilityIdentifier("browser-pair-decline")
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(OSM.card)
+            } else if let start = model.browserPairStart {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L("Paste this code in your browser extension's Options"))
+                            .font(.headline)
+                        Text(start.linkCode)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("browser-pair-code")
+                        Text(L("Waiting for your browser to connect…"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button(L("Copy code")) { model.copyBrowserPairCode(start.linkCode) }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("browser-pair-copy")
+                            Button(L("Cancel"), role: .cancel) { model.cancelBrowserPairing() }
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("browser-pair-cancel")
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(OSM.card)
+            } else {
+                Section {
+                    TextField(L("Relay WebSocket URL"), text: $wsUrl)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("remote-relay-ws-url")
+                    TextField(L("Name for this phone"), text: $deviceLabel)
+                        .accessibilityIdentifier("remote-device-label")
+                    Button(L("Pair a browser")) {
+                        model.startBrowserPairing(relayWsUrl: wsUrl, deviceLabel: deviceLabel)
+                    }
+                    .disabled(wsUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy != nil)
+                    .accessibilityIdentifier("browser-pair-start")
+                }
+                .listRowBackground(OSM.card)
+            }
+
+            Section(L("Paired browsers")) {
+                if model.pairedBrowsers.isEmpty {
+                    Text(L("No remote browsers paired yet."))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.pairedBrowsers, id: \.pinHex) { browser in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(browser.label).font(.headline)
+                                Text("\(browser.browserKind) · \(String(browser.pinHex.prefix(12)))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(L("Remove"), role: .destructive) {
+                                confirmingRemove = browser
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            .listRowBackground(OSM.card)
+        }
+        .osmList()
+        .onAppear {
+            if wsUrl.isEmpty { wsUrl = model.relayWsUrl }
+        }
+        .onChange(of: model.relayWsUrl) { _, next in
+            if wsUrl.isEmpty && !next.isEmpty { wsUrl = next }
+        }
+        .alert(L("Remove remote browser?"), isPresented: Binding(
+            get: { confirmingRemove != nil },
+            set: { if !$0 { confirmingRemove = nil } }
+        )) {
+            Button(L("Cancel"), role: .cancel) { confirmingRemove = nil }
+            Button(L("Remove"), role: .destructive) {
+                if let target = confirmingRemove {
+                    confirmingRemove = nil
+                    model.removePairedBrowser(target.pinHex)
+                }
+            }
+        } message: {
+            Text(L("Remove %@? It will no longer be able to request fills from this phone.", confirmingRemove?.label ?? ""))
+        }
+    }
+}
+
+/// Approval sheet shown when a paired Track 1 remote browser asks to fill a page.
+private struct RemoteBrowserRequestSheet: View {
+    @ObservedObject var model: VaultModel
+    let request: RemoteBrowserRequest
+    @State private var signupTitle = ""
+    @State private var signupUsername = ""
+    @State private var generatedPassword = ""
+    @State private var verifyPassword = ""
+    @State private var userVerified = false
+
+    private var heading: String {
+        switch request.kind {
+        case .login: L("Remote login request")
+        case .signup: L("Remote password request")
+        case .card: L("Remote card request")
+        case .identity: L("Remote identity request")
+        case .passkeyCreate: L("Remote passkey creation")
+        case .passkeyGet: L("Remote passkey sign-in")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    let browserName = request.browserLabel.isEmpty ? request.browser : request.browserLabel
+                    Text(L("From %@ (%@)", browserName, request.browser))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(request.origin)
+                        .font(.system(.body, design: .monospaced).weight(.semibold))
+                        .accessibilityIdentifier("remote-request-origin")
+                }
+                .listRowBackground(OSM.card)
+
+                switch request.kind {
+                case .login:
+                    Section {
+                        if request.logins.isEmpty {
+                            Text(L("No matching login saved for this exact site."))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(request.logins, id: \.id) { item in
+                                Button {
+                                    model.approveRemoteLogin(requestId: request.requestId, itemId: item.id)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title).foregroundStyle(.primary).font(.headline)
+                                        if !item.username.isEmpty {
+                                            Text(item.username).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+
+                case .signup:
+                    if request.hasCurrentPassword && !request.logins.isEmpty {
+                        Section(L("Fill existing login or update its password:")) {
+                            ForEach(request.logins, id: \.id) { item in
+                                HStack {
+                                    Button(item.title) {
+                                        model.approveRemoteLogin(requestId: request.requestId, itemId: item.id)
+                                    }
+                                    Spacer()
+                                    Button(L("Update password")) {
+                                        let pw = generatedPassword.isEmpty ? model.generatePassword() : generatedPassword
+                                        model.approveRemoteUpdatePassword(requestId: request.requestId, itemId: item.id, password: pw)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                }
+                            }
+                        }
+                        .listRowBackground(OSM.card)
+                    }
+                    Section {
+                        TextField(L("Title"), text: $signupTitle)
+                        TextField(L("Username"), text: $signupUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(L("Save & fill strong password")) {
+                            let pw = generatedPassword.isEmpty ? model.generatePassword() : generatedPassword
+                            let title = signupTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            model.approveRemoteNewLogin(
+                                requestId: request.requestId,
+                                title: title.isEmpty ? request.origin : title,
+                                username: signupUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+                                password: pw
+                            )
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+
+                case .card:
+                    Section {
+                        if request.cards.isEmpty {
+                            Text(L("No cards saved in your vault.")).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(request.cards, id: \.id) { card in
+                                Button {
+                                    model.approveRemoteCard(requestId: request.requestId, itemId: card.id)
+                                } label: {
+                                    Text(card.title).foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+
+                case .identity:
+                    Section {
+                        if request.identities.isEmpty {
+                            Text(L("No identities saved in your vault.")).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(request.identities, id: \.id) { identity in
+                                Button {
+                                    model.approveRemoteIdentity(requestId: request.requestId, itemId: identity.id)
+                                } label: {
+                                    Text(identity.title).foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+
+                case .passkeyCreate, .passkeyGet:
+                    Section {
+                        if let rpId = request.rpId {
+                            Text(L("Site: %@", rpId)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !userVerified {
+                            Text(L("This site requires verifying it is you. Enter this phone's vault password to verify."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            SecureField(L("Vault password"), text: $verifyPassword)
+                            Button(L("Verify")) {
+                                let candidate = verifyPassword
+                                verifyPassword = ""
+                                Task {
+                                    if await model.verifyVaultPassword(candidate) {
+                                        userVerified = true
+                                    }
+                                }
+                            }
+                            .disabled(verifyPassword.isEmpty)
+                        } else if request.kind == .passkeyCreate {
+                            Button(L("Save new passkey")) {
+                                model.approveRemotePasskeyCreate(
+                                    requestId: request.requestId,
+                                    intoItemId: nil,
+                                    verified: request.userVerificationRequired
+                                )
+                            }
+                            ForEach(request.logins, id: \.id) { item in
+                                Button(L("Add to %@", item.title)) {
+                                    model.approveRemotePasskeyCreate(
+                                        requestId: request.requestId,
+                                        intoItemId: item.id,
+                                        verified: request.userVerificationRequired
+                                    )
+                                }
+                            }
+                        } else {
+                            if request.passkeys.isEmpty {
+                                Text(L("No matching passkey for this site.")).foregroundStyle(.secondary)
+                            } else {
+                                ForEach(request.passkeys, id: \.credentialId) { pk in
+                                    Button {
+                                        model.approveRemotePasskeyGet(
+                                            requestId: request.requestId,
+                                            itemId: pk.itemId,
+                                            credentialId: pk.credentialId,
+                                            verified: request.userVerificationRequired
+                                        )
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(pk.title).foregroundStyle(.primary).font(.headline)
+                                            if !pk.userName.isEmpty {
+                                                Text(pk.userName).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Button(L("Use browser's passkey")) {
+                            model.useBrowserRemotePasskey(requestId: request.requestId)
+                        }
+                    }
+                    .listRowBackground(OSM.card)
+                }
+            }
+            .osmList()
+            .navigationTitle(heading)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Deny")) {
+                        model.denyRemoteBrowserRequest(requestId: request.requestId)
+                    }
+                    .accessibilityIdentifier("remote-deny")
+                }
+            }
+        }
+        .onAppear {
+            signupTitle = request.origin.replacingOccurrences(of: "https://", with: "")
+            generatedPassword = request.kind == .signup ? model.generatePassword() : ""
+            userVerified = !request.userVerificationRequired
         }
     }
 }

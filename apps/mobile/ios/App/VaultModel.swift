@@ -69,11 +69,25 @@ final class VaultModel: ObservableObject {
     @Published private(set) var exportFileURL: URL?
     /// The settings list is open: what is not about one item.
     @Published private(set) var settings = false
+    /// Track 1 remote browsers management & pairing screen is open.
+    @Published private(set) var remoteBrowsers = false
+    /// Optional WebSocket relay URL recorded in the vault.
+    @Published private(set) var relayWsUrl = ""
+    /// Paired Track 1 remote thin browsers stored in isolated `browsers.sqlite3`.
+    @Published private(set) var pairedBrowsers: [PairedBrowserInfo] = []
+    /// Active `OSM-BROWSER1-` link code awaiting a browser connection.
+    @Published private(set) var browserPairStart: BrowserPairingStart?
+    /// Incoming remote browser awaiting 6-digit SAS confirmation.
+    @Published private(set) var browserPairPrompt: BrowserPairingPrompt?
+    /// Incoming Track 1 remote browser fill/passkey request awaiting approval.
+    @Published private(set) var remoteRequest: RemoteBrowserRequest?
     let biometric = BiometricUnlock()
 
     private let queue = DispatchQueue(label: "org.opensecretmanager.device")
     private var device: Device?
     private var refresher: Task<Void, Never>?
+    private var remotePoller: Task<Void, Never>?
+    private var browserPairTask: Task<Void, Never>?
     private var pendingExportDir: URL?
     private var pendingExportSummary: CxfExportSummary?
     /// Whether the vault, shown locked when the app opens or comes back,
@@ -129,7 +143,7 @@ final class VaultModel: ObservableObject {
         guard let device else { return }
         let asked = healthAsked
         let (stale, checkedAt, shown) = (healthStale, healthAt, self.items)
-        guard let (state, items, attention, sync, rowsChanged) = try? await onQueue({ () -> (DeviceState, [ItemSummary], [String: [String]]?, SyncStatus, Bool) in
+        guard let (state, items, attention, sync, rowsChanged, paired, wsUrl, pendingRemote) = try? await onQueue({ () -> (DeviceState, [ItemSummary], [String: [String]]?, SyncStatus, Bool, [PairedBrowserInfo], String?, RemoteBrowserRequest?) in
             let state = device.state()
             let items = state == .unlocked
                 ? ((try? device.items()) ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -145,7 +159,10 @@ final class VaultModel: ObservableObject {
                 #endif
                 attention = (try? device.passwordHealth()).map(attentionOf)
             }
-            return (state, items, attention, device.syncStatus(), state == .unlocked && device.rowsChanged())
+            let paired = device.pairedBrowsers()
+            let wsUrl = state == .unlocked ? (try? device.relayWsUrl()) ?? nil : nil
+            let pendingRemote = (try? device.remoteBrowserRequest()) ?? nil
+            return (state, items, attention, device.syncStatus(), state == .unlocked && device.rowsChanged(), paired, wsUrl, pendingRemote)
         }) else { return }
         guard screen != .unreadable else { return }
         screen = switch state {
@@ -164,6 +181,9 @@ final class VaultModel: ObservableObject {
         }
         self.sync = sync
         self.rowsChanged = rowsChanged
+        self.pairedBrowsers = paired
+        if let wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
+        if self.remoteRequest != pendingRemote { self.remoteRequest = pendingRemote }
         // A detail stays open only while its item does.
         if let detail, !(screen == .unlocked && items.contains { $0.id == detail.id }) { self.detail = nil }
         if screen != .joining { joinCode = nil }
@@ -178,6 +198,11 @@ final class VaultModel: ObservableObject {
             lastExport = nil
             clearPendingExport()
             settings = false
+            remoteBrowsers = false
+            browserPairStart = nil
+            browserPairPrompt = nil
+            browserPairTask?.cancel()
+            browserPairTask = nil
         }
     }
 
@@ -257,7 +282,15 @@ final class VaultModel: ObservableObject {
             lastExport = nil
             clearPendingExport()
             settings = false
-            await call { $0.lock() }
+            remoteBrowsers = false
+            browserPairStart = nil
+            browserPairPrompt = nil
+            browserPairTask?.cancel()
+            browserPairTask = nil
+            await call {
+                $0.cancelBrowserPairing()
+                $0.lock()
+            }
         }
     }
 
@@ -772,12 +805,210 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    // MARK: - Track 1 remote browsers
+
+    func openRemoteBrowsers() {
+        remoteBrowsers = true
+        browserPairStart = nil
+        browserPairPrompt = nil
+        Task { await refresh() }
+    }
+
+    func closeRemoteBrowsers() {
+        cancelBrowserPairing()
+        remoteBrowsers = false
+    }
+
+    func startBrowserPairing(relayWsUrl: String, deviceLabel: String) {
+        let trimmedUrl = relayWsUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLabel = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = trimmedLabel.isEmpty ? UIDevice.current.name : trimmedLabel
+        browserPairTask?.cancel()
+        browserPairTask = nil
+        Task {
+            guard let device else { return }
+            guard let started = await call(L("Starting browser pairing…"), {
+                try $0.startBrowserPairing(relayWsUrl: trimmedUrl, deviceLabel: label)
+            }) else { return }
+            self.relayWsUrl = trimmedUrl
+            self.browserPairStart = started
+            self.browserPairPrompt = nil
+            browserPairTask = Task {
+                do {
+                    let prompt = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<BrowserPairingPrompt, Error>) in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume(with: Result { try device.awaitBrowserPairing() })
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    self.browserPairPrompt = prompt
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.browserPairStart = nil
+                    self.browserPairPrompt = nil
+                    self.notice = describe(error)
+                }
+            }
+        }
+    }
+
+    func copyBrowserPairCode(_ code: String) {
+        SecretPasteboard.copy(code, secret: true)
+        notice = L("Pairing code copied · cleared in 30 seconds")
+    }
+
+    func confirmBrowserPairing(_ approve: Bool) {
+        browserPairTask?.cancel()
+        browserPairTask = nil
+        Task {
+            guard let paired = await call(approve ? L("Pairing browser…") : nil, {
+                try $0.confirmBrowserPairing(approve: approve)
+            }) else {
+                browserPairStart = nil
+                browserPairPrompt = nil
+                return
+            }
+            browserPairStart = nil
+            browserPairPrompt = nil
+            if let paired {
+                notice = L("Paired remote browser %@", paired.label)
+            } else {
+                notice = L("Browser pairing declined")
+            }
+        }
+    }
+
+    func cancelBrowserPairing() {
+        browserPairTask?.cancel()
+        browserPairTask = nil
+        browserPairStart = nil
+        browserPairPrompt = nil
+        guard let device else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            device.cancelBrowserPairing()
+        }
+    }
+
+    func removePairedBrowser(_ pinHex: String) {
+        Task {
+            _ = await call(nil, { try $0.removePairedBrowser(pinHex: pinHex) })
+            notice = L("Remote browser removed")
+        }
+    }
+
+    /// Re-verifies this phone's vault password while unlocked (fail-closed) for
+    /// remote passkey requests that require user verification.
+    func verifyVaultPassword(_ password: String) async -> Bool {
+        guard let device else { return false }
+        busy = L("Verifying…")
+        notice = nil
+        defer { busy = nil }
+        do {
+            try await onQueue {
+                if device.state() == .unlocked { device.lock() }
+                try device.unlock(password: password)
+            }
+            await refresh()
+            return true
+        } catch {
+            notice = describe(error)
+            await refresh()
+            return false
+        }
+    }
+
+    func approveRemoteLogin(requestId: String, itemId: String) {
+        Task {
+            if await call(nil, { try $0.approveRemoteLogin(requestId: requestId, itemId: itemId) }) != nil {
+                remoteRequest = nil
+                notice = L("Filled login on remote browser")
+            }
+        }
+    }
+
+    func approveRemoteNewLogin(requestId: String, title: String, username: String, password: String) {
+        Task {
+            if await call(L("Saving…"), invalidatesHealth: true, {
+                try $0.approveRemoteNewLogin(requestId: requestId, title: title, username: username, password: password)
+            }) != nil {
+                remoteRequest = nil
+                notice = L("Saved and filled new login on remote browser")
+            }
+        }
+    }
+
+    func approveRemoteUpdatePassword(requestId: String, itemId: String, password: String) {
+        Task {
+            if await call(L("Saving…"), invalidatesHealth: true, {
+                try $0.approveRemoteUpdatePassword(requestId: requestId, itemId: itemId, password: password)
+            }) != nil {
+                remoteRequest = nil
+                notice = L("Updated password on remote browser")
+            }
+        }
+    }
+
+    func approveRemoteCard(requestId: String, itemId: String) {
+        Task {
+            if await call(nil, { try $0.approveRemoteCard(requestId: requestId, itemId: itemId) }) != nil {
+                remoteRequest = nil
+                notice = L("Filled card on remote browser")
+            }
+        }
+    }
+
+    func approveRemoteIdentity(requestId: String, itemId: String) {
+        Task {
+            if await call(nil, { try $0.approveRemoteIdentity(requestId: requestId, itemId: itemId) }) != nil {
+                remoteRequest = nil
+                notice = L("Filled identity on remote browser")
+            }
+        }
+    }
+
+    func approveRemotePasskeyCreate(requestId: String, intoItemId: String?, verified: Bool) {
+        Task {
+            if await call(L("Saving…"), invalidatesHealth: true, {
+                try $0.approveRemotePasskeyCreate(requestId: requestId, intoItemId: intoItemId, verified: verified)
+            }) != nil {
+                remoteRequest = nil
+                notice = L("Saved passkey on remote browser")
+            }
+        }
+    }
+
+    func approveRemotePasskeyGet(requestId: String, itemId: String, credentialId: String, verified: Bool) {
+        Task {
+            if await call(nil, {
+                try $0.approveRemotePasskeyGet(requestId: requestId, itemId: itemId, credentialId: credentialId, verified: verified)
+            }) != nil {
+                remoteRequest = nil
+                notice = L("Signed in on remote browser")
+            }
+        }
+    }
+
+    func useBrowserRemotePasskey(requestId: String) {
+        Task {
+            _ = await call(nil, { $0.useBrowserRemotePasskey(requestId: requestId) })
+            remoteRequest = nil
+        }
+    }
+
+    func denyRemoteBrowserRequest(requestId: String) {
+        Task {
+            _ = await call(nil, { $0.denyRemoteBrowserRequest(requestId: requestId) })
+            remoteRequest = nil
+        }
+    }
+
     /// The app came to the front: open the device again if it was let go,
     /// ask for a face or a finger if it opens locked, take part, and keep the
     /// list current. The phone's own sheet for the check makes the app
     /// inactive and active again, which asks nothing more.
     func becameActive() {
         refresher?.cancel()
+        remotePoller?.cancel()
         refresher = Task {
             if device == nil { await openDevice() }
             if askAtOnce {
@@ -785,6 +1016,21 @@ final class VaultModel: ObservableObject {
                 if screen == .locked && biometric.available && biometric.enabled { unlockWithBiometrics() }
             }
             if screen == .locked || screen == .unlocked { await call { try? $0.goOnline() } }
+            remotePoller = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if Task.isCancelled { break }
+                    guard let dev = self.device else { continue }
+                    let pending = await withCheckedContinuation { (continuation: CheckedContinuation<RemoteBrowserRequest?, Never>) in
+                        DispatchQueue.global(qos: .utility).async {
+                            continuation.resume(returning: (try? dev.remoteBrowserRequest()) ?? nil)
+                        }
+                    }
+                    if !Task.isCancelled && self.remoteRequest != pending {
+                        self.remoteRequest = pending
+                    }
+                }
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { break }
@@ -800,6 +1046,10 @@ final class VaultModel: ObservableObject {
         askAtOnce = true
         refresher?.cancel()
         refresher = nil
+        remotePoller?.cancel()
+        remotePoller = nil
+        browserPairTask?.cancel()
+        browserPairTask = nil
         guard let device else { return }
         self.device = nil
         attention = [:]
@@ -815,6 +1065,10 @@ final class VaultModel: ObservableObject {
         lastExport = nil
         clearPendingExport()
         settings = false
+        remoteBrowsers = false
+        browserPairStart = nil
+        browserPairPrompt = nil
+        remoteRequest = nil
         if joinCode != nil {
             joinCode = nil
             notice = L("The join stopped when the app left the screen · start again from your computer")
@@ -825,6 +1079,7 @@ final class VaultModel: ObservableObject {
         task = app.beginBackgroundTask { app.endBackgroundTask(task) }
         queue.async {
             if device.state() == .joining { device.cancelJoin() }
+            device.cancelBrowserPairing()
             device.lock()
             device.goOffline()
             DispatchQueue.main.async { app.endBackgroundTask(task) }

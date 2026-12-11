@@ -39,6 +39,8 @@ import org.opensecretmanager.app.autofill.EarlierAppLogins
 import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
+import org.opensecretmanager.vault.BrowserPairingPrompt
+import org.opensecretmanager.vault.BrowserPairingStart
 import org.opensecretmanager.vault.CardFill
 import org.opensecretmanager.vault.CxfExportSummary
 import org.opensecretmanager.vault.CxfImportSummary
@@ -58,6 +60,8 @@ import org.opensecretmanager.vault.ItemSummary
 import org.opensecretmanager.vault.MobileException
 import org.opensecretmanager.vault.Offer
 import org.opensecretmanager.vault.OneTimeCode
+import org.opensecretmanager.vault.PairedBrowserInfo
+import org.opensecretmanager.vault.RemoteBrowserRequest
 import org.opensecretmanager.vault.Requester
 import org.opensecretmanager.vault.SaveCandidate
 import org.opensecretmanager.vault.SyncStatus
@@ -97,6 +101,18 @@ data class UiState(
     val cxfExport: Boolean = false,
     /** Non-secret summary of the last completed FIDO CXF export. */
     val lastExport: CxfExportSummary? = null,
+    /** The Track 1 remote browsers settings screen is open. */
+    val remoteBrowsers: Boolean = false,
+    /** Optional WebSocket relay URL recorded in the vault. */
+    val relayWsUrl: String = "",
+    /** Paired remote thin browsers stored in isolated `browsers.sqlite3`. */
+    val pairedBrowsers: List<PairedBrowserInfo> = emptyList(),
+    /** Active `OSM-BROWSER1-` link code awaiting a browser connection. */
+    val browserPairStart: BrowserPairingStart? = null,
+    /** Incoming remote browser awaiting 6-digit SAS confirmation. */
+    val browserPairPrompt: BrowserPairingPrompt? = null,
+    /** Incoming Track 1 remote browser fill/passkey request awaiting approval. */
+    val remoteRequest: RemoteBrowserRequest? = null,
     /**
      * How many times the vault was locked since the app started: what the
      * screens keep of it, a search for one, is let go of at each, even one
@@ -140,6 +156,8 @@ class VaultSession(private val context: Context, private val folder: File) {
     val state: StateFlow<UiState> = _state
     @Volatile private var device: Device? = null
     private var foreground: Job? = null
+    private var remotePollJob: Job? = null
+    private var browserPairJob: Job? = null
     /** The app is on the screen, where it takes part and syncs anyway. */
     @Volatile private var inFront = false
     /**
@@ -437,6 +455,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                     .getOrDefault(before.attention)
             else -> before.attention
         }
+        val pairedBrowsers = runCatching { device.pairedBrowsers() }.getOrDefault(emptyList())
+        val relayWsUrl = if (screen == Screen.UNLOCKED) runCatching { device.relayWsUrl().orEmpty() }.getOrDefault("") else ""
+        val remoteRequest = runCatching { device.remoteBrowserRequest() }.getOrNull()
         _state.update { current ->
             current.copy(
                 screen = screen,
@@ -454,6 +475,12 @@ class VaultSession(private val context: Context, private val folder: File) {
                 importPreview = current.importPreview.takeIf { screen == Screen.UNLOCKED },
                 cxfExport = current.cxfExport && screen == Screen.UNLOCKED,
                 lastExport = current.lastExport.takeIf { screen == Screen.UNLOCKED },
+                remoteBrowsers = current.remoteBrowsers && screen == Screen.UNLOCKED,
+                relayWsUrl = relayWsUrl.ifEmpty { current.relayWsUrl },
+                pairedBrowsers = pairedBrowsers,
+                browserPairStart = current.browserPairStart.takeIf { screen == Screen.UNLOCKED },
+                browserPairPrompt = current.browserPairPrompt.takeIf { screen == Screen.UNLOCKED },
+                remoteRequest = remoteRequest,
                 rowsChanged = screen == Screen.UNLOCKED && device.rowsChanged(),
             )
         }
@@ -560,6 +587,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         PendingSave.clear()
         awaitingFilePicker = false
         clearPendingExport()
+        browserPairJob?.cancel()
+        browserPairJob = null
+        runCatching { device.cancelBrowserPairing() }
         device.lock()
         synchronized(stateLock) {
             unlockedNow = false
@@ -570,6 +600,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 locks = it.locks + 1,
             )
         }
@@ -606,7 +637,8 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 screen = Screen.LOCKED, items = emptyList(), attention = emptyMap(), detail = null, editor = null, history = null,
                 deleted = null, passwordChange = false, cxfImport = false, importPreview = null,
-                cxfExport = false, lastExport = null, rowsChanged = false,
+                cxfExport = false, lastExport = null, remoteBrowsers = false,
+                browserPairStart = null, browserPairPrompt = null, rowsChanged = false,
             )
         }
     }
@@ -1301,6 +1333,142 @@ class VaultSession(private val context: Context, private val folder: File) {
         withContext(Dispatchers.Main) { done(saved) }
     }
 
+    // Track 1 remote browsers (paired thin extensions over osm-relay `b'B'`).
+
+    fun openRemoteBrowsers() {
+        _state.update { it.copy(remoteBrowsers = true, browserPairStart = null, browserPairPrompt = null) }
+        run(null) {
+            val dev = device ?: return@run
+            val paired = runCatching { dev.pairedBrowsers() }.getOrDefault(emptyList())
+            val wsUrl = runCatching { dev.relayWsUrl().orEmpty() }.getOrDefault("")
+            _state.update { it.copy(pairedBrowsers = paired, relayWsUrl = wsUrl.ifEmpty { it.relayWsUrl }) }
+        }
+    }
+
+    fun closeRemoteBrowsers() {
+        cancelBrowserPairing()
+        _state.update { it.copy(remoteBrowsers = false) }
+    }
+
+    fun startBrowserPairing(relayWsUrl: String, deviceLabel: String) {
+        val url = relayWsUrl.trim()
+        val label = deviceLabel.trim().ifEmpty { android.os.Build.MODEL ?: "Android" }
+        browserPairJob?.cancel()
+        browserPairJob = null
+        run(trText("Starting browser pairing…")) {
+            val dev = device ?: return@run
+            val start = dev.startBrowserPairing(url, label)
+            _state.update {
+                it.copy(
+                    relayWsUrl = url,
+                    browserPairStart = start,
+                    browserPairPrompt = null,
+                    notice = null,
+                )
+            }
+            val job = scope.launch(Dispatchers.IO) {
+                try {
+                    val prompt = dev.awaitBrowserPairing()
+                    _state.update { it.copy(browserPairPrompt = prompt) }
+                } catch (error: Exception) {
+                    if (isActive) {
+                        _state.update { it.copy(browserPairStart = null, browserPairPrompt = null) }
+                        report(error)
+                    }
+                }
+            }
+            browserPairJob = job
+        }
+    }
+
+    fun copyBrowserPairCode(code: String) {
+        SecretClipboard.copy(context, trText("Browser pairing code"), code, secret = true)
+        _state.update { it.copy(notice = trText("Pairing code copied · cleared in 30 seconds")) }
+    }
+
+    fun confirmBrowserPairing(approve: Boolean) = run(if (approve) trText("Pairing browser…") else null) {
+        val dev = device ?: return@run
+        browserPairJob?.cancel()
+        browserPairJob = null
+        val paired = dev.confirmBrowserPairing(approve)
+        val list = runCatching { dev.pairedBrowsers() }.getOrDefault(emptyList())
+        _state.update {
+            it.copy(
+                pairedBrowsers = list,
+                browserPairStart = null,
+                browserPairPrompt = null,
+                notice = if (paired != null) trText("Paired remote browser {label}", "label" to paired.label) else trText("Browser pairing declined"),
+            )
+        }
+    }
+
+    fun cancelBrowserPairing() {
+        browserPairJob?.cancel()
+        browserPairJob = null
+        _state.update { it.copy(browserPairStart = null, browserPairPrompt = null) }
+        scope.launch(Dispatchers.IO) {
+            runCatching { device?.cancelBrowserPairing() }
+        }
+    }
+
+    fun removePairedBrowser(pinHex: String) = run(null) {
+        val dev = device ?: return@run
+        dev.removePairedBrowser(pinHex)
+        val list = runCatching { dev.pairedBrowsers() }.getOrDefault(emptyList())
+        _state.update { it.copy(pairedBrowsers = list, notice = trText("Remote browser removed")) }
+    }
+
+    fun approveRemoteLogin(requestId: String, itemId: String) = run(null) {
+        device!!.approveRemoteLogin(requestId, itemId)
+        _state.update { it.copy(remoteRequest = null, notice = trText("Filled login on remote browser")) }
+    }
+
+    fun approveRemoteNewLogin(requestId: String, title: String, username: String, password: String) =
+        run(trText("Saving…"), invalidatesHealth = true) {
+            device!!.approveRemoteNewLogin(requestId, title, username, password)
+            _state.update { it.copy(remoteRequest = null, notice = trText("Saved and filled new login on remote browser")) }
+            refresh()
+        }
+
+    fun approveRemoteUpdatePassword(requestId: String, itemId: String, password: String) =
+        run(trText("Saving…"), invalidatesHealth = true) {
+            device!!.approveRemoteUpdatePassword(requestId, itemId, password)
+            _state.update { it.copy(remoteRequest = null, notice = trText("Updated password on remote browser")) }
+            refresh()
+        }
+
+    fun approveRemoteCard(requestId: String, itemId: String) = run(null) {
+        device!!.approveRemoteCard(requestId, itemId)
+        _state.update { it.copy(remoteRequest = null, notice = trText("Filled card on remote browser")) }
+    }
+
+    fun approveRemoteIdentity(requestId: String, itemId: String) = run(null) {
+        device!!.approveRemoteIdentity(requestId, itemId)
+        _state.update { it.copy(remoteRequest = null, notice = trText("Filled identity on remote browser")) }
+    }
+
+    fun approveRemotePasskeyCreate(requestId: String, intoItemId: String?, verified: Boolean) =
+        run(trText("Saving…"), invalidatesHealth = true) {
+            device!!.approveRemotePasskeyCreate(requestId, intoItemId, verified)
+            _state.update { it.copy(remoteRequest = null, notice = trText("Saved passkey on remote browser")) }
+            refresh()
+        }
+
+    fun approveRemotePasskeyGet(requestId: String, itemId: String, credentialId: String, verified: Boolean) = run(null) {
+        device!!.approveRemotePasskeyGet(requestId, itemId, credentialId, verified)
+        _state.update { it.copy(remoteRequest = null, notice = trText("Signed in on remote browser")) }
+    }
+
+    fun useBrowserRemotePasskey(requestId: String) = run(null) {
+        device?.useBrowserRemotePasskey(requestId)
+        _state.update { it.copy(remoteRequest = null) }
+    }
+
+    fun denyRemoteBrowserRequest(requestId: String) = run(null) {
+        device?.denyRemoteBrowserRequest(requestId)
+        _state.update { it.copy(remoteRequest = null) }
+    }
+
     fun notify(text: String) {
         _state.update { it.copy(notice = text) }
     }
@@ -1342,6 +1510,16 @@ class VaultSession(private val context: Context, private val folder: File) {
                 enqueueCall { runCatching { refresh() } }.join()
             }
         }
+        remotePollJob?.cancel()
+        remotePollJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(800)
+                val req = runCatching { device?.remoteBrowserRequest() }.getOrNull()
+                if (req != _state.value.remoteRequest) {
+                    _state.update { it.copy(remoteRequest = req) }
+                }
+            }
+        }
     }
 
     /**
@@ -1356,6 +1534,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         askAtOnce.set(true)
         foreground?.cancel()
         foreground = null
+        remotePollJob?.cancel()
+        remotePollJob = null
         val stay = maxOf(
             StayUnlocked.millis(context),
             if (awaitingFilePicker) FILE_PICKER_GRACE_MS else 0L,
