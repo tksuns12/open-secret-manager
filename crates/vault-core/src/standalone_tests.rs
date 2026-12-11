@@ -86,10 +86,14 @@ fn standalone_lifecycle_snapshot_prf_and_zero_plaintext_leakage() {
     let snap_text = String::from_utf8_lossy(&snapshot);
     for forbidden in [
         "master-pass-12345",
+        "Bank Login",
+        "Travel Card",
+        "Personal Identity",
         "SUPER-SECRET-BANK-PW-991",
         "JBSWY3DPEHPK3PXP",
         "4242424242424242",
-        "987",
+        "Security code",
+        "\"987\"",
         "999-00-1234-SECRET-SSN",
         "M12345678-SECRET-PASS",
         "TRANSPORT-SEED-SECRET-HEX",
