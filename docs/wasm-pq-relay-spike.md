@@ -6,7 +6,7 @@ listener on `osm-relay` paired with a pure-Rust WebAssembly pinned mutual TLS 1.
 (`X25519MLKEM768`) implementation that interoperates byte-for-byte with unmodified
 native Open Secret Manager devices.
 
-Status: M1, M2, and M3 verified on 2026-12-11 (`crates/peer-tls`, `crates/wasm-bridge`, `crates/vault-peer` `relay-ws`, `tests/peer_tls_interop.rs`, `tests/relay_ws_bridge.rs`); M4 not yet implemented.
+Status: M1–M4 all verified on 2026-12-11 (`crates/peer-tls`, `crates/wasm-bridge`, `crates/vault-peer` `relay-ws`, `tests/peer_tls_interop.rs`, `tests/relay_ws_bridge.rs`, `apps/browser-extension/e2e/wasm-relay-spike.mjs`); spike Go/No-Go gates passed. Product tracks (Track 1 / Track 2) not yet started.
 
 ## Goal and constraints
 
@@ -359,10 +359,41 @@ integration suite in `crates/vault-peer/tests/relay_ws_bridge.rs` on macOS
     `cargo clippy -p osm-vault-peer --features relay-ws --all-targets --locked -- -D warnings`,
     and `node scripts/dependencies.mjs --offline` all passed.
 
+## M4 results (2026-12-11)
+
+Added the self-contained MV3 spike E2E test
+`apps/browser-extension/e2e/wasm-relay-spike.mjs` and ran it against real
+`osm-relay --ws-listen` (`--features relay-ws`) and unmodified native
+`osm-peer` processes on macOS (`aarch64-apple-darwin`, Node.js v24.21.0,
+`wasm-bindgen --target web` from `--profile wasm-release` with 4 MiB
+pre-allocated linear memory):
+
+| Browser | Runtime context | Extension `Origin` | `CONTROL` (`osm-relay`) | `JOIN` (`osm-peer` over `b'P'`) | Linear memory growth | Web-page CSWSH blocked |
+| --- | --- | --- | --- | --- | --- | --- |
+| Headless Chromium (Playwright) | MV3 Service Worker (`ServiceWorkerGlobalScope`) | `chrome-extension://hjgekjgkjnakgmiopldddikdkcjhnmge` (via `--ws-allow-origin`) | `X25519MLKEM768` (359.40 ms warm) | `X25519MLKEM768` (782.00 ms warm) | **0** (`4,194,304 -> 4,194,304 B`) | Yes (`webPageWsOpened == false`) |
+| Headless Firefox (Selenium) | MV3 background module script | `moz-extension://<random-uuid>` (allowed by default, no `--ws-allow-origin`) | `X25519MLKEM768` (**14.00 ms**) | `X25519MLKEM768` (**9.00 ms**) | **0** (`4,194,304 -> 4,194,304 B`) | Yes (`webPageWsOpened == false`) |
+
+- **End-to-end checks in both browsers:**
+  - Loaded `osm_wasm_bridge_bg.wasm` inside the MV3 extension background worker
+    under `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'`.
+  - Generated an Ed25519 transport identity via Web Crypto
+    `crypto.getRandomValues`, completed `X25519MLKEM768` pinned mTLS 1.3 to
+    `osm-relay --ws-listen`, authenticated `Register` / `Registered`, verified
+    encrypted `Ping` / `Pong`, and dialed unmodified native `osm-peer` by pin.
+  - Bridged `JOIN` (`b'J' || ticket || b'P' || ClientHello`) through `osm-relay`
+    to `osm-peer`, verified `negotiated_kx_group == "X25519MLKEM768"` and exact
+    `peer_pin == inviter_transport_pin`, sent an encrypted TLS 1.3 application
+    probe frame, and confirmed clean `close_notify` teardown with zero TLS
+    decryption or authentication alerts.
+  - Verified a regular `http://127.0.0.1` web page tab in the same browser
+    cannot open a WebSocket to `osm-relay` (`403 Forbidden`).
+
 ## Not done
 
-- **M4 (headless Chromium & Firefox E2E):** not yet built or run.
-- `deploy/fly/fly.toml` and `deploy/fly/Dockerfile` are intentionally unchanged
-  until M4 E2E passes.
+- All four spike milestones (M1–M4) passed their Go/No-Go gates.
+- `deploy/fly/fly.toml` and `deploy/fly/Dockerfile` are not yet updated for
+  production `--ws-listen` rollout.
+- Track 1 (phone-backed thin extension over `b'B'`) and Track 2 (opt-in
+  hardened standalone extension) are not yet implemented.
 - Nothing in `docs/formats.md`, `docs/threat-model.md`, or
   `docs/implementation-status.md` has been updated yet.
