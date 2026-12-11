@@ -81,18 +81,31 @@ for (const size of SIZES) {
   });
 }
 
-/** Each dialog, as the owner opens it. */
+/** Focused modal dialogs, as the owner opens each one. */
 const DIALOGS = [
   ["the generator", "", (page) => page.getByRole("button", { name: /Generator/ }).click()],
+  ["an item's history", "", async (page) => {
+    await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
+    await page.getByRole("button", { name: /^History/ }).click();
+  }],
+  ["the held changes", "?held", (page) => page.locator(".held-banner").getByRole("button", { name: "Review" }).click()],
+  ["an item's versions in conflict", "?conflict", async (page) => {
+    await page.locator(".entry-row", { hasText: "GitHub" }).click();
+    await page.locator(".detail-column").getByRole("button", { name: "Review versions" }).click();
+  }],
+];
+
+/** Inline item editors inside `.detail-column`. */
+const INLINE_EDITORS = [
   ["a new item", "", (page) => page.getByRole("button", { name: /New item/ }).click()],
   ["an item's editor", "", async (page) => {
     await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
     await page.getByRole("button", { name: /Edit$/ }).click();
   }],
-  ["an item's history", "", async (page) => {
-    await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
-    await page.getByRole("button", { name: /^History/ }).click();
-  }],
+];
+
+/** Spacious dedicated workspace views inside `.content-pane`. */
+const WORKSPACE_VIEWS = [
   ["recently deleted", "", (page) => page.getByRole("button", { name: /Recently deleted/ }).click()],
   ["the settings", "", (page) => page.getByRole("button", { name: /Settings/ }).click()],
   ["an import's summary", "", async (page) => {
@@ -108,16 +121,11 @@ const DIALOGS = [
     await page.getByTitle("Export").click();
     await page.getByLabel("Export vault as FIDO CXF").waitFor();
   }],
-  ["the held changes", "?held", (page) => page.locator(".held-banner").getByRole("button", { name: "Review" }).click()],
   ["the devices", "?devices", (page) => page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click()],
-  ["an item's versions in conflict", "?conflict", async (page) => {
-    await page.locator(".entry-row", { hasText: "GitHub" }).click();
-    await page.locator(".detail-column").getByRole("button", { name: "Review versions" }).click();
-  }],
 ];
 
 for (const size of SIZES) {
-  test(`at ${size.width}×${size.height}, every dialog fits the window`, async () => {
+  test(`at ${size.width}×${size.height}, every dialog, inline editor, and workspace view fits the window`, async () => {
     for (const [name, query, openDialog] of DIALOGS) {
       const { page, errors } = await window.open(query, size);
       await openDialog(page);
@@ -128,6 +136,38 @@ for (const size of SIZES) {
       assert.equal(await scrollsSideways(page), false, `${name}: the page scrolls sideways`);
       await dialog.getByRole("button", { name: "Close" }).click();
       await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(errors, [], name);
+      await page.close();
+    }
+
+    for (const [name, query, openEditor] of INLINE_EDITORS) {
+      const { page, errors } = await window.open(query, size);
+      await openEditor(page);
+      const editor = page.locator(".inline-editor");
+      await editor.waitFor();
+      const drawn = await edges(editor);
+      const list = await edges(page.locator(".list-column"));
+      assert.ok(drawn.left >= list.right, `${name}: overlaps list column (${drawn.left} < ${list.right})`);
+      assert.ok(drawn.right <= size.width, `${name}: overflows right edge (${drawn.right} > ${size.width})`);
+      assert.equal(await scrollsSideways(page), false, `${name}: the page scrolls sideways`);
+      await editor.getByRole("button", { name: "Close" }).click();
+      await editor.waitFor({ state: "detached" });
+      assert.deepEqual(errors, [], name);
+      await page.close();
+    }
+
+    for (const [name, query, openView] of WORKSPACE_VIEWS) {
+      const { page, errors } = await window.open(query, size);
+      await openView(page);
+      const view = page.locator(".workspace-view");
+      await view.waitFor();
+      const drawn = await edges(view);
+      const sidebar = await edges(page.locator(".sidebar"));
+      assert.ok(drawn.left >= sidebar.right && drawn.top >= 0 && drawn.right <= size.width && drawn.bottom <= size.height, `${name}: outside the workspace bounds`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight), false, `${name}: the page scrolls vertically`);
+      assert.equal(await scrollsSideways(page), false, `${name}: the page scrolls sideways`);
+      await view.getByRole("button", { name: "Close" }).click();
+      await view.waitFor({ state: "detached" });
       assert.deepEqual(errors, [], name);
       await page.close();
     }

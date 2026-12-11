@@ -26,25 +26,27 @@ test("Settings switches between English and Korean, persists across reload, and 
   const { page, errors } = await window.open("", SMALLEST_SIZE);
   assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
   await page.getByRole("button", { name: /Settings/ }).click();
-  const dialog = page.locator(".generator-modal");
-  await dialog.waitFor();
-  await dialog.getByLabel("Language").selectOption("ko");
+  const settings = page.locator(".workspace-view[data-view='settings']");
+  await settings.waitFor();
+  await settings.getByLabel("Language").selectOption("ko");
 
   assert.equal(await page.evaluate(() => document.documentElement.lang), "ko");
-  await dialog.getByRole("heading", { name: "이 컴퓨터 설정" }).waitFor();
-  const drawnSettings = await edges(dialog);
-  assert.ok(drawnSettings.left >= 0 && drawnSettings.top >= 0 && drawnSettings.right <= SMALLEST_SIZE.width && drawnSettings.bottom <= SMALLEST_SIZE.height, "Korean Settings dialog outside window");
+  await settings.getByRole("heading", { name: "이 컴퓨터 설정" }).waitFor();
+  const drawnSettings = await edges(settings);
+  assert.ok(drawnSettings.left >= 0 && drawnSettings.top >= 0 && drawnSettings.right <= SMALLEST_SIZE.width && drawnSettings.bottom <= SMALLEST_SIZE.height, "Korean Settings view outside window");
   assert.equal(await scrollsSideways(page), false, "Korean Settings scrolls sideways");
-  await dialog.getByRole("button", { name: "닫기" }).click();
-  await dialog.waitFor({ state: "detached" });
+  await settings.getByRole("button", { name: "닫기" }).click();
+  await settings.waitFor({ state: "detached" });
 
   await page.getByRole("button", { name: /모든 항목/ }).waitFor();
   await page.getByRole("button", { name: /새 항목/ }).click();
-  await dialog.getByRole("heading", { name: "새 항목 만들기" }).waitFor();
-  assert.equal(await scrollsSideways(page), false, "Korean New item dialog scrolls sideways");
-  await dialog.getByRole("button", { name: "닫기" }).click();
-  await dialog.waitFor({ state: "detached" });
+  const inlineEditor = page.locator(".inline-editor");
+  await inlineEditor.getByRole("heading", { name: "새 항목 만들기" }).waitFor();
+  assert.equal(await scrollsSideways(page), false, "Korean New item inline editor scrolls sideways");
+  await inlineEditor.getByRole("button", { name: "닫기" }).click();
+  await inlineEditor.waitFor({ state: "detached" });
 
+  const dialog = page.locator(".generator-modal");
   await page.getByRole("button", { name: /생성기/ }).click();
   await dialog.getByRole("heading", { name: "비밀번호 생성기" }).waitFor();
   assert.equal(await scrollsSideways(page), false, "Korean Generator dialog scrolls sideways");
@@ -56,9 +58,10 @@ test("Settings switches between English and Korean, persists across reload, and 
   await page.locator(".entry-row").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.lang), "ko");
   await page.getByRole("button", { name: /설정/ }).click();
-  await dialog.getByLabel("언어").selectOption("en");
+  await settings.waitFor();
+  await settings.getByLabel("언어").selectOption("en");
   assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
-  await dialog.getByRole("heading", { name: "On this computer" }).waitFor();
+  await settings.getByRole("heading", { name: "On this computer" }).waitFor();
   assert.deepEqual(errors, []);
   await page.close();
 });

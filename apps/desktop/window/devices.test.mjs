@@ -18,7 +18,7 @@ const toast = (page) => page.locator(".toast");
 
 async function openDevices(page) {
   await page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click();
-  const panel = page.locator(".generator-modal", { hasText: "Devices and sync" });
+  const panel = page.locator(".workspace-view[data-view='devices']");
   await panel.waitFor();
   return panel;
 }

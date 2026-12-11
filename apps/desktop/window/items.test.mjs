@@ -301,7 +301,7 @@ test("an import says what it would add, and adds it only when asked", async () =
   await summary.getByText("2 items to add: 2 logins").waitFor();
   await summary.getByText(/1 of them looks like an item you already have/).waitFor();
   await summary.getByText("1 entry was skipped").waitFor();
-  assert.equal((await titles(page)).length, 6);
+  assert.equal(await page.locator(".nav-item", { hasText: "All items" }).locator(".nav-count").textContent(), "6");
   await page.getByRole("button", { name: "Add 2 items" }).click();
   await page.locator(".entry-row", { hasText: "Sample import two" }).waitFor();
   assert.equal((await titles(page)).length, 8);
@@ -932,7 +932,7 @@ test("an identity's fill lists requested non-secret fields and sends the identit
   assert.equal(asked, "Full name, email, address line 1, city, and postal code go to https://shop.example.");
   const fillButton = dialog.getByRole("button", { name: "Fill Home address" });
   await page.waitForFunction(() => {
-    const button = document.querySelector(".entry-editor .generate-button");
+    const button = document.querySelector('[role="dialog"] .generate-button');
     return Boolean(button && !button.hasAttribute("disabled"));
   });
   await fillButton.click();

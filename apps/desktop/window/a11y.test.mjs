@@ -114,7 +114,7 @@ async function auditContrast(page, context) {
         }
         cur = cur.parentElement;
       }
-      let out = [20, 19, 17, 1]; // #141311 app root canvas
+      let out = parseRgba(getComputedStyle(document.documentElement).backgroundColor) ?? [250, 247, 240, 1];
       for (let i = layers.length - 1; i >= 0; i -= 1) {
         out = composite(layers[i], out);
       }
@@ -263,20 +263,20 @@ test("keyboard navigation moves across vault items and focus-visible draws a foc
 });
 
 test("modal dialogs expose WAI-ARIA attributes, trap Tab focus, dismiss on Escape, and restore focus", async () => {
-  const { page, errors } = await window.open("?devices", FIRST_SIZE);
+  const { page, errors } = await window.open("?conflict&held", FIRST_SIZE);
 
   const cases = [
     ["Generator", () => page.getByRole("button", { name: /Generator/ })],
-    ["New item", () => page.getByRole("button", { name: /New item/ })],
-    ["Settings", () => page.getByRole("button", { name: /Settings/ })],
-    ["Import", () => page.getByTitle("Import")],
-    ["Export", () => page.getByTitle("Export")],
-    ["Recently deleted", () => page.getByRole("button", { name: /Recently deleted/ })],
-    ["Devices", () => page.locator(".footer-bar").getByRole("button", { name: /Devices/ })],
+    ["Item history", () => page.getByRole("button", { name: /^History/ })],
+    ["Held changes", () => page.locator(".held-banner").getByRole("button", { name: "Review" })],
+    ["Conflict review", async () => {
+      await page.locator(".entry-row", { hasText: "GitHub" }).click();
+      return page.locator(".detail-column").getByRole("button", { name: "Review versions" });
+    }],
   ];
 
   for (const [name, getTrigger] of cases) {
-    const trigger = getTrigger();
+    const trigger = await getTrigger();
     await trigger.focus();
     await page.keyboard.press("Enter");
 
@@ -320,47 +320,120 @@ test("modal dialogs expose WAI-ARIA attributes, trap Tab focus, dismiss on Escap
   assert.deepEqual(errors, []);
 });
 
-test("visible interactive controls have accessible names and text meets WCAG 2.1 AA contrast across states", async () => {
-  const { page, errors } = await window.open("?conflict&held", FIRST_SIZE);
+test("workspace views and inline editor expose accessible headings, dismiss on Escape, and restore focus", async () => {
+  const { page, errors } = await window.open("?devices", FIRST_SIZE);
 
-  // Unlocked workspace + detail pane
-  await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
-  await auditAccessibleNames(page, "unlocked workspace");
-  await auditContrast(page, "unlocked workspace");
+  const views = [
+    ["Settings", ".workspace-view[data-view='settings']", () => page.getByRole("button", { name: /Settings/ })],
+    ["Devices", ".workspace-view[data-view='devices']", () => page.locator(".footer-bar").getByRole("button", { name: /Devices/ })],
+    ["Recently deleted", ".workspace-view[data-view='deleted']", () => page.getByRole("button", { name: /Recently deleted/ })],
+    ["Import", ".workspace-view[data-view='import']", () => page.getByTitle("Import")],
+    ["Export", ".workspace-view[data-view='export']", () => page.getByTitle("Export")],
+    ["New item inline editor", ".inline-editor", () => page.getByRole("button", { name: /New item/ })],
+  ];
 
-  // Conflict banner detail view
-  await page.locator(".entry-row", { hasText: "GitHub" }).click();
-  await auditContrast(page, "conflict item detail");
+  for (const [name, selector, getTrigger] of views) {
+    const trigger = getTrigger();
+    await trigger.focus();
+    await page.keyboard.press("Enter");
 
-  // Generator dialog
-  await page.getByRole("button", { name: /Generator/ }).click();
-  await page.locator(".generator-modal").waitFor();
-  await auditAccessibleNames(page, "generator dialog");
-  await auditContrast(page, "generator dialog");
-  await page.keyboard.press("Escape");
-  await page.locator(".generator-modal").waitFor({ state: "detached" });
+    const panel = page.locator(selector);
+    await panel.waitFor();
+    const hasHeading = await panel.evaluate((el) => {
+      const labelledBy = el.getAttribute("aria-labelledby");
+      return Boolean(labelledBy && document.getElementById(labelledBy)?.textContent?.trim());
+    });
+    assert.equal(hasHeading, true, `${name}: section must be labelled by its heading`);
 
-  // New item editor dialog
-  await page.getByRole("button", { name: /New item/ }).click();
-  await page.locator(".generator-modal").waitFor();
-  await auditAccessibleNames(page, "new item dialog");
-  await auditContrast(page, "new item dialog");
-  await page.keyboard.press("Escape");
-  await page.locator(".generator-modal").waitFor({ state: "detached" });
+    const focusedInside = await panel.evaluate((el) => el.contains(document.activeElement));
+    assert.equal(focusedInside, true, `${name}: focus did not move into panel`);
 
-  // Settings dialog
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    const restored = await trigger.evaluate((el) => el === document.activeElement);
+    assert.equal(restored, true, `${name}: focus was not restored to trigger after Escape`);
+  }
+
+  assert.deepEqual(errors, []);
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`visible interactive controls have accessible names and meet WCAG 2.1 AA contrast across states (${theme} theme)`, async () => {
+    const { page, errors } = await window.open(`?conflict&held&devices&theme=${theme}`, FIRST_SIZE);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+
+    // Unlocked workspace + detail pane
+    await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
+    await auditAccessibleNames(page, `${theme} unlocked workspace`);
+    await auditContrast(page, `${theme} unlocked workspace`);
+
+    // Conflict banner detail view
+    await page.locator(".entry-row", { hasText: "GitHub" }).click();
+    await auditContrast(page, `${theme} conflict item detail`);
+
+    // Generator dialog
+    await page.getByRole("button", { name: /Generator/ }).click();
+    await page.locator(".generator-modal").waitFor();
+    await auditAccessibleNames(page, `${theme} generator dialog`);
+    await auditContrast(page, `${theme} generator dialog`);
+    await page.keyboard.press("Escape");
+    await page.locator(".generator-modal").waitFor({ state: "detached" });
+
+    // Inline new item editor
+    await page.getByRole("button", { name: /New item/ }).click();
+    await page.locator(".inline-editor").waitFor();
+    await auditAccessibleNames(page, `${theme} inline new item editor`);
+    await auditContrast(page, `${theme} inline new item editor`);
+    await page.keyboard.press("Escape");
+    await page.locator(".inline-editor").waitFor({ state: "detached" });
+
+    // Settings workspace view
+    await page.getByRole("button", { name: /Settings/ }).click();
+    await page.locator(".workspace-view[data-view='settings']").waitFor();
+    await auditAccessibleNames(page, `${theme} settings view`);
+    await auditContrast(page, `${theme} settings view`);
+    await page.keyboard.press("Escape");
+    await page.locator(".workspace-view[data-view='settings']").waitFor({ state: "detached" });
+
+    // Devices workspace view
+    await page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click();
+    await page.locator(".workspace-view[data-view='devices']").waitFor();
+    await auditAccessibleNames(page, `${theme} devices view`);
+    await auditContrast(page, `${theme} devices view`);
+    await page.keyboard.press("Escape");
+    await page.locator(".workspace-view[data-view='devices']").waitFor({ state: "detached" });
+
+    // Locked screen
+    await page.getByTitle("Lock vault").click();
+    await page.getByLabel("Vault password").waitFor();
+    await auditAccessibleNames(page, `${theme} locked screen`);
+    await auditContrast(page, `${theme} locked screen`);
+
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("theme selector switches Warm Paper and Warm Obsidian, persists across reload, and works while locked", async () => {
+  const { page, errors } = await window.open("?theme=light", FIRST_SIZE);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
+
+  // Switch to Dark via Settings and verify persistence across reload.
   await page.getByRole("button", { name: /Settings/ }).click();
-  await page.locator(".generator-modal").waitFor();
-  await auditAccessibleNames(page, "settings dialog");
-  await auditContrast(page, "settings dialog");
-  await page.keyboard.press("Escape");
-  await page.locator(".generator-modal").waitFor({ state: "detached" });
+  const settings = page.locator(".workspace-view[data-view='settings']");
+  await settings.waitFor();
+  await settings.getByLabel("Theme").selectOption("dark");
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
 
-  // Locked screen
+  await page.reload();
+  await page.locator(".entry-row").first().waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
+
+  // Lock vault and switch back to Light directly from the topbar theme button.
   await page.getByTitle("Lock vault").click();
   await page.getByLabel("Vault password").waitFor();
-  await auditAccessibleNames(page, "locked screen");
-  await auditContrast(page, "locked screen");
+  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
+  await page.getByRole("button", { name: "Switch to dark theme" }).waitFor();
 
   assert.deepEqual(errors, []);
 });

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, ArrowDownToLine, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Moon, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
 import { getActiveLocale, tStatic, useI18n, type LocalePreference } from "./i18n";
 import { ModalDialog } from "./ModalDialog";
+import { useTheme, type ThemePreference } from "./theme";
+import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
 import type { ArchivedItem, ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
 
@@ -62,6 +64,7 @@ function inFilter(entry: VaultEntry, filter: Filter, attention: ReadonlyMap<stri
   }
 }
 type EditorState = { mode: "create" } | { mode: "edit"; detail: EntryDetail };
+type WorkspaceView = "settings" | "devices" | "deleted" | "backup" | "archives" | "browser" | "import" | "export";
 type ReviewState = { id: string; title: string; versions: VersionSummary[] };
 /** An invitation waiting for the other device, for one that votes or not. */
 type InviteState = { code: string; votes: boolean; away?: boolean; qr: InviteQr; sas?: string };
@@ -85,6 +88,7 @@ const ACTIVITY_REPORTED_EVERY_MS = 10_000;
 
 function App() {
   const { locale, preference, setPreference, t } = useI18n();
+  const { theme, preference: themePreference, setPreference: setThemePreference, toggleTheme } = useTheme();
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [locked, setLocked] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<"missing" | "locked" | "unlocked">("unlocked");
@@ -105,14 +109,13 @@ function App() {
   const [health, setHealth] = useState<PasswordHealth | null>(null);
   const [sync, setSync] = useState<SyncStatus>({ state: "local", devices: 0, pending: 0, replaced: [] });
   const [devices, setDevices] = useState<DevicesInfo>({ setup: "none", members: [], epoch: 0, quorum: 0 });
-  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [activeView, setActiveView] = useState<WorkspaceView | null>(null);
   const [invite, setInvite] = useState<InviteState | null>(null);
   const [joining, setJoining] = useState(false);
   // The empty-vault screen restores a backup; the lock screen sets a new
   // password with the recovery key.
   const [restoring, setRestoring] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [backupOpen, setBackupOpen] = useState(false);
   // Why the vault file here cannot be opened, when one is here and cannot.
   const [vaultProblem, setVaultProblem] = useState<string | null>(null);
   const [recoveryOn, setRecoveryOn] = useState(true);
@@ -122,11 +125,6 @@ function App() {
   const [review, setReview] = useState<ReviewState | null>(null);
   const [held, setHeld] = useState<HeldChange[]>([]);
   const [heldOpen, setHeldOpen] = useState(false);
-  const [archivesOpen, setArchivesOpen] = useState(false);
-  const [browserOpen, setBrowserOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   // An item's history, while it is open.
   const [history, setHistory] = useState<{ id: string; title: string; versions: HistoryEntry[] } | null>(null);
   // The items deleted, while that list is open.
@@ -164,6 +162,9 @@ function App() {
   const pairing = Boolean(invite) || rejoining;
   const pairingRef = useRef(pairing);
   const searchRef = useRef<HTMLInputElement>(null);
+  const importBtnRef = useRef<HTMLButtonElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<"import" | "export" | null>(null);
 
   useEffect(() => {
     void bridge.vaultProblem().then(setVaultProblem).catch(() => {});
@@ -259,9 +260,20 @@ function App() {
     setRejoining(false);
     return true;
   }
+  function switchView(next: WorkspaceView | null, restoreTo?: "import" | "export") {
+    pendingFocusRef.current = next === null ? (restoreTo ?? null) : null;
+    setActiveView((current) => {
+      if (current === "archives" && next !== "archives") void bridge.closeArchive().catch(() => {});
+      if (current === "import" && next !== "import") void bridge.cancelImport().catch(() => {});
+      if (current === "deleted" && next !== "deleted") setDeleted(null);
+      return next;
+    });
+  }
   function showLocked() {
-    setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false); setArchivesOpen(false); setImportOpen(false); setExportOpen(false); setShown(null); setHistory(null); setDeleted(null);
-    setGeneratorOpen(false); setDevicesOpen(false); setBackupOpen(false); setBrowserOpen(false); setSettingsOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
+    switchView(null);
+    setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false);
+    setShown(null); setHistory(null); setDeleted(null);
+    setGeneratorOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
   function showIdleLocked() {
@@ -332,17 +344,33 @@ function App() {
   useEffect(() => { pairingRef.current = pairing; }, [pairing]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n" && !locked) { event.preventDefault(); setEditor({ mode: "create" }); }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !locked) { event.preventDefault(); searchRef.current?.focus(); }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n" && !locked) {
+        event.preventDefault();
+        switchView(null);
+        setEditor({ mode: "create" });
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !locked) {
+        event.preventDefault();
+        switchView(null);
+        window.requestAnimationFrame(() => searchRef.current?.focus());
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [locked]);
   useEffect(() => {
-    if (!devicesOpen) return;
+    if (activeView !== null) return;
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target === "import") importBtnRef.current?.focus({ preventScroll: true });
+    else if (target === "export") exportBtnRef.current?.focus({ preventScroll: true });
+  }, [activeView]);
+  useEffect(() => {
+    if (activeView !== "devices" && activeView !== "backup") return;
     void bridge.recoveryStatus().then(setRecoveryOn).catch(() => {});
-    void bridge.devices().then(setDevices).catch(() => {});
-  }, [devicesOpen, locked]);
+    if (activeView === "devices") void bridge.devices().then(setDevices).catch(() => {});
+  }, [activeView, locked]);
   // Held changes are read with the vault. A sync can add to them, and a
   // decision made on another device settles them here; both reload the list.
   // The preview has some only when its address asks.
@@ -434,6 +462,7 @@ function App() {
   async function openDeleted() {
     try {
       setDeleted(await bridge.deletedEntries());
+      switchView("deleted");
     } catch (error) {
       setNotice(commandMessage(error, t("The deleted items could not be read")));
     }
@@ -447,6 +476,7 @@ function App() {
       setSelected(restored.id);
       setHistory(null);
       setDeleted(null);
+      switchView(null);
       setNotice(t("{what} · on all your devices at the next sync", { what }));
     } catch (error) {
       setNotice(commandMessage(error, t("It could not be restored")));
@@ -519,14 +549,13 @@ function App() {
   }
 
   async function imported(added: number) {
-    setImportOpen(false);
+    setActiveView(null);
     setEntries(await bridge.listEntries().catch(() => entries));
     setNotice(added === 1 ? t("{count} item imported", { count: added }) : t("{count} items imported", { count: added }));
   }
 
   function closeImport() {
-    setImportOpen(false);
-    void bridge.cancelImport().catch(() => {});
+    switchView(null, "import");
   }
 
   async function openReview() {
@@ -702,7 +731,7 @@ function App() {
     setEntries(await bridge.listEntries());
     setLocked(false);
     setVaultStatus("unlocked");
-    setDevicesOpen(false);
+    switchView(null);
     setRecoveryKey(recoveryKey);
     setNotice(summary);
   }
@@ -748,7 +777,7 @@ function App() {
       setLocked(true);
       setVaultStatus("missing");
       setJoining(true);
-      setDevicesOpen(false);
+      switchView(null);
       setDevices(await bridge.devices());
       setNotice(t("This device was reset · its old copy is in an archive folder · join again with an invitation"));
     } catch (error) {
@@ -1024,6 +1053,27 @@ function App() {
   }
 
   const filterLabel = t(filter);
+  const effectiveView: WorkspaceView | null = activeView && (!locked || activeView === "settings" || activeView === "devices" || activeView === "archives" || activeView === "browser")
+    ? activeView
+    : null;
+  const breadcrumbLabel = effectiveView === "settings"
+    ? t("Settings")
+    : effectiveView === "devices"
+      ? t("Devices and sync")
+      : effectiveView === "deleted"
+        ? t("Recently deleted")
+        : effectiveView === "backup"
+          ? t("Back up")
+          : effectiveView === "archives"
+            ? t("Archive")
+            : effectiveView === "browser"
+              ? t("Browser")
+              : effectiveView === "import"
+                ? t("Import")
+                : effectiveView === "export"
+                  ? t("Export")
+                  : filterLabel;
+  const themeToggleLabel = theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme");
 
   function onEntryKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
     let next = -1;
@@ -1033,6 +1083,7 @@ function App() {
     else if (event.key === "End") next = visible.length - 1;
     if (next === -1 || next === index) return;
     event.preventDefault();
+    setEditor(null);
     setSelected(visible[next].id);
     const list = event.currentTarget.parentElement;
     const buttons = list?.querySelectorAll<HTMLButtonElement>(".entry-row");
@@ -1045,47 +1096,88 @@ function App() {
       <aside className="sidebar" aria-label={t("Vault navigation")}>
         <div className="brand"><div className="brand-mark" aria-hidden="true"><BrandMark size={27} /></div><span>open secret</span><span className="brand-dot" aria-hidden="true">·</span></div>
         <div className="vault-chip"><div className="vault-emblem" aria-hidden="true"><ShieldCheck size={16} /></div><div><strong>{t("Personal vault")}</strong><span>{previewMode ? t("Development preview · local only") : sync.state === "removed" ? t("Removed from this vault") : sync.devices > 0 ? t("Owner device · {count} devices", { count: sync.devices + 1 }) : t("Owner device · local only")}</span></div></div>
-        <button className="new-item" onClick={() => { if (!locked) setEditor({ mode: "create" }); }} disabled={locked}><Plus size={17} aria-hidden="true" /> {t("New item")} <span aria-hidden="true">⌘ N</span></button>
+        <button className="new-item" onClick={() => { if (!locked) { switchView(null); setEditor({ mode: "create" }); } }} disabled={locked}><Plus size={17} aria-hidden="true" /> {t("New item")} <span aria-hidden="true">⌘ N</span></button>
         <nav className="nav-list" aria-label={t("Vault filters")}>
           <p className="nav-caption">{t("YOUR VAULT")} <span>{entries.length}</span></p>
-          {filters.map((item) => <button key={item} className={`nav-item ${filter === item ? "active" : ""}`} aria-current={filter === item ? "page" : undefined} onClick={() => setFilter(item)}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{entries.filter((entry) => inFilter(entry, item, attention)).length}</span></button>)}
+          {filters.map((item) => <button key={item} className={`nav-item ${!effectiveView && filter === item ? "active" : ""}`} aria-current={!effectiveView && filter === item ? "page" : undefined} onClick={() => { switchView(null); setEditor(null); setFilter(item); }}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{entries.filter((entry) => inFilter(entry, item, attention)).length}</span></button>)}
         </nav>
-        <div className="sidebar-bottom"><button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button><button className="utility" onClick={() => setArchivesOpen(true)} disabled={previewMode}><Archive size={16} aria-hidden="true" /> {t("Archive")}</button><button className="utility" onClick={() => setBackupOpen(true)} disabled={previewMode || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button><button className="utility" onClick={() => setBrowserOpen(true)} disabled={previewMode}><Globe size={16} aria-hidden="true" /> {t("Browser")}</button><button className="utility" onClick={() => void openDeleted()} disabled={locked}><Trash2 size={16} aria-hidden="true" /> {t("Recently deleted")}</button><button className="utility" onClick={() => setSettingsOpen(true)}><SettingsIcon size={16} aria-hidden="true" /> {t("Settings")}</button><button className="device-card" onClick={() => setDevicesOpen(true)} disabled={devicesUnavailable}><div className="device-icon" aria-hidden="true"><Fingerprint size={18} /></div><div><strong>{t("This device")}</strong><span>{previewMode ? t("Preview data only") : sync.state === "removed" ? t("Removed · tap for details") : sync.devices > 0 ? (sync.devices === 1 ? t("Syncs with {count} other device", { count: sync.devices }) : t("Syncs with {count} other devices", { count: sync.devices })) : t("Only device · tap to add one")}</span></div><span className={`online-dot ${sync.state === "synced" || sync.state === "idle" ? "" : "offline-dot"}`} aria-hidden="true" /></button></div>
+        <div className="sidebar-bottom">
+          <button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button>
+          <button className={`utility ${effectiveView === "archives" ? "active" : ""}`} aria-current={effectiveView === "archives" ? "page" : undefined} onClick={() => switchView("archives")} disabled={previewMode}><Archive size={16} aria-hidden="true" /> {t("Archive")}</button>
+          <button className={`utility ${effectiveView === "backup" ? "active" : ""}`} aria-current={effectiveView === "backup" ? "page" : undefined} onClick={() => switchView("backup")} disabled={previewMode || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button>
+          <button className={`utility ${effectiveView === "browser" ? "active" : ""}`} aria-current={effectiveView === "browser" ? "page" : undefined} onClick={() => switchView("browser")} disabled={previewMode}><Globe size={16} aria-hidden="true" /> {t("Browser")}</button>
+          <button className={`utility ${effectiveView === "deleted" ? "active" : ""}`} aria-current={effectiveView === "deleted" ? "page" : undefined} onClick={() => void openDeleted()} disabled={locked}><Trash2 size={16} aria-hidden="true" /> {t("Recently deleted")}</button>
+          <button className={`utility ${effectiveView === "settings" ? "active" : ""}`} aria-current={effectiveView === "settings" ? "page" : undefined} onClick={() => switchView("settings")}><SettingsIcon size={16} aria-hidden="true" /> {t("Settings")}</button>
+          <button className={`device-card ${effectiveView === "devices" ? "active" : ""}`} aria-current={effectiveView === "devices" ? "page" : undefined} onClick={() => switchView("devices")} disabled={devicesUnavailable}><div className="device-icon" aria-hidden="true"><Fingerprint size={18} /></div><div><strong>{t("This device")}</strong><span>{previewMode ? t("Preview data only") : sync.state === "removed" ? t("Removed · tap for details") : sync.devices > 0 ? (sync.devices === 1 ? t("Syncs with {count} other device", { count: sync.devices }) : t("Syncs with {count} other devices", { count: sync.devices })) : t("Only device · tap to add one")}</span></div><span className={`online-dot ${sync.state === "synced" || sync.state === "idle" ? "" : "offline-dot"}`} aria-hidden="true" /></button>
+        </div>
       </aside>
 
       <main id="main-content" className="content-pane" tabIndex={-1}>
-        <header className="topbar"><nav className="breadcrumbs" aria-label={t("Breadcrumb")}><span>{t("Personal vault")}</span><ChevronRight size={15} aria-hidden="true" /><strong>{filterLabel}</strong></nav><div className="top-actions"><button className={`sync-status ${syncLabel(sync).tone}`} onClick={() => setDevicesOpen(true)} disabled={devicesUnavailable} title={sync.message ?? undefined}><span className="status-dot" aria-hidden="true" />{syncLabel(sync).text}</button><button className="icon-button" title={t("Lock vault")} aria-label={t("Lock vault")} onClick={lock}><LockKeyhole size={18} aria-hidden="true" /></button></div></header>
+        <header className="topbar">
+          <nav className="breadcrumbs" aria-label={t("Breadcrumb")}><span>{t("Personal vault")}</span><ChevronRight size={15} aria-hidden="true" /><strong>{breadcrumbLabel}</strong></nav>
+          <div className="top-actions">
+            <button className={`sync-status ${syncLabel(sync).tone}`} onClick={() => switchView("devices")} disabled={devicesUnavailable} title={sync.message ?? undefined}><span className="status-dot" aria-hidden="true" />{syncLabel(sync).text}</button>
+            <button className="icon-button" title={themeToggleLabel} aria-label={themeToggleLabel} onClick={toggleTheme}>{theme === "dark" ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}</button>
+            <button className="icon-button" title={t("Lock vault")} aria-label={t("Lock vault")} onClick={lock}><LockKeyhole size={18} aria-hidden="true" /></button>
+          </div>
+        </header>
+        {effectiveView === "settings" ? (
+          <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : effectiveView === "devices" ? (
+          <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            {!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}
+            <DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRotateKey={() => void rotateVaultKey()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { switchView(null); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} />
+          </WorkspacePanel>
+        ) : effectiveView === "deleted" && deleted && !locked ? (
+          <WorkspacePanel key="deleted" view="deleted" eyebrow={t("DELETED")} title={t("Recently deleted")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            <DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, t("{title} restored", { title: item.title }))} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} />
+          </WorkspacePanel>
+        ) : effectiveView === "backup" && !locked ? (
+          <WorkspacePanel key="backup" view="backup" eyebrow={t("BACKUP")} title={t("Back up this vault")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            <BackupPanel recoveryOn={recoveryOn} onOpenDevices={() => switchView("devices")} onSaved={loadBackupAge} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : effectiveView === "archives" ? (
+          <WorkspacePanel key="archives" view="archives" eyebrow={t("ARCHIVE")} title={t("Copies put away on this device")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            <ArchivesPanel canCopy={!locked} onCopied={() => { void bridge.listEntries().then(setEntries).catch(() => {}); }} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : effectiveView === "browser" ? (
+          <WorkspacePanel key="browser" view="browser" eyebrow={t("BROWSER")} title={t("Filling into a browser")} closeLabel={t("Close")} onClose={() => switchView(null)}>
+            <BrowserPanel locked={locked} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : effectiveView === "import" && !locked ? (
+          <WorkspacePanel key="import" view="import" eyebrow={t("IMPORT")} title={t("Bring in logins from another app")} closeLabel={t("Close")} onClose={closeImport}>
+            <ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : effectiveView === "export" && !locked ? (
+          <WorkspacePanel key="export" view="export" eyebrow={t("EXPORT")} title={t("Export as FIDO CXF")} closeLabel={t("Close")} onClose={() => switchView(null, "export")}>
+            <ExportPanel onOpenBackup={previewMode ? undefined : () => switchView("backup")} onNotice={setNotice} />
+          </WorkspacePanel>
+        ) : (
         <div className="workspace">
           <div className="list-column">
-            <div className="list-heading"><div><p className="eyebrow">{locale === "en" ? filterLabel.toUpperCase() : filterLabel}</p><h1>{visible.length} <span>{t("items")}</span></h1></div><div className="list-heading-actions"><button className="icon-button bordered" title={t("Import")} aria-label={t("Import")} onClick={() => setImportOpen(true)} disabled={locked}><ArrowDownToLine size={17} aria-hidden="true" /></button><button className="icon-button bordered" title={t("Export")} aria-label={t("Export")} onClick={() => setExportOpen(true)} disabled={locked}><ArrowUpFromLine size={17} aria-hidden="true" /></button></div></div>
-            {!locked && backupAge?.due && <div className="backup-reminder" role="status"><HardDriveDownload size={13} aria-hidden="true" /><span>{backupAge.days === null ? t("No backup of this vault yet") : t("Last backup {days} days ago, from {where}", { days: backupAge.days, where: backupAge.device ? t("device {device}", { device: backupAge.device }) : t("this computer") })}</span><button onClick={() => setBackupOpen(true)} disabled={previewMode}>{t("Back up")}</button></div>}
+            <div className="list-heading"><div><p className="eyebrow">{locale === "en" ? filterLabel.toUpperCase() : filterLabel}</p><h1>{visible.length} <span>{t("items")}</span></h1></div><div className="list-heading-actions"><button ref={importBtnRef} className="icon-button bordered" title={t("Import")} aria-label={t("Import")} onClick={() => switchView("import")} disabled={locked}><ArrowDownToLine size={17} aria-hidden="true" /></button><button ref={exportBtnRef} className="icon-button bordered" title={t("Export")} aria-label={t("Export")} onClick={() => switchView("export")} disabled={locked}><ArrowUpFromLine size={17} aria-hidden="true" /></button></div></div>
+            {!locked && backupAge?.due && <div className="backup-reminder" role="status"><HardDriveDownload size={13} aria-hidden="true" /><span>{backupAge.days === null ? t("No backup of this vault yet") : t("Last backup {days} days ago, from {where}", { days: backupAge.days, where: backupAge.device ? t("device {device}", { device: backupAge.device }) : t("this computer") })}</span><button onClick={() => switchView("backup")} disabled={previewMode}>{t("Back up")}</button></div>}
             {!locked && held.length > 0 && <div className="conflict-banner held-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{held.length === 1 ? t("{count} change is held for review", { count: held.length }) : t("{count} changes are held for review", { count: held.length })}</strong><span>{t("Written by a device that is not one of this vault's devices. Not part of your vault until you decide.")}</span></div><button className="conflict-action" onClick={() => setHeldOpen(true)}>{t("Review")}</button></div>}
             <label className="search-box"><Search size={17} aria-hidden="true" /><input ref={searchRef} aria-label={t("Search vault")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search your vault")} /><kbd aria-hidden="true">⌘ K</kbd></label>
             {!locked && allTags.length > 0 && <div className="tag-bar" role="group" aria-label={t("Filter by tag")}>{allTags.map((tag) => {
               const on = selectedTag?.toLowerCase() === tag.toLowerCase();
               return <button key={tag} type="button" className={`tag-chip ${on ? "active" : ""}`} aria-pressed={on} onClick={() => setSelectedTag(on ? null : tag)}>#{tag}</button>;
             })}</div>}
-            <div className="entry-list" role="region" aria-label={t("Vault items")}>{visible.map((entry, index) => <button key={entry.id} className={`entry-row ${active?.id === entry.id ? "selected" : ""}`} aria-current={active?.id === entry.id ? "true" : undefined} onClick={() => setSelected(entry.id)} onKeyDown={(event) => onEntryKeyDown(event, index)}><div className={`entry-logo logo-${entry.kind}`} aria-hidden="true">{entry.kind === "secure_note" ? "▤" : entry.title.slice(0, 1)}</div><div className="entry-copy"><strong>{entry.title}</strong><span>{subtitle(entry)}</span></div><div className="entry-meta">{attention.has(entry.id) && <span className="attention" title={attention.get(entry.id)?.join(" ")} aria-label={t("Needs attention")}>!</span>}{entry.favorite && <span className="favorite" aria-label={t("Favorite")}>★</span>}</div></button>)}{visible.length === 0 && <div className="empty-list"><Search size={22} aria-hidden="true" /><strong>{t("No matching items")}</strong><span>{t("Try a different search or filter.")}</span></div>}</div>
+            <div className="entry-list" role="region" aria-label={t("Vault items")}>{visible.map((entry, index) => <button key={entry.id} className={`entry-row ${active?.id === entry.id ? "selected" : ""}`} aria-current={active?.id === entry.id ? "true" : undefined} onClick={() => { setEditor(null); setSelected(entry.id); }} onKeyDown={(event) => onEntryKeyDown(event, index)}><div className={`entry-logo logo-${entry.kind}`} aria-hidden="true">{entry.kind === "secure_note" ? "▤" : entry.title.slice(0, 1)}</div><div className="entry-copy"><strong>{entry.title}</strong><span>{subtitle(entry)}</span></div><div className="entry-meta">{attention.has(entry.id) && <span className="attention" title={attention.get(entry.id)?.join(" ")} aria-label={t("Needs attention")}>!</span>}{entry.favorite && <span className="favorite" aria-label={t("Favorite")}>★</span>}</div></button>)}{visible.length === 0 && <div className="empty-list"><Search size={22} aria-hidden="true" /><strong>{t("No matching items")}</strong><span>{t("Try a different search or filter.")}</span></div>}</div>
           </div>
-          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => setArchivesOpen(true)}>{t("Look into the copy that was put away")}</button>}</div> : active ? <><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
+          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => switchView("archives")}>{t("Look into the copy that was put away")}</button>}</div> : editor ? <InlineEditorPanel key={editor.mode === "edit" ? editor.detail.id : "create"} eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} /></InlineEditorPanel> : active ? <div className="detail-inner"><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</div> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
         </div>
+        )}
         {rowsChanged && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-changed-card"><strong>{t("Something in this vault's file was taken out, changed, or set back")}</strong><span>{t("Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.")}</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>{t("I understand")}</button></div></div> : rowsUnchecked && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-unchecked-card"><strong>{t("The vault's file could not be checked against an earlier copy")}</strong><span>{t("This computer's keystore did not answer, so this unlock could not tell whether an earlier copy of the vault's file was put in its place. Nothing was found changed. Allow Open Secret Manager in the keystore (the Keychain on macOS, the keyring on Linux) to have it checked again at the next unlock.")}</span><button onClick={() => setRowsUnchecked(false)}>{t("I understand")}</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay" role="region" aria-label={t("Recovery key · store this offline")}><div className="recovery-card"><strong>{t("Recovery key · store this offline")}</strong><code>{recoveryKey}</code><span>{t("It is shown after every unlock until you confirm here that you stored it.")}</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>{t("I stored it")}</button></div></div>}
-        <footer className="footer-bar"><div><Wifi size={14} aria-hidden="true" /><span>{previewMode ? t("Development preview") : t("Local vault")}</span><span className="footer-separator" aria-hidden="true">•</span><span>{previewMode ? t("No native sync session") : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : setDevicesOpen(true)}>{t("Devices")} <ChevronRight size={14} aria-hidden="true" /></button></footer>
+        <footer className="footer-bar"><div><Wifi size={14} aria-hidden="true" /><span>{previewMode ? t("Development preview") : t("Local vault")}</span><span className="footer-separator" aria-hidden="true">•</span><span>{previewMode ? t("No native sync session") : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : switchView("devices")}>{t("Devices")} <ChevronRight size={14} aria-hidden="true" /></button></footer>
       </main>
       {generatorOpen && <ModalDialog className="generator-modal" eyebrow={t("TOOLS")} title={t("Password generator")} closeLabel={t("Close")} onClose={() => setGeneratorOpen(false)}>{generator && <Generator choice={generator} onChoice={(choice) => void changeGenerator(choice)} onCopy={(value) => void copyGenerated(value)} />}</ModalDialog>}
-      {editor && <ModalDialog eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} /></ModalDialog>}
-      {review && <ModalDialog eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
-      {heldOpen && !locked && held.length > 0 && <ModalDialog eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
-      {backupOpen && !locked && <ModalDialog eyebrow={t("BACKUP")} title={t("Back up this vault")} closeLabel={t("Close")} onClose={() => setBackupOpen(false)}><BackupPanel recoveryOn={recoveryOn} onOpenDevices={() => { setBackupOpen(false); setDevicesOpen(true); }} onSaved={loadBackupAge} onNotice={setNotice} /></ModalDialog>}
-      {archivesOpen && <ModalDialog eyebrow={t("ARCHIVE")} title={t("Copies put away on this device")} closeLabel={t("Close")} onClose={() => { setArchivesOpen(false); void bridge.closeArchive().catch(() => {}); }}><ArchivesPanel canCopy={!locked} onCopied={() => { void bridge.listEntries().then(setEntries).catch(() => {}); }} onNotice={setNotice} /></ModalDialog>}
-      {devicesOpen && <ModalDialog eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => setDevicesOpen(false)}>{!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}<DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRotateKey={() => void rotateVaultKey()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { setDevicesOpen(false); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} /></ModalDialog>}
-      {browserOpen && <ModalDialog eyebrow={t("BROWSER")} title={t("Filling into a browser")} closeLabel={t("Close")} onClose={() => setBrowserOpen(false)}><BrowserPanel locked={locked} onNotice={setNotice} /></ModalDialog>}
-      {history && !locked && <ModalDialog eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
-      {deleted && !locked && <ModalDialog eyebrow={t("DELETED")} title={t("Recently deleted")} closeLabel={t("Close")} onClose={() => setDeleted(null)}><DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, t("{title} restored", { title: item.title }))} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} /></ModalDialog>}
-      {settingsOpen && <ModalDialog eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => setSettingsOpen(false)}><SettingsPanel localePreference={preference} onLocaleChange={setPreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} /></ModalDialog>}
-      {importOpen && !locked && <ModalDialog eyebrow={t("IMPORT")} title={t("Bring in logins from another app")} closeLabel={t("Close")} onClose={closeImport}><ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} /></ModalDialog>}
-      {exportOpen && !locked && <ModalDialog eyebrow={t("EXPORT")} title={t("Export as FIDO CXF")} closeLabel={t("Close")} onClose={() => setExportOpen(false)}><ExportPanel onOpenBackup={previewMode ? undefined : () => { setExportOpen(false); setBackupOpen(true); }} onNotice={setNotice} /></ModalDialog>}
-      {fill && !locked && <ModalDialog eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.save ? t("Save a login for {origin}", { origin: fill.origin }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.save ? t("Save a login") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.save ? <SavePanel key={`${fill.requestId} ${fill.session}`} asked={fill} onSaveNew={sendSaveNew} onUpdateExisting={sendSaveUpdate} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
+      {review && <ModalDialog className="generator-modal modal-wide" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
+      {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
+      {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
+      {fill && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.save ? t("Save a login for {origin}", { origin: fill.origin }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.save ? t("Save a login") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.save ? <SavePanel key={`${fill.requestId} ${fill.session}`} asked={fill} onSaveNew={sendSaveNew} onUpdateExisting={sendSaveUpdate} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"} role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={15} aria-hidden="true" />{notice}</div>}
     </div>
   );
@@ -1606,7 +1698,7 @@ function SavePanel({
       <label className="field-label">{t("User name")}<input aria-label={t("User name")} type="text" placeholder={t("Optional")} value={username} autoComplete="off" onChange={(event) => setUsername(event.target.value)} /></label>
       <div className="field-label">
         <span>{t("Captured password")}</span>
-        <p className="review-hint" style={{ margin: "4px 0 0" }}>•••••••• · {t("{count} characters · kept inside the vault process", { count: save.passwordLen })}</p>
+        <p className="captured-secret-hint">•••••••• · {t("{count} characters · kept inside the vault process", { count: save.passwordLen })}</p>
       </div>
       {updatable.length > 0 && <>
         <p className="review-hint">{t("Update existing login for {origin} (previous password stays in History)", { origin: asked.origin })}</p>
@@ -2430,7 +2522,7 @@ function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: Deleted
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ localePreference, onLocaleChange, minutes, copyTotpOnFill, biometric, locked, onChange, onCopyTotpOnFill, onBiometricChange, onPasswordChanged, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; minutes: number; copyTotpOnFill: boolean; biometric: BiometricUnlockStatus; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, biometric, locked, onChange, onCopyTotpOnFill, onBiometricChange, onPasswordChanged, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; biometric: BiometricUnlockStatus; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   return <div className="entry-form">
     <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
@@ -2439,6 +2531,12 @@ function SettingsPanel({ localePreference, onLocaleChange, minutes, copyTotpOnFi
       <option value="ko">한국어</option>
     </select></label>
     <p className="review-hint">{t("Follows this computer's language automatically, or uses the language you choose here. This setting stays on this computer.")}</p>
+    <label>{t("Theme")}<select aria-label={t("Theme")} value={themePreference} onChange={(event) => onThemeChange(event.target.value as ThemePreference)}>
+      <option value="system">{t("System")}</option>
+      <option value="light">{t("Light")}</option>
+      <option value="dark">{t("Dark")}</option>
+    </select></label>
+    <p className="review-hint">{t("Uses Warm Paper in light mode and Warm Obsidian in dark mode. This setting stays on this computer.")}</p>
     <label>{t("Lock the vault after")}<select aria-label={t("Lock the vault after")} value={minutes} disabled={locked} onChange={(event) => onChange(Number(event.target.value))}>{AUTO_LOCK_CHOICES.map((choice) => <option key={choice} value={choice}>{t("{duration} without activity", { duration: minutesText(choice) })}</option>)}</select></label>
     <p className="review-hint">{t("Hiding or covering the window leaves the vault unlocked for this long too. The computer going to sleep and the screen locking lock it at once, whatever this says. This setting stays on this computer; your other devices keep their own.")}</p>
     <label className="check-row"><input type="checkbox" checked={copyTotpOnFill} disabled={locked} onChange={(event) => onCopyTotpOnFill(event.target.checked)} /> {t("Copy one-time code after filling a login")}</label>

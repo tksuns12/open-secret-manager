@@ -955,6 +955,15 @@ export const KO_MESSAGES = {
   "Save as new login": "새 로그인으로 저장",
   "Customize generator": "생성기 세부 설정",
   "Hide options": "옵션 접기",
+
+  // Theme & appearance
+  "Theme": "테마",
+  "System": "시스템 설정",
+  "Light": "라이트",
+  "Dark": "다크",
+  "Uses Warm Paper in light mode and Warm Obsidian in dark mode. This setting stays on this computer.": "라이트 모드에서는 따뜻한 페이퍼 테마, 다크 모드에서는 따뜻한 옵시디언 테마를 사용합니다. 이 설정은 이 컴퓨터에만 저장됩니다.",
+  "Switch to light theme": "라이트 테마로 전환",
+  "Switch to dark theme": "다크 테마로 전환",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;
