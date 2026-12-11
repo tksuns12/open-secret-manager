@@ -42,11 +42,15 @@ export const AMO_SLUG = "open-secret-manager";
 export const CWS_ITEM_ID = "pnjdoenkfffomcidikbkcegcpgipdjog";
 export const KEYCHAIN_SERVICE = "osm-extension-publish";
 
-// What Mozilla's reviewers are told: the add-on is bundled from TypeScript.
+// What Mozilla's reviewers are told: both pure-Rust WASM modules and the
+// TypeScript bundle are rebuilt from the self-contained source archive.
 // Keep it as apps/browser-extension/store-listing.md says it.
 export const REVIEWER_NOTES =
-  "Node 24 and npm: in `apps/browser-extension`, run `npm ci && npm run build`; " +
-  "`dist/firefox` is the add-on. See README.md there.";
+  "Rust (with `wasm32-unknown-unknown` target), `wasm-bindgen-cli` 0.2.128, " +
+  "Node 24, and npm: from the unpacked archive root, run " +
+  "`sh scripts/build-extension-wasm.sh`, then in `apps/browser-extension` run " +
+  "`npm ci && OSM_REQUIRE_WASM=1 OSM_REQUIRE_WASM_VAULT=1 npm run build`; " +
+  "`apps/browser-extension/dist/firefox` is the add-on. See `apps/browser-extension/README.md`.";
 
 const AMO_BASE = () => process.env.OSM_AMO_BASE ?? "https://addons.mozilla.org";
 const CWS_BASE = () => process.env.OSM_CWS_BASE ?? "https://chromewebstore.googleapis.com";

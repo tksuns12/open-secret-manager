@@ -79,17 +79,28 @@ browser there.
 
 ## Building and loading
 
-With Node 24 (the version the project builds with) and npm:
+With Rust (`wasm32-unknown-unknown` target), `wasm-bindgen-cli 0.2.128`,
+Node 24, and npm:
 
 ```text
+# From the repository root (or unpacked AMO source archive root):
+sh scripts/build-extension-wasm.sh
+
+cd apps/browser-extension
 npm ci
-npm run build        # dist/chromium and dist/firefox
+OSM_REQUIRE_WASM=1 OSM_REQUIRE_WASM_VAULT=1 npm run build   # dist/chromium and dist/firefox
 ```
 
-`scripts/package-extension.sh` makes what the stores take from a commit,
-in `dist/extension/<commit>/`: the Firefox add-on, the Chromium extension
-without the `key` (the Chrome Web Store sets the ID), and this folder's
-source, from which `npm ci && npm run build` makes `dist/firefox` again.
+Without building the two WebAssembly modules first, `npm run build` still
+produces a thin desktop-only bundle (with Track 1 remote mode and Track 2
+standalone mode stubbed out).
+
+`scripts/package-extension.sh` builds both WebAssembly modules and the
+extension from a clean commit into `dist/extension/<commit>/`: the Firefox
+add-on, the Chromium extension without the `key` (the Chrome Web Store sets
+the ID), and the self-contained source archive (Rust workspace +
+`apps/browser-extension` + `scripts/build-extension-wasm.sh`) from which
+running the commands above reproduces `dist/firefox`.
 
 In a Chromium browser, open `chrome://extensions`, turn on Developer mode,
 choose Load unpacked, and pick `dist/chromium`. The `key` in the Chromium
