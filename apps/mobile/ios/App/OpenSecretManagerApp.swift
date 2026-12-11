@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct OpenSecretManagerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = VaultModel()
+    @ObservedObject private var themeSettings = ThemeSettings.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -26,12 +27,17 @@ struct OpenSecretManagerApp: App {
             RootView(model: model)
                 // Nothing of the vault in the app switcher's picture of it.
                 .overlay { if scenePhase != .active { PrivacyCover() } }
+                .preferredColorScheme(themeSettings.colorScheme)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: model.becameActive()
-            case .background: model.wentToBackground()
-            default: break
+            case .active:
+                themeSettings.reload()
+                model.becameActive()
+            case .background:
+                model.wentToBackground()
+            default:
+                break
             }
         }
     }
@@ -40,11 +46,14 @@ struct OpenSecretManagerApp: App {
 private struct PrivacyCover: View {
     var body: some View {
         ZStack {
-            Color(uiColor: .systemBackground).ignoresSafeArea()
-            Image(systemName: "lock.shield")
-                .font(.system(size: 56))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            OSM.background.ignoresSafeArea()
+            VStack(spacing: 12) {
+                BrandMark(size: 64)
+                Text("Open Secret Manager")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityHidden(true)
         }
     }
 }

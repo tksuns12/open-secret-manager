@@ -1,10 +1,57 @@
 import SwiftUI
 import UIKit
 
-// The desktop app's look, made for a phone: a warm near-black (or warm paper,
-// in the light appearance) with an amber accent. Colours are made here, in
-// code, and follow the system's appearance; nothing is downloaded or bundled
-// for it, and the system's own font is used throughout.
+// Unified Open Secret Manager warm theme across Desktop, Browser Extension,
+// Android, and iOS: Warm Paper (#FAF7F0) in light appearance and Warm Obsidian
+// (#11100E) in dark appearance, with Amber (#DDA45B / #7A4E1A) accents tuned
+// for WCAG 2.1 AA contrast. System fonts only; nothing is downloaded or bundled.
+
+enum AppThemeMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+}
+
+/// Shared reactive theme preference persisted in the app group so both the main
+/// app (including PrivacyCover) and the AutoFill extension follow the same choice.
+final class ThemeSettings: ObservableObject {
+    static let shared = ThemeSettings()
+    private static let key = "app-theme"
+
+    @Published var preference: AppThemeMode {
+        didSet {
+            let defaults = UserDefaults(suiteName: DeviceFolder.appGroup)
+            if preference == .system {
+                defaults?.removeObject(forKey: Self.key)
+            } else {
+                defaults?.set(preference.rawValue, forKey: Self.key)
+            }
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch preference {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    private init() {
+        let raw = UserDefaults(suiteName: DeviceFolder.appGroup)?.string(forKey: Self.key)
+        self.preference = raw.flatMap(AppThemeMode.init(rawValue:)) ?? .system
+    }
+
+    func reload() {
+        let raw = UserDefaults(suiteName: DeviceFolder.appGroup)?.string(forKey: Self.key)
+        let stored = raw.flatMap(AppThemeMode.init(rawValue:)) ?? .system
+        if stored != preference {
+            preference = stored
+        }
+    }
+}
 
 extension Color {
     /// A colour that is `light` in the light appearance and `dark` in the dark one.
@@ -27,20 +74,27 @@ private extension UIColor {
 }
 
 enum OSM {
-    static let accent = Color(light: 0x8D5A1E, dark: 0xDDA45B)
+    static let accent = Color(light: 0x7A4E1A, dark: 0xDDA45B)
     static let background = Color(light: 0xFAF7F0, dark: 0x11100E)
-    /// What a row or a card sits on.
-    static let card = Color(light: 0xF1EBDD, dark: 0x1B1916)
-    static let hairline = Color(light: 0xDDD5C4, dark: 0x2D2A25)
-    static let good = Color(light: 0x3E6A26, dark: 0x86B768)
+    /// Crisp elevated card surface sitting on `background`.
+    static let card = Color(light: 0xFFFFFF, dark: 0x1C1A16)
+    static let subtle = Color(light: 0xEFE8D8, dark: 0x24211C)
+    static let hairline = Color(light: 0xDBD1BE, dark: 0x312D26)
+    static let good = Color(light: 0x267847, dark: 0x86B768)
+    static let warnBackground = Color(light: 0xF6E7CE, dark: 0x281F14)
+    static let warnForeground = Color(light: 0x663D0F, dark: 0xF2C683)
+    static let warnBorder = Color(light: 0xD4B07C, dark: 0x694B2D)
+    static let dangerBackground = Color(light: 0xFAE5E0, dark: 0x2D1E1A)
+    static let dangerForeground = Color(light: 0x8C2314, dark: 0xF4B7A2)
+    static let dangerBorder = Color(light: 0xDFA497, dark: 0x6C3D32)
 
     /// The tint behind an item's mark, and the colour of the mark, by kind.
     static func kind(_ kind: ItemKind) -> (tint: Color, ink: Color) {
         switch kind {
-        case .login: (Color(light: 0xF7E3C4, dark: 0x342A1E), Color(light: 0x8D5A1E, dark: 0xDCA964))
-        case .secureNote: (Color(light: 0xDDEBE5, dark: 0x252A2A), Color(light: 0x3F6B5E, dark: 0x91AAA2))
-        case .card: (Color(light: 0xDCEAF5, dark: 0x1F2A33), Color(light: 0x2F5F85, dark: 0x8FB3CF))
-        case .identity: (Color(light: 0xE7E0F4, dark: 0x29243A), Color(light: 0x5B4A8A, dark: 0xA899C5))
+        case .login: (Color(light: 0xF5E2C1, dark: 0x342A1E), Color(light: 0x6B4111, dark: 0xE6B46E))
+        case .secureNote: (Color(light: 0xDCEBE4, dark: 0x222C29), Color(light: 0x224F42, dark: 0x9CC2B6))
+        case .card: (Color(light: 0xDBEAF5, dark: 0x1D2B36), Color(light: 0x1D496B, dark: 0x9CC5E3))
+        case .identity: (Color(light: 0xE7DFF5, dark: 0x29233B), Color(light: 0x4B3878, dark: 0xC1B3DE))
         }
     }
 }
@@ -100,6 +154,35 @@ struct ItemAvatar: View {
     }
 }
 
+/// Circular attention badge matching Desktop, Browser Extension, and Android.
+/// Rendered as `Text` so XCUITest `staticTexts["attention:..."]` queries remain stable.
+struct AttentionBadge: View {
+    let title: String
+
+    var body: some View {
+        Text("!")
+            .font(.caption.weight(.heavy))
+            .foregroundStyle(Color(light: 0xFFFFFF, dark: 0x17130E))
+            .frame(width: 20, height: 20)
+            .background(OSM.accent, in: Circle())
+            .accessibilityLabel("Needs attention")
+            .accessibilityIdentifier("attention:\(title)")
+    }
+}
+
+/// Small live sync status indicator dot.
+struct StatusDot: View {
+    let color: Color
+    var size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 extension View {
     /// A list or form on the app's own ground, its rows on cards.
     func osmList() -> some View {
@@ -130,10 +213,10 @@ struct WideButtonStyle: ButtonStyle {
         configuration.label
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .foregroundStyle(prominent ? Color(light: 0xFFFBF5, dark: 0x1D160E) : OSM.accent)
+            .foregroundStyle(prominent ? Color(light: 0xFFFFFF, dark: 0x17130E) : OSM.accent)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(prominent ? OSM.accent : Color.clear)
+                    .fill(prominent ? OSM.accent : OSM.card)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

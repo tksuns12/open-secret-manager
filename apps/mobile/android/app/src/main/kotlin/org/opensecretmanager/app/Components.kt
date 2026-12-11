@@ -1,5 +1,6 @@
 package org.opensecretmanager.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -21,11 +23,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +58,24 @@ fun BrandMark(size: Dp, tint: Color = MaterialTheme.colorScheme.primary) {
     }
 }
 
+/** Crisp drawn search glass icon (zero icon-pack dependency). */
+@Composable
+fun SearchGlyph(size: Dp = 18.dp, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Canvas(Modifier.size(size).clearAndSetSemantics { }) {
+        val stroke = this.size.minDimension * 0.11f
+        val r = this.size.minDimension * 0.3f
+        val center = Offset(this.size.width * 0.43f, this.size.height * 0.43f)
+        drawCircle(tint, radius = r, center = center, style = Stroke(width = stroke))
+        drawLine(
+            color = tint,
+            start = Offset(center.x + r * 0.72f, center.y + r * 0.72f),
+            end = Offset(this.size.width * 0.86f, this.size.height * 0.86f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
 /** An item's mark in a list: its first letter, on the colour of its kind. */
 @Composable
 fun ItemAvatar(title: String, kind: ItemKind, size: Dp = 44.dp) {
@@ -77,6 +100,56 @@ fun ItemAvatar(title: String, kind: ItemKind, size: Dp = 44.dp) {
     }
 }
 
+/** Circular attention badge matching Desktop and Browser Extension. */
+@Composable
+fun AttentionBadge(description: String, tag: String) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .background(MaterialTheme.colorScheme.primary, CircleShape)
+            .semantics { contentDescription = description }
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "!",
+            color = MaterialTheme.colorScheme.onPrimary,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 12.sp,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
+    }
+}
+
+/** Small live sync status indicator dot. */
+@Composable
+fun StatusDot(color: Color, size: Dp = 8.dp) {
+    Box(
+        Modifier
+            .size(size)
+            .background(color, CircleShape)
+            .clearAndSetSemantics { },
+    )
+}
+
+/** Rounded capsule pill for a tag in item detail. */
+@Composable
+fun TagPill(tag: String) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Text(
+            "#$tag",
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = MaterialTheme.osm.mono,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
 /** A rounded block that groups rows, as the desktop's record card does. */
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -84,7 +157,7 @@ fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         content = content,
     )
 }
@@ -102,14 +175,45 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 /** Rows in a [Card], with a hairline between them. */
 @Composable
-fun CardRows(rows: List<@Composable () -> Unit>) {
-    Card {
+fun CardRows(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) {
+    if (rows.isEmpty()) return
+    Card(modifier) {
         Column {
             rows.forEachIndexed { index, row ->
                 if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 row()
             }
         }
+    }
+}
+
+/** A single labelled record row designed to live inside [CardRows]. */
+@Composable
+fun FieldRow(
+    label: String,
+    value: String,
+    tag: String? = null,
+    monospace: Boolean = false,
+    action: @Composable () -> Unit = {},
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = if (monospace) MaterialTheme.osm.mono else null,
+                modifier = tag?.let { Modifier.testTag(it) } ?: Modifier,
+            )
+        }
+        action()
     }
 }
 
@@ -132,5 +236,11 @@ fun SettingRow(title: String, help: String? = null, modifier: Modifier = Modifie
 /** The mark of a row that opens something. */
 @Composable
 fun Chevron() {
-    Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clearAndSetSemantics { })
+    Text(
+        "›",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.clearAndSetSemantics { },
+    )
 }

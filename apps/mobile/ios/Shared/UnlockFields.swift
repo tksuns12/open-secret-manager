@@ -7,34 +7,61 @@ struct UnlockFields: View {
     let onUnlock: (_ password: String, _ keepForBiometrics: Bool) -> Void
     let onBiometrics: () -> Void
     @State private var password = ""
+    @State private var showPassword = false
     @State private var keepForBiometrics = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            BrandMark(size: 44)
-            Text("Vault locked")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("locked")
-            SecureField("This phone's password", text: $password)
-                .osmField()
-                .submitLabel(.go)
-                .onSubmit(unlock)
-                .accessibilityIdentifier("password")
-            if biometric.available && !biometric.enabled {
-                Toggle(L("Unlock with %@ next time", biometric.name), isOn: $keepForBiometrics)
-                    .tint(OSM.accent)
-                    .accessibilityIdentifier("remember-biometric")
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                BrandMark(size: 48)
+                Text("Vault locked")
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("locked")
+                Text("Enter this phone's password to open your vault.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-            Button("Unlock", action: unlock)
-                .buttonStyle(.wide)
-                .disabled(password.isEmpty || busy)
-                .accessibilityIdentifier("unlock")
-            if biometric.available && biometric.enabled {
-                Button(L("Use %@", biometric.name), action: onBiometrics)
-                    .buttonStyle(.wideQuiet)
-                    .accessibilityIdentifier("unlock-biometric")
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Group {
+                        if showPassword {
+                            TextField("This phone's password", text: $password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField("This phone's password", text: $password)
+                        }
+                    }
+                    .submitLabel(.go)
+                    .onSubmit(unlock)
+                    .accessibilityIdentifier("password")
+                    Button(showPassword ? L("Hide") : L("Show")) { showPassword.toggle() }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(OSM.accent)
+                        .buttonStyle(.borderless)
+                }
+                .padding(14)
+                .background(OSM.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(OSM.hairline, lineWidth: 1))
+                if biometric.available && !biometric.enabled {
+                    Toggle(L("Unlock with %@ next time", biometric.name), isOn: $keepForBiometrics)
+                        .tint(OSM.accent)
+                        .accessibilityIdentifier("remember-biometric")
+                }
+                Button("Unlock", action: unlock)
+                    .buttonStyle(.wide)
+                    .disabled(password.isEmpty || busy)
+                    .accessibilityIdentifier("unlock")
+                if biometric.available && biometric.enabled {
+                    Button(L("Use %@", biometric.name), action: onBiometrics)
+                        .buttonStyle(.wideQuiet)
+                        .accessibilityIdentifier("unlock-biometric")
+                }
             }
+            .padding(18)
+            .background(OSM.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(OSM.hairline, lineWidth: 1))
         }
     }
 

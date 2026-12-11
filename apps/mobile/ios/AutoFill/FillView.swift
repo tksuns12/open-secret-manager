@@ -4,6 +4,7 @@ import SwiftUI
 /// where what the form submitted may be saved.
 struct FillView: View {
     @ObservedObject var model: FillModel
+    @ObservedObject private var themeSettings = ThemeSettings.shared
 
     var body: some View {
         NavigationStack {
@@ -38,6 +39,8 @@ struct FillView: View {
             }
         }
         .tint(OSM.accent)
+        .preferredColorScheme(themeSettings.colorScheme)
+        .onAppear { themeSettings.reload() }
         .overlay { if let busy = model.busy { BusyCover(what: busy) } }
         .overlay(alignment: .bottom) { NoticeBanner(notice: $model.notice) }
     }
@@ -152,7 +155,7 @@ private struct Logins: View {
                     .accessibilityIdentifier("warning")
                 // Every login, narrowed as the app's list is.
                 TextField("Search", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                    .osmField()
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("fill-search")
@@ -218,7 +221,7 @@ private struct SaveChoices: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 TextField("Title", text: titleBinding)
-                    .textFieldStyle(.roundedBorder)
+                    .osmField()
                     .accessibilityIdentifier("save-title")
                 Text(whereOffered).font(.caption).foregroundStyle(.secondary)
                 Button("Save as a new login") { model.saveNew(title: titleBinding.wrappedValue) }
@@ -281,7 +284,7 @@ private struct InsertChoices: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("make-strong-password")
                 TextField("Search", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                    .osmField()
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("fill-search")
@@ -291,10 +294,14 @@ private struct InsertChoices: View {
                         || item.url.localizedCaseInsensitiveContains(query)
                 }, id: \.id) { item in
                     Button { model.chooseToInsert(item) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.body)
-                            let below = item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding) : item.username
-                            if !below.isEmpty { Text(below).font(.caption).foregroundStyle(.secondary) }
+                        HStack(spacing: 12) {
+                            ItemAvatar(title: item.title, kind: item.kind, size: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).font(.body.weight(.semibold))
+                                let below = item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding) : item.username
+                                if !below.isEmpty { Text(below).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -315,11 +322,15 @@ private struct Rows: View {
     var body: some View {
         ForEach(logins, id: \.id) { login in
             Button { onChoose(login) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(login.title).font(.body)
-                    if !login.username.isEmpty {
-                        Text(login.username).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    ItemAvatar(title: login.title, kind: login.kind, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(login.title).font(.body.weight(.semibold))
+                        if !login.username.isEmpty {
+                            Text(login.username).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())

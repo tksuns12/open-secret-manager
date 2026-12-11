@@ -502,3 +502,17 @@
 "Save new passkey" = "새 패스키 저장";
 "No matching passkey for this site." = "이 사이트에 일치하는 패스키가 없습니다.";
 "Use browser's passkey" = "브라우저 자체 패스키 사용";
+
+/* Theme, standalone generator, and UI polish */
+"Password generator" = "비밀번호 생성기";
+"Try another word or filter." = "다른 검색어나 필터를 사용해 보세요.";
+"Generated password" = "생성된 비밀번호";
+"Generated password copied · cleared in 30 seconds" = "생성된 비밀번호 복사됨 · 30초 후 삭제";
+"Make a strong password or passphrase and copy it" = "강력한 비밀번호나 암호구를 생성하고 복사합니다";
+"Appearance" = "화면 표시";
+"Theme" = "테마";
+"System" = "시스템 설정";
+"Light" = "라이트";
+"Dark" = "다크";
+"Every version, and which device made it" = "모든 버전과 변경한 기기 기록";
+"Enter this phone's password to open your vault." = "보관함을 열려면 이 휴대전화의 비밀번호를 입력하세요.";

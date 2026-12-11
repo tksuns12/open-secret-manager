@@ -575,6 +575,21 @@ object I18n {
         "Save new passkey" to "새 패스키 저장",
         "No matching passkey for this site." to "이 사이트에 일치하는 패스키가 없습니다.",
         "Use browser's passkey" to "브라우저 자체 패스키 사용",
+
+        // Theme, standalone generator, and UI polish
+        "Password generator" to "비밀번호 생성기",
+        "Clear search" to "검색어 지우기",
+        "Generated password" to "생성된 비밀번호",
+        "Generated password copied · cleared in 30 seconds" to "생성된 비밀번호 복사됨 · 30초 후 삭제",
+        "Make a strong password or passphrase and copy it" to "강력한 비밀번호나 암호구를 생성하고 복사합니다",
+        "Appearance" to "화면 표시",
+        "Theme" to "테마",
+        "System" to "시스템 설정",
+        "Light" to "라이트",
+        "Dark" to "다크",
+        "Warm Paper in light mode, Warm Obsidian in dark mode" to "라이트 모드는 따뜻한 페이퍼, 다크 모드는 따뜻한 옵시디언 테마를 사용합니다",
+        "Passkeys" to "패스키",
+        "Every version, and which device made it" to "모든 버전과 변경한 기기 기록",
     )
 }
 

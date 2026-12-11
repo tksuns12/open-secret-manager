@@ -69,6 +69,8 @@ final class VaultModel: ObservableObject {
     @Published private(set) var exportFileURL: URL?
     /// The settings list is open: what is not about one item.
     @Published private(set) var settings = false
+    /// Standalone password & passphrase generator screen is open.
+    @Published private(set) var generator = false
     /// Track 1 remote browsers management & pairing screen is open.
     @Published private(set) var remoteBrowsers = false
     /// Optional WebSocket relay URL recorded in the vault.
@@ -198,6 +200,7 @@ final class VaultModel: ObservableObject {
             lastExport = nil
             clearPendingExport()
             settings = false
+            generator = false
             remoteBrowsers = false
             browserPairStart = nil
             browserPairPrompt = nil
@@ -282,6 +285,7 @@ final class VaultModel: ObservableObject {
             lastExport = nil
             clearPendingExport()
             settings = false
+            generator = false
             remoteBrowsers = false
             browserPairStart = nil
             browserPairPrompt = nil
@@ -464,11 +468,21 @@ final class VaultModel: ObservableObject {
     }
 
     func openSettings() {
+        generator = false
         settings = true
     }
 
     func closeSettings() {
         settings = false
+    }
+
+    func openGenerator() {
+        settings = false
+        generator = true
+    }
+
+    func closeGenerator() {
+        generator = false
     }
 
     func openDeleted() {
@@ -531,6 +545,7 @@ final class VaultModel: ObservableObject {
             deleted = nil
             // The restored item is shown on its own, and closing it returns to the list.
             settings = false
+            generator = false
             detail = now
             notice = L("%@ restored", entry.title)
         }
@@ -767,6 +782,11 @@ final class VaultModel: ObservableObject {
     /// A new password or passphrase from the shared generator, as the owner chose (`Generator`).
     func generatePassword() -> String {
         Generator.generate()
+    }
+
+    func copyGenerated(_ value: String) {
+        SecretPasteboard.copy(value, secret: true)
+        notice = L("Generated password copied · cleared in 30 seconds")
     }
 
     func copyUsername(_ detail: ItemDetail) {
@@ -1065,6 +1085,7 @@ final class VaultModel: ObservableObject {
         lastExport = nil
         clearPendingExport()
         settings = false
+        generator = false
         remoteBrowsers = false
         browserPairStart = nil
         browserPairPrompt = nil

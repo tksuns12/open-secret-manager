@@ -11,7 +11,7 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, detail, history, deleted, password, cxfImport, cxfExport, remoteBrowsers, editor }
+    private enum Route { case items, settings, generator, detail, history, deleted, password, cxfImport, cxfExport, remoteBrowsers, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
@@ -23,6 +23,7 @@ struct RootView: View {
         if model.remoteBrowsers { return .remoteBrowsers }
         if model.detail != nil { return .detail }
         if model.settings { return .settings }
+        if model.generator { return .generator }
         return .items
     }
 
@@ -30,6 +31,7 @@ struct RootView: View {
         guard model.screen == .unlocked else { return "" }
         switch route {
         case .settings: return L("Settings")
+        case .generator: return L("Password generator")
         case .history: return L("History")
         case .deleted: return L("Recently deleted")
         case .password: return L("Change password")
@@ -45,6 +47,7 @@ struct RootView: View {
         switch route {
         case .detail: (L("Items"), model.close)
         case .settings: (L("Items"), model.closeSettings)
+        case .generator: (L("Items"), model.closeGenerator)
         case .history: (model.history?.detail.title ?? L("Item"), model.closeHistory)
         case .deleted: (L("Settings"), model.closeDeleted)
         case .password: (L("Settings"), model.closePasswordChange)
@@ -82,6 +85,10 @@ struct RootView: View {
                         ToolbarItem(placement: .topBarLeading) {
                             Button(action: model.startNew) { Label("New", systemImage: "plus") }
                                 .accessibilityIdentifier("new-item")
+                        }
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(action: model.openGenerator) { Label(L("Password generator"), systemImage: "sparkles") }
+                                .accessibilityIdentifier("open-generator")
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button(action: model.openSettings) { Label("Settings", systemImage: "gearshape") }
@@ -134,10 +141,11 @@ struct RootView: View {
                         let browserName = pending.browserLabel.isEmpty ? pending.browser : pending.browserLabel
                         Text(L("Remote request from %@ for %@ · unlock to decide", browserName, pending.origin))
                             .font(.subheadline)
-                            .padding(12)
+                            .foregroundStyle(OSM.warnForeground)
+                            .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(OSM.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .background(OSM.warnBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(OSM.warnBorder, lineWidth: 1))
                             .accessibilityIdentifier("remote-request-locked")
                     }
                     UnlockFields(
@@ -173,6 +181,8 @@ struct RootView: View {
                 if let detail = model.detail { Detail(model: model, detail: detail) }
             case .settings:
                 SettingsList(model: model)
+            case .generator:
+                GeneratorScreen(model: model)
             case .items:
                 Items(model: model, filter: $filter, selectedTag: $selectedTag)
             }
@@ -445,9 +455,7 @@ private struct Items: View {
                         }
                         Spacer(minLength: 0)
                         if model.attention[item.id] != nil {
-                            Text("!").font(.body.weight(.bold)).foregroundStyle(.red)
-                                .accessibilityLabel("Needs attention")
-                                .accessibilityIdentifier("attention:\(item.title)")
+                            AttentionBadge(title: item.title)
                         }
                         if item.favorite {
                             Image(systemName: "star.fill").foregroundStyle(OSM.accent).accessibilityLabel("Favorite")
@@ -462,12 +470,22 @@ private struct Items: View {
                 .listRowSeparatorTint(OSM.hairline)
             }
             if shown.isEmpty {
-                Text(model.items.isEmpty ? L("No items yet") : filter == .attention && query.isEmpty ? L("Nothing needs attention, by what this checks") : L("Nothing matches"))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 32)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                VStack(spacing: 8) {
+                    BrandMark(size: 36)
+                    Text(model.items.isEmpty ? L("No items yet") : filter == .attention && query.isEmpty ? L("Nothing needs attention, by what this checks") : L("Nothing matches"))
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                    if !model.items.isEmpty && (filter != .attention || !query.isEmpty) {
+                        Text(L("Try another word or filter."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
             SyncLine(model: model)
                 .listRowBackground(Color.clear)
@@ -496,10 +514,57 @@ private struct ChipStyle: ButtonStyle {
     }
 }
 
+/// Standalone password & passphrase generator reusing the phone's saved generator choices.
+private struct GeneratorScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var generated = ""
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L("Generated password"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(generated)
+                        .font(.system(.title3, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(OSM.accent)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(OSM.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(OSM.hairline, lineWidth: 1))
+                        .accessibilityIdentifier("standalone-generated-password")
+                    HStack(spacing: 10) {
+                        Button(L("Copy")) { model.copyGenerated(generated) }
+                            .buttonStyle(.wide)
+                            .accessibilityIdentifier("standalone-copy-password")
+                        Button(L("Generate")) { generated = model.generatePassword() }
+                            .buttonStyle(.wideQuiet)
+                            .accessibilityIdentifier("standalone-generate")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowBackground(OSM.card)
+
+            Section(L("Options")) {
+                GeneratorOptions { generated = model.generatePassword() }
+            }
+            .listRowBackground(OSM.card)
+        }
+        .osmList()
+        .onAppear {
+            if generated.isEmpty { generated = model.generatePassword() }
+        }
+    }
+}
+
 /// What is not about one item: the lists that bring things back, this phone's
 /// password, filling in other apps.
 private struct SettingsList: View {
     @ObservedObject var model: VaultModel
+    @ObservedObject private var themeSettings = ThemeSettings.shared
     /// Whether this app fills logins in other apps: unknown until the system says.
     @State private var autofill: Bool?
     @Environment(\.scenePhase) private var scenePhase
@@ -512,6 +577,8 @@ private struct SettingsList: View {
     var body: some View {
         List {
             Section("Vault") {
+                row(L("Password generator"), L("Make a strong password or passphrase and copy it"), model.openGenerator)
+                    .accessibilityIdentifier("settings-generator")
                 row(L("Recently deleted"), L("Bring back what any device deleted"), model.openDeleted)
                     .accessibilityIdentifier("recently-deleted")
                 row(L("Import FIDO CXF"), L("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), model.openCxfImport)
@@ -520,6 +587,21 @@ private struct SettingsList: View {
                     .accessibilityIdentifier("export-cxf")
                 row(L("Change this phone's password"), L("Only this phone's: other devices keep their own"), model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
+            }
+            .listRowBackground(OSM.card)
+            Section(L("Appearance")) {
+                Picker(L("Theme"), selection: $themeSettings.preference) {
+                    Text(L("System")).tag(AppThemeMode.system)
+                    Text(L("Light")).tag(AppThemeMode.light)
+                    Text(L("Dark")).tag(AppThemeMode.dark)
+                }
+                .accessibilityIdentifier("app-theme")
+                row(L("Language"), L("Currently %@ · change in iOS Settings", currentLanguageName)) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .accessibilityIdentifier("app-language")
             }
             .listRowBackground(OSM.card)
             Section("Filling and syncing") {
@@ -532,15 +614,6 @@ private struct SettingsList: View {
                         .foregroundStyle(OSM.good)
                 }
                 SyncLine(model: model)
-            }
-            .listRowBackground(OSM.card)
-            Section("Language") {
-                row(L("Language"), L("Currently %@ · change in iOS Settings", currentLanguageName)) {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                }
-                .accessibilityIdentifier("app-language")
             }
             .listRowBackground(OSM.card)
         }
@@ -603,33 +676,60 @@ private struct Detail: View {
             Section {
                 HStack(spacing: 14) {
                     ItemAvatar(title: detail.title, kind: detail.kind, size: 52)
-                    Text(detail.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(detail.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        if !detail.url.isEmpty {
+                            Text(detail.url)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4))
             }
-            Section {
-                if detail.conflict {
-                    Text("Two devices changed this at once. Choose which version to keep on your computer.")
-                        .foregroundStyle(.red)
+            if detail.conflict {
+                Section {
+                    Label(
+                        L("Two devices changed this at once. Choose which version to keep on your computer."),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(OSM.dangerForeground)
                 }
-                if let told = model.attention[detail.id] {
+                .listRowBackground(OSM.dangerBackground)
+            }
+            if let told = model.attention[detail.id] {
+                Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Worth changing this password").font(.subheadline.weight(.semibold))
-                        Text(told.joined(separator: " ")).font(.subheadline)
+                        Label(L("Worth changing this password"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.warnForeground)
+                        Text(told.joined(separator: " "))
+                            .font(.subheadline)
+                            .foregroundStyle(OSM.warnForeground)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("attention-note")
                 }
-                if editable {
+                .listRowBackground(OSM.warnBackground)
+            }
+            if editable {
+                Section {
                     HStack(spacing: 12) {
-                        Button("Edit") { model.startEdit(detail) }.accessibilityIdentifier("edit")
-                        Button("Delete…") { confirmingDelete = true }.accessibilityIdentifier("delete")
+                        Button("Edit") { model.startEdit(detail) }
+                            .buttonStyle(.wide)
+                            .accessibilityIdentifier("edit")
+                        Button("Delete…") { confirmingDelete = true }
+                            .buttonStyle(.wideQuiet)
+                            .accessibilityIdentifier("delete")
                     }
-                    .buttonStyle(.bordered)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 8, trailing: 4))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
                 }
+            }
+            Section {
                 // A card's own fields: its number by its last four digits
                 // only, and the number and code copied rather than shown,
                 // as on the computer.
@@ -721,30 +821,61 @@ private struct Detail: View {
                     OneTimeCodeRow(model: model, id: detail.id, revision: detail.revision)
                 }
                 if !detail.url.isEmpty { Field(label: L("Website"), value: detail.url) {} }
-                // A login's passkeys, by site and account; never a key.
-                ForEach(detail.passkeys, id: \.credentialId) { passkey in
-                    Field(label: L("Passkey for %@", passkey.rpId), value: passkeyAccount(passkey), identifier: "passkey:\(passkey.rpId)") {
-                        if !detail.conflict {
-                            Button("Remove") { removing = passkey }.accessibilityIdentifier("remove-passkey:\(passkey.rpId)")
-                        }
-                    }
-                }
-                // An identity's address, a login's own extras: named, and
-                // copied rather than shown, as on the computer.
-                ForEach(detail.fields, id: \.self) { name in
-                    Field(label: name, value: "••••••••", identifier: "field:\(name)") {
-                        Button("Copy") { model.copyField(detail.id, name) }.accessibilityIdentifier("copy-field:\(name)")
-                    }
-                }
                 if !detail.tags.isEmpty {
-                    Field(label: L("Tags"), value: detail.tags.map { "#\($0)" }.joined(separator: ", "), identifier: "detail-tags") {}
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("Tags")).font(.caption).foregroundStyle(.secondary)
+                        Text(detail.tags.map { "#\($0)" }.joined(separator: ", "))
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(OSM.accent)
+                            .accessibilityIdentifier("detail-tags")
+                    }
                 }
                 if !detail.notes.isEmpty { Field(label: L("Notes"), value: detail.notes, identifier: "detail-notes") {} }
             }
             .listRowBackground(OSM.card)
+            if !detail.passkeys.isEmpty {
+                Section(L("Passkeys")) {
+                    ForEach(detail.passkeys, id: \.credentialId) { passkey in
+                        Field(label: L("Passkey for %@", passkey.rpId), value: passkeyAccount(passkey), identifier: "passkey:\(passkey.rpId)") {
+                            if !detail.conflict {
+                                Button("Remove") { removing = passkey }.accessibilityIdentifier("remove-passkey:\(passkey.rpId)")
+                            }
+                        }
+                    }
+                }
+                .listRowBackground(OSM.card)
+            }
+            if !detail.fields.isEmpty {
+                Section(L("Custom fields")) {
+                    ForEach(detail.fields, id: \.self) { name in
+                        Field(label: name, value: "••••••••", identifier: "field:\(name)") {
+                            Button("Copy") { model.copyField(detail.id, name) }.accessibilityIdentifier("copy-field:\(name)")
+                        }
+                    }
+                }
+                .listRowBackground(OSM.card)
+            }
             Section {
-                Button("History: every version, and which device made it") { model.openHistory(detail) }
-                    .accessibilityIdentifier("history")
+                Button { model.openHistory(detail) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .foregroundStyle(OSM.accent)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("History")).foregroundStyle(.primary)
+                            Text(L("Every version, and which device made it"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("history")
             }
             .listRowBackground(OSM.card)
         }
@@ -1857,9 +1988,23 @@ private struct SyncLine: View {
             : L("%@ · %lld other devices", state, Int64(members))
     }
 
+    private var dotColor: Color {
+        guard let sync = model.sync else { return .secondary }
+        switch sync.state {
+        case .offline: return .secondary
+        case .syncing: return OSM.accent
+        case .removed, .error: return OSM.dangerForeground
+        default: return sync.lastSyncedAt != nil ? OSM.good : .secondary
+        }
+    }
+
     var body: some View {
-        HStack {
-            Text(text).font(.caption).accessibilityIdentifier("sync")
+        HStack(spacing: 8) {
+            StatusDot(color: dotColor)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("sync")
             Spacer()
             Button("Sync now", action: model.syncNow).buttonStyle(.borderless)
         }

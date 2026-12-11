@@ -502,3 +502,17 @@
 "Save new passkey" = "Save new passkey";
 "No matching passkey for this site." = "No matching passkey for this site.";
 "Use browser's passkey" = "Use browser's passkey";
+
+/* Theme, standalone generator, and UI polish */
+"Password generator" = "Password generator";
+"Try another word or filter." = "Try another word or filter.";
+"Generated password" = "Generated password";
+"Generated password copied · cleared in 30 seconds" = "Generated password copied · cleared in 30 seconds";
+"Make a strong password or passphrase and copy it" = "Make a strong password or passphrase and copy it";
+"Appearance" = "Appearance";
+"Theme" = "Theme";
+"System" = "System";
+"Light" = "Light";
+"Dark" = "Dark";
+"Every version, and which device made it" = "Every version, and which device made it";
+"Enter this phone's password to open your vault." = "Enter this phone's password to open your vault.";
