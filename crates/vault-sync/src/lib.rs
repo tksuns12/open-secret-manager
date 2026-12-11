@@ -8,10 +8,14 @@
 
 mod error;
 mod hpke_keys;
+#[cfg(feature = "sqlite")]
 mod inbox;
+#[cfg(feature = "sqlite")]
 mod invitation;
+#[cfg(feature = "sqlite")]
 mod membership;
 mod protocol;
+#[cfg(feature = "sqlite")]
 mod store_version;
 
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -22,10 +26,13 @@ pub use hpke_keys::{
     PqRecipientKeyPair, PqRecipientPrivateKey, PqRecipientPublicKey, RecipientKeyPair,
     PQ_RECIPIENT_PUBLIC_KEY_LEN,
 };
+#[cfg(feature = "sqlite")]
 pub use inbox::{
     ApplyError, ApplyReport, InboxDisposition, InboxStatus, LockedInbox, ReceiveOutcome,
 };
+#[cfg(feature = "sqlite")]
 pub use invitation::{ApprovedInvitation, InvitationPolicy, InvitationStore, InvitationToken};
+#[cfg(feature = "sqlite")]
 pub use membership::{
     CommittedMembership, ConsensusPosition, MembershipPhase, MembershipStore, RotationPlan,
     RotationState, StagedRecipientKey,
@@ -34,9 +41,10 @@ pub use protocol::{
     DeviceId, MessageId, ProtocolLimits, RevisionId, SignedRevision, VaultId, WireRevision,
     MAX_CIPHERTEXT_BYTES,
 };
+#[cfg(feature = "sqlite")]
 pub use store_version::{check_store_version, claim_store_version, set_store_version};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod fixture_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod properties;

@@ -9,8 +9,14 @@
 
 #![deny(unsafe_code)]
 
+pub mod learner;
+pub mod pairing_wire;
+pub mod session;
+pub mod sync_wire;
+
 use std::collections::BTreeMap;
 
+use osm_peer_tls::is_valid_relay_ws_url;
 use osm_vault_core::{
     card,
     health::{PasswordHealth, Weakness},
@@ -21,6 +27,9 @@ use osm_vault_core::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::learner::LearnerNetworkState;
+use crate::session::{learner_sync_overview, LearnerJoinDriver, LearnerSyncDriver, SessionAction};
 
 fn now_unix() -> u64 {
     #[cfg(target_arch = "wasm32")]
@@ -1116,15 +1125,232 @@ impl WasmStandaloneVault {
         self.pending_import = None;
     }
 
-    pub fn set_network_state(&mut self, bytes: Option<Vec<u8>>) -> Result<(), JsError> {
-        self.inner
-            .set_network_state(bytes.as_deref())
+    /// Non-secret summary of non-voting Raft learner enrollment (unlocked-only).
+    pub fn learner_sync_overview_json(&self) -> Result<String, JsError> {
+        let overview = learner_sync_overview(&self.inner).map_err(to_js_err)?;
+        to_json(&overview)
+    }
+
+    /// Updates the stored relay WebSocket URL inside `encrypted_network_state`
+    /// while unlocked (e.g., if a self-hosted relay changes domain).
+    pub fn set_learner_relay_ws_url(&mut self, relay_ws_url: &str) -> Result<(), JsError> {
+        let url = relay_ws_url.trim();
+        if !is_valid_relay_ws_url(url) {
+            return Err(JsError::new(
+                "invalid relay WebSocket URL (use wss:// or local ws://127.0.0.1)",
+            ));
+        }
+        let mut net = LearnerNetworkState::open_from(&self.inner)
+            .map_err(to_js_err)?
+            .ok_or_else(|| JsError::new("standalone vault is not enrolled for sync"))?;
+        net.relay_ws_url = url.to_owned();
+        net.seal_into(&mut self.inner).map_err(to_js_err)
+    }
+}
+
+/// Batch of outbound opaque WebSocket actions emitted by sans-IO learner
+/// drivers. Carries only encrypted TLS/relay ciphertext frames — no secrets.
+#[wasm_bindgen]
+pub struct WasmActionBatch {
+    actions: Vec<SessionAction>,
+}
+
+#[wasm_bindgen]
+impl WasmActionBatch {
+    pub fn len(&self) -> usize {
+        self.actions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty()
+    }
+
+    pub fn kind(&self, idx: usize) -> String {
+        match self.actions.get(idx) {
+            Some(SessionAction::OpenSocket { .. }) => "open".to_owned(),
+            Some(SessionAction::SendBytes { .. }) => "send".to_owned(),
+            Some(SessionAction::CloseSocket { .. }) => "close".to_owned(),
+            None => String::new(),
+        }
+    }
+
+    pub fn socket_id(&self, idx: usize) -> u32 {
+        match self.actions.get(idx) {
+            Some(
+                SessionAction::OpenSocket { socket_id, .. }
+                | SessionAction::SendBytes { socket_id, .. }
+                | SessionAction::CloseSocket { socket_id },
+            ) => *socket_id,
+            None => 0,
+        }
+    }
+
+    pub fn bytes(&self, idx: usize) -> Vec<u8> {
+        match self.actions.get(idx) {
+            Some(SessionAction::OpenSocket { initial_bytes, .. }) => initial_bytes.clone(),
+            Some(SessionAction::SendBytes { bytes, .. }) => bytes.clone(),
+            Some(SessionAction::CloseSocket { .. }) | None => Vec::new(),
+        }
+    }
+}
+
+/// Sans-IO Pairing Wire v3 + non-voting Raft learner join session over
+/// `osm-relay --ws-listen`. All cryptographic secrets stay inside WASM.
+#[wasm_bindgen]
+pub struct WasmLearnerJoinSession {
+    driver: LearnerJoinDriver,
+    initial_actions: Vec<SessionAction>,
+}
+
+#[wasm_bindgen]
+impl WasmLearnerJoinSession {
+    /// Starts a non-voting learner join from an `OSM-PAIR1-` v2 away
+    /// invitation and the relay's WebSocket URL (`wss://.../osm-relay`).
+    pub fn start(
+        invitation_code: &str,
+        relay_ws_url: &str,
+    ) -> Result<WasmLearnerJoinSession, JsError> {
+        let (driver, initial_actions) =
+            LearnerJoinDriver::start(invitation_code, relay_ws_url, now_unix())
+                .map_err(to_js_err)?;
+        Ok(Self {
+            driver,
+            initial_actions,
+        })
+    }
+
+    pub fn relay_ws_url(&self) -> String {
+        self.driver.relay_ws_url().to_owned()
+    }
+
+    pub fn take_initial_actions(&mut self) -> WasmActionBatch {
+        WasmActionBatch {
+            actions: std::mem::take(&mut self.initial_actions),
+        }
+    }
+
+    pub fn on_socket_bytes(
+        &mut self,
+        socket_id: u32,
+        bytes: &[u8],
+    ) -> Result<WasmActionBatch, JsError> {
+        let actions = self
+            .driver
+            .on_socket_bytes(socket_id, bytes)
+            .map_err(to_js_err)?;
+        Ok(WasmActionBatch { actions })
+    }
+
+    pub fn on_socket_closed(&mut self, socket_id: u32) {
+        self.driver.on_socket_closed(socket_id);
+    }
+
+    pub fn ping_relay(&mut self) -> Result<WasmActionBatch, JsError> {
+        let actions = self.driver.ping_relay().map_err(to_js_err)?;
+        Ok(WasmActionBatch { actions })
+    }
+
+    pub fn confirm_sas(&mut self) -> Result<(), JsError> {
+        self.driver.confirm_sas().map_err(to_js_err)
+    }
+
+    pub fn status_json(&self) -> Result<String, JsError> {
+        to_json(&self.driver.status())
+    }
+
+    /// Finalizes enrollment once `status_json().readyToFinish` is true, creating
+    /// the unlocked `WasmStandaloneVault` with encrypted learner state sealed
+    /// inside `OSM-SV1`.
+    pub fn finish(&mut self, password: &str) -> Result<WasmStandaloneVault, JsError> {
+        let inner = self
+            .driver
+            .finish(password, now_unix())
+            .map_err(to_js_err)?;
+        Ok(WasmStandaloneVault {
+            inner,
+            pending_import: None,
+        })
+    }
+
+    pub fn close_all(&mut self) -> WasmActionBatch {
+        WasmActionBatch {
+            actions: self.driver.close_all(),
+        }
+    }
+}
+
+/// Sans-IO unlocked-only Raft learner control + Sync v2 session over
+/// `osm-relay --ws-listen`. Immediately close all sockets and `.free()` on
+/// lock, idle timeout, or tab close.
+#[wasm_bindgen]
+pub struct WasmLearnerSyncSession {
+    driver: LearnerSyncDriver,
+    initial_actions: Vec<SessionAction>,
+}
+
+#[wasm_bindgen]
+impl WasmLearnerSyncSession {
+    pub fn start(vault: &WasmStandaloneVault) -> Result<WasmLearnerSyncSession, JsError> {
+        let (driver, initial_actions) =
+            LearnerSyncDriver::start(&vault.inner).map_err(to_js_err)?;
+        Ok(Self {
+            driver,
+            initial_actions,
+        })
+    }
+
+    pub fn relay_ws_url(&self) -> String {
+        self.driver.relay_ws_url().to_owned()
+    }
+
+    pub fn take_initial_actions(&mut self) -> WasmActionBatch {
+        WasmActionBatch {
+            actions: std::mem::take(&mut self.initial_actions),
+        }
+    }
+
+    pub fn dial_peers(
+        &mut self,
+        vault: &mut WasmStandaloneVault,
+    ) -> Result<WasmActionBatch, JsError> {
+        let actions = self
+            .driver
+            .dial_peers(&mut vault.inner)
+            .map_err(to_js_err)?;
+        Ok(WasmActionBatch { actions })
+    }
+
+    pub fn on_socket_bytes(
+        &mut self,
+        vault: &mut WasmStandaloneVault,
+        socket_id: u32,
+        bytes: &[u8],
+    ) -> Result<WasmActionBatch, JsError> {
+        let actions = self
+            .driver
+            .on_socket_bytes(&mut vault.inner, socket_id, bytes)
+            .map_err(to_js_err)?;
+        Ok(WasmActionBatch { actions })
+    }
+
+    pub fn on_socket_closed(&mut self, socket_id: u32) {
+        self.driver.on_socket_closed(socket_id);
+    }
+
+    pub fn status_json(&self) -> Result<String, JsError> {
+        to_json(&self.driver.status())
+    }
+
+    pub fn save_state(&mut self, vault: &mut WasmStandaloneVault) -> Result<(), JsError> {
+        self.driver
+            .save_state(&mut vault.inner, now_unix())
             .map_err(to_js_err)
     }
 
-    pub fn get_network_state(&self) -> Result<Option<Vec<u8>>, JsError> {
-        let state = self.inner.get_network_state().map_err(to_js_err)?;
-        Ok(state.map(|z| z.to_vec()))
+    pub fn close_all(&mut self) -> WasmActionBatch {
+        WasmActionBatch {
+            actions: self.driver.close_all(),
+        }
     }
 }
 

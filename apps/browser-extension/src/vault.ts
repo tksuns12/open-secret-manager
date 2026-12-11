@@ -19,6 +19,7 @@ import {
   saveStandaloneSnapshotBytes,
   STANDALONE_CONFIG_KEY,
 } from "./standalone-storage.ts";
+import { ActiveJoinController, runUnlockedLearnerSync } from "./standalone-sync.ts";
 import { isWasmVaultAvailable, loadWasmVault } from "./wasm-vault.ts";
 import type {
   CxfExportOutDto,
@@ -28,6 +29,8 @@ import type {
   ItemDetailDto,
   ItemKind,
   ItemSummaryDto,
+  JoinSessionStatusDto,
+  LearnerSyncOverviewDto,
   TotpCodeDto,
   WasmStandaloneVaultHandle,
   WasmVault,
@@ -59,6 +62,19 @@ const restoreRecoveryKey = document.getElementById("restore-recovery-key") as HT
 const restorePassword = document.getElementById("restore-password") as HTMLInputElement;
 const restoreConfirm = document.getElementById("restore-confirm") as HTMLInputElement;
 const restoreSubmit = document.getElementById("restore-submit") as HTMLButtonElement;
+
+const joinForm = document.getElementById("join-form") as HTMLFormElement;
+const joinCodeInput = document.getElementById("join-code") as HTMLInputElement;
+const joinRelayWsInput = document.getElementById("join-relay-ws") as HTMLInputElement;
+const joinPasswordInput = document.getElementById("join-password") as HTMLInputElement;
+const joinConfirmInput = document.getElementById("join-confirm") as HTMLInputElement;
+const joinStartBtn = document.getElementById("join-start-btn") as HTMLButtonElement;
+const joinProgressBox = document.getElementById("join-progress-box") as HTMLDivElement;
+const joinStageText = document.getElementById("join-stage-text") as HTMLParagraphElement;
+const joinSasBox = document.getElementById("join-sas-box") as HTMLDivElement;
+const joinSasCode = document.getElementById("join-sas-code") as HTMLSpanElement;
+const joinConfirmSasBtn = document.getElementById("join-confirm-sas-btn") as HTMLButtonElement;
+const joinCancelBtn = document.getElementById("join-cancel-btn") as HTMLButtonElement;
 
 const unlockPrfBtn = document.getElementById("unlock-prf-btn") as HTMLButtonElement;
 const unlockForm = document.getElementById("unlock-form") as HTMLFormElement;
@@ -159,6 +175,16 @@ const prfStatusEl = document.getElementById("prf-status") as HTMLParagraphElemen
 const prfEnableBtn = document.getElementById("prf-enable-btn") as HTMLButtonElement;
 const prfDisableBtn = document.getElementById("prf-disable-btn") as HTMLButtonElement;
 
+const syncRemovedBanner = document.getElementById("sync-removed-banner") as HTMLDivElement;
+const syncLocalOnlyNote = document.getElementById("sync-local-only-note") as HTMLDivElement;
+const syncEnrolledBody = document.getElementById("sync-enrolled-body") as HTMLDivElement;
+const syncMetaEl = document.getElementById("sync-meta") as HTMLDivElement;
+const syncNowBtn = document.getElementById("sync-now-btn") as HTMLButtonElement;
+const syncResultText = document.getElementById("sync-result-text") as HTMLParagraphElement;
+const syncRelayForm = document.getElementById("sync-relay-form") as HTMLFormElement;
+const syncRelayWsInput = document.getElementById("sync-relay-ws-input") as HTMLInputElement;
+const syncRelaySaveBtn = document.getElementById("sync-relay-save-btn") as HTMLButtonElement;
+
 const changePwForm = document.getElementById("change-pw-form") as HTMLFormElement;
 const changeCurrentPw = document.getElementById("change-current-pw") as HTMLInputElement;
 const changeNewPw = document.getElementById("change-new-pw") as HTMLInputElement;
@@ -171,6 +197,10 @@ let currentDetail: ItemDetailDto | null = null;
 let idleLockMinutes = DEFAULT_IDLE_LOCK_MINUTES;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let totpTimer: ReturnType<typeof setInterval> | null = null;
+let joinController: ActiveJoinController | null = null;
+let pendingJoinPassword: string | null = null;
+let joinFinishing = false;
+let syncAbortController: AbortController | null = null;
 
 function setStatus(kind: "none" | "ok" | "error", text: string) {
   statusEl.dataset.kind = kind;
@@ -204,11 +234,39 @@ function clearAllInputsAndSecrets() {
   itemListEl.textContent = "";
   trashListEl.textContent = "";
   healthBodyEl.textContent = "";
+  syncMetaEl.textContent = "";
+  syncResultText.textContent = "";
+  joinSasCode.textContent = "";
+  joinProgressBox.hidden = true;
   importPreviewBox.hidden = true;
+}
+
+function disposeJoinSession() {
+  pendingJoinPassword = null;
+  joinFinishing = false;
+  if (joinController) {
+    joinController.dispose();
+    joinController = null;
+  }
+  joinStartBtn.disabled = false;
+  joinProgressBox.hidden = true;
+  joinSasBox.hidden = true;
+  joinSasCode.textContent = "";
+  joinConfirmSasBtn.hidden = true;
+  joinConfirmSasBtn.disabled = false;
+}
+
+function abortActiveSync() {
+  if (syncAbortController) {
+    syncAbortController.abort();
+    syncAbortController = null;
+  }
 }
 
 function wipeHandle() {
   stopTimers();
+  abortActiveSync();
+  disposeJoinSession();
   if (vault) {
     try { vault.lock(); } catch { /* already locked */ }
     try { vault.free(); } catch { /* already freed */ }
@@ -268,6 +326,7 @@ function selectTab(panelId: string) {
   }
   if (panelId === "panel-trash") renderTrash();
   else if (panelId === "panel-health") renderHealth();
+  else if (panelId === "panel-sync") renderSyncPanel();
   else if (panelId === "panel-security") renderSecurityPanel();
   else if (panelId === "panel-generator" && !genOutputInput.value) runGeneratePassword();
 }
@@ -855,6 +914,124 @@ importCancelBtn.addEventListener("click", () => {
   importPreviewBox.hidden = true;
 });
 
+function renderSyncPanel() {
+  if (!vault || !vault.is_unlocked()) return;
+  try {
+    const overview = JSON.parse(vault.learner_sync_overview_json()) as LearnerSyncOverviewDto;
+    syncRemovedBanner.hidden = !overview.removed;
+    syncLocalOnlyNote.hidden = overview.enrolled;
+    syncEnrolledBody.hidden = !overview.enrolled;
+    if (!overview.enrolled) return;
+
+    syncMetaEl.textContent = "";
+    appendKvRow(
+      syncMetaEl,
+      msg("vaultSyncMetaRole", "Role"),
+      msg("vaultSyncMetaRoleLearner", "Non-voting learner (unlocked-only)"),
+    );
+    appendKvRow(syncMetaEl, msg("vaultSyncMetaEpoch", "Key epoch"), String(overview.epoch));
+    appendKvRow(syncMetaEl, msg("vaultSyncMetaMembers", "Active members"), String(overview.memberCount));
+    const devSpan = document.createElement("span");
+    devSpan.className = "mono";
+    devSpan.dataset.deviceId = overview.deviceIdHex;
+    devSpan.textContent = overview.deviceIdHex;
+    appendKvRow(syncMetaEl, msg("vaultSyncMetaDeviceId", "Device ID"), devSpan);
+    appendKvRow(
+      syncMetaEl,
+      msg("vaultSyncMetaLastSynced", "Last synced"),
+      overview.lastSyncedAt
+        ? new Date(overview.lastSyncedAt * 1000).toLocaleString()
+        : msg("vaultSyncNever", "Not synced yet"),
+    );
+
+    syncRelayWsInput.value = overview.relayWsUrl ?? "";
+    syncNowBtn.disabled = overview.removed || syncAbortController !== null;
+    syncRelaySaveBtn.disabled = overview.removed;
+  } catch (err) {
+    setStatus("error", err instanceof Error ? err.message : "Could not read sync status.");
+  }
+}
+
+async function runSyncNow() {
+  if (!wasm || !vault || !vault.is_unlocked() || syncAbortController) return;
+  const controller = new AbortController();
+  syncAbortController = controller;
+  syncNowBtn.disabled = true;
+  syncNowBtn.textContent = msg("vaultSyncingBtn", "Syncing…");
+  syncResultText.textContent = "";
+  try {
+    const result = await runUnlockedLearnerSync(wasm, vault, {
+      signal: controller.signal,
+    });
+    if (!vault || !vault.is_unlocked()) return;
+    await persistVault();
+    renderItemList();
+    renderSyncPanel();
+    if (result.removed) {
+      const removedMsg = msg(
+        "vaultSyncRemovedDetected",
+        "This browser has been removed from the vault by voting devices.",
+      );
+      syncResultText.textContent = removedMsg;
+      setStatus("error", removedMsg);
+    } else if (result.error) {
+      syncResultText.textContent = result.error;
+      setStatus("error", result.error);
+    } else if (result.peersSynced === 0 && result.peersUnreachable > 0) {
+      const offlineMsg = msg(
+        "vaultSyncNoPeersReachable",
+        "Sync finished: no peer devices were online on the relay.",
+      );
+      syncResultText.textContent = offlineMsg;
+      setStatus("ok", offlineMsg);
+    } else {
+      const summary = msg(
+        "vaultSyncDoneSummary",
+        "Sync complete: sent $1, applied $2 (epoch $3).",
+        [String(result.sync.sent), String(result.sync.applied), String(result.epoch)],
+      );
+      syncResultText.textContent = summary;
+      setStatus("ok", summary);
+    }
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    const text = err instanceof Error ? err.message : "Sync failed.";
+    syncResultText.textContent = text;
+    setStatus("error", text);
+  } finally {
+    if (syncAbortController === controller) {
+      syncAbortController = null;
+    }
+    syncNowBtn.textContent = msg("vaultSyncNowBtn", "Sync now");
+    if (vault && vault.is_unlocked()) {
+      renderSyncPanel();
+    }
+  }
+}
+
+syncNowBtn.addEventListener("click", () => {
+  void runSyncNow();
+});
+
+syncRelayForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!vault || !vault.is_unlocked()) return;
+  const nextUrl = syncRelayWsInput.value.trim();
+  void (async () => {
+    try {
+      vault!.set_learner_relay_ws_url(nextUrl);
+      await persistVault();
+      renderSyncPanel();
+      setStatus(
+        "ok",
+        msg("vaultSyncRelaySaved", "Relay WebSocket URL updated inside encrypted vault state."),
+      );
+    } catch (err) {
+      setStatus("error", err instanceof Error ? err.message : "Invalid relay WebSocket URL.");
+    }
+  })();
+});
+
 function renderSecurityPanel() {
   if (!vault || !vault.is_unlocked()) return;
   const enabled = vault.has_prf();
@@ -1015,6 +1192,113 @@ restoreForm.addEventListener("submit", (event) => {
       restoreSubmit.disabled = false;
     }
   })();
+});
+
+function describeJoinStage(st: JoinSessionStatusDto): string {
+  switch (st.stage) {
+    case "connecting_relay":
+      return msg("vaultJoinStageConnecting", "Connecting to relay over post-quantum pinned mTLS…");
+    case "dialing_inviter":
+      return msg("vaultJoinStageDialing", "Reaching inviting device through relay…");
+    case "pairing_handshake":
+      return msg("vaultJoinStageHandshake", "Running Pairing Wire v3 handshake…");
+    case "awaiting_approval":
+      return msg("vaultJoinStageApproval", "Compare the 6-digit code on both devices, then confirm on both sides.");
+    case "enrolling":
+      return msg("vaultJoinStageEnrolling", "Confirmed! Replicating control plane and receiving hybrid OSK2 epoch keys…");
+    case "ready_to_finish":
+      return msg("vaultJoinStageFinishing", "Finalizing encrypted browser vault…");
+    case "failed":
+      return st.error ?? "Pairing failed.";
+  }
+}
+
+function handleJoinStatusUpdate(st: JoinSessionStatusDto) {
+  joinProgressBox.hidden = false;
+  joinStageText.textContent = describeJoinStage(st);
+  if (st.sas) {
+    joinSasCode.textContent = st.sas;
+    joinSasBox.hidden = false;
+    joinConfirmSasBtn.hidden = st.ownerConfirmed;
+    joinConfirmSasBtn.disabled = st.ownerConfirmed;
+  }
+  if (st.stage === "failed") {
+    setStatus("error", st.error ?? "Pairing failed.");
+    joinStartBtn.disabled = false;
+    return;
+  }
+  if (st.readyToFinish && !joinFinishing && joinController && pendingJoinPassword) {
+    joinFinishing = true;
+    const pw = pendingJoinPassword;
+    pendingJoinPassword = null;
+    const ctrl = joinController;
+    joinController = null;
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const handle = ctrl.finish(pw);
+          joinCodeInput.value = "";
+          joinRelayWsInput.value = "";
+          await saveStandaloneSnapshotBytes(handle.export_snapshot());
+          wipeHandle();
+          vault = handle;
+          setStatus(
+            "ok",
+            msg("vaultJoinSuccessNotice", "Joined vault as a non-voting learner. Running initial sync…"),
+          );
+          enterUnlockedWorkspace();
+          void runSyncNow();
+        } catch (err) {
+          ctrl.dispose();
+          disposeJoinSession();
+          setStatus("error", err instanceof Error ? err.message : "Could not finish enrollment.");
+        }
+      })();
+    }, 0);
+  }
+}
+
+joinForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!wasm) return;
+  const code = joinCodeInput.value.trim();
+  const relayWs = joinRelayWsInput.value.trim();
+  const pw = joinPasswordInput.value;
+  const conf = joinConfirmInput.value;
+  joinPasswordInput.value = "";
+  joinConfirmInput.value = "";
+  if (pw.length < 8) {
+    setStatus("error", msg("errVaultPasswordShort", "Master password must be at least 8 characters."));
+    return;
+  }
+  if (pw !== conf) {
+    setStatus("error", msg("errVaultPasswordMismatch", "Passwords do not match."));
+    return;
+  }
+  disposeJoinSession();
+  joinStartBtn.disabled = true;
+  pendingJoinPassword = pw;
+  setStatus("none", "");
+  try {
+    joinController = ActiveJoinController.start(wasm, code, relayWs, handleJoinStatusUpdate);
+  } catch (err) {
+    disposeJoinSession();
+    setStatus("error", err instanceof Error ? err.message : "Could not start pairing.");
+  }
+});
+
+joinConfirmSasBtn.addEventListener("click", () => {
+  if (!joinController) return;
+  try {
+    joinController.confirmSas();
+  } catch (err) {
+    setStatus("error", err instanceof Error ? err.message : "Could not confirm verification code.");
+  }
+});
+
+joinCancelBtn.addEventListener("click", () => {
+  disposeJoinSession();
+  setStatus("none", "");
 });
 
 unlockPrfBtn.addEventListener("click", () => {

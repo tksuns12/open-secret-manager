@@ -52,5 +52,6 @@ ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
 openraft = { version = "0.9.25", default-features = false, features = ["serde", "storage-v2"] }
 osm-browser-link = { path = "../browser-link" }
 osm-vault-browser = { path = "../vault-browser" }
+osm-wasm-vault = { path = "../wasm-vault" }
 tempfile = "3.24.0"
 tokio = { version = "1.53.1", features = ["test-util"] }

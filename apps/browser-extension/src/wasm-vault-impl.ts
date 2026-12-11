@@ -3,7 +3,12 @@
 // When `target/wasm-vault-pkg-web` is present, `build.mjs` replaces this
 // import with the real wasm-bindgen bindings.
 
-import type { WasmStandaloneVaultHandle, WasmVaultCreatedHandle } from "./wasm-vault-types.ts";
+import type {
+  WasmLearnerJoinSessionHandle,
+  WasmLearnerSyncSessionHandle,
+  WasmStandaloneVaultHandle,
+  WasmVaultCreatedHandle,
+} from "./wasm-vault-types.ts";
 
 export const WASM_VAULT_AVAILABLE = false;
 
@@ -19,6 +24,14 @@ export const WasmStandaloneVault = {
   create(): WasmVaultCreatedHandle { unavailable(); },
   from_snapshot(): WasmStandaloneVaultHandle { unavailable(); },
   restore_backup(): WasmStandaloneVaultHandle { unavailable(); },
+};
+
+export const WasmLearnerJoinSession = {
+  start(): WasmLearnerJoinSessionHandle { unavailable(); },
+};
+
+export const WasmLearnerSyncSession = {
+  start(): WasmLearnerSyncSessionHandle { unavailable(); },
 };
 
 export function generate_password_json(): string { unavailable(); }

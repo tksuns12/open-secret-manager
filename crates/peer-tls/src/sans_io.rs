@@ -248,6 +248,12 @@ impl FrameDecoder {
         }
     }
 
+    /// Updates the maximum permitted frame body size without discarding any
+    /// already-buffered bytes from the stream.
+    pub fn set_max_body(&mut self, max_body: usize) {
+        self.max_body = max_body.min(MAX_FRAME_BYTES);
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if self.buffer.is_empty() && bytes.len() >= LENGTH_PREFIX {
             let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;

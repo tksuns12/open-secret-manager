@@ -49,6 +49,7 @@ pub enum Error {
     RotationRecipientMismatch,
     #[error("rotation epoch must advance by exactly one")]
     InvalidRotationEpoch,
+    #[cfg(feature = "sqlite")]
     #[error("database operation failed")]
     Database(#[from] rusqlite::Error),
 }

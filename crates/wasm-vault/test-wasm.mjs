@@ -148,9 +148,10 @@ const authResponse = JSON.parse(
 assert.equal(authResponse.type, "public-key");
 assert.ok(authResponse.response.signature);
 
-// iOS-model encrypted network state blob + WebAuthn PRF fast-unlock setup.
-const netBlob = new TextEncoder().encode('{"seed":"SEED-SECRET-999","token":"RELAY-TOKEN-999"}');
-vault.set_network_state(netBlob);
+// Learner sync overview (unlocked-only, iOS model) + WebAuthn PRF fast-unlock setup.
+const syncOverview = JSON.parse(vault.learner_sync_overview_json());
+assert.equal(syncOverview.enrolled, false);
+assert.equal(syncOverview.removed, false);
 const prfSalt = wasm.random_bytes(32);
 const prfOutput = wasm.random_bytes(32);
 const credId = "d2ViYXV0aG4tcHJmLWNyZWQ";
@@ -162,7 +163,7 @@ const backupBytes = vault.export_backup();
 vault.lock();
 assert.equal(vault.is_unlocked(), false);
 assert.throws(() => vault.list_items_json(), /locked/i);
-assert.throws(() => vault.get_network_state(), /locked/i);
+assert.throws(() => vault.learner_sync_overview_json(), /unlocked/i);
 
 const snapshot = vault.export_snapshot();
 const snapText = new TextDecoder().decode(snapshot);
@@ -173,8 +174,6 @@ for (const secret of [
   "918273",
   "4242424242424242",
   "999-88-7777-TOP-SECRET",
-  "SEED-SECRET-999",
-  "RELAY-TOKEN-999",
 ]) {
   assert.equal(snapText.includes(secret), false, `snapshot leaked ${secret}`);
 }

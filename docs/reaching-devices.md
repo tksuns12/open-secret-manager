@@ -199,11 +199,14 @@ Mac and in a Linux container, written for one.
 6. To stop: Stop using it, in the same panel; the other devices stop with
    their next sync.
 
-## Browser WebSocket adapter (Track 1, since 2026-12-11)
+## Browser WebSocket adapter (Tracks 1 and 2, since 2026-12-11)
 
-To pair a browser extension directly with an enrolled phone without installing
-the desktop app ([ADR 0002](adr/0002-browser-extension-without-desktop.md)),
-build `osm-relay` with the opt-in `relay-ws` feature:
+To reach devices from the browser extension without installing the desktop app
+([ADR 0002](adr/0002-browser-extension-without-desktop.md))—either for
+**Track 1** (thin extension paired directly with an enrolled phone over `b'B'`)
+or **Track 2** (opt-in standalone browser extension joining an existing vault as
+a non-voting Raft learner via an away `OSM-PAIR1-` v2 invitation and syncing
+while unlocked)—build `osm-relay` with the opt-in `relay-ws` feature:
 
 ```sh
 cargo build --release --locked -p osm-vault-peer --features relay-ws --bin osm-relay
@@ -214,9 +217,18 @@ a TLS-terminating reverse proxy (such as Caddy, Nginx, or Fly.io) forwarding
 `wss://<host>/osm-relay` to that address, and pass
 `--ws-trust-proxy-header x-forwarded-for` (or `fly-client-ip`) so per-IP
 pre-auth rate limits see real client addresses. Outer WebPKI TLS satisfies the
-browser's `wss://` requirement while every relay control frame and peer fill
-session stays inside a second, pinned `X25519MLKEM768` + Ed25519 mutual TLS 1.3
-stream. By default, `--ws-listen` allows only the published Chrome Web Store
-extension origin and `moz-extension://<uuid>` origins (refusing ordinary web
-pages with HTTP 403); pass `--ws-allow-origin <origin>` only for local unpacked
-extension testing.
+browser's `wss://` requirement while every relay control frame, pairing
+exchange, Raft control stream, and fill or sync session stays inside a second,
+pinned `X25519MLKEM768` + Ed25519 mutual TLS 1.3 stream. By default,
+`--ws-listen` allows only the published Chrome Web Store extension origin and
+`moz-extension://<uuid>` origins (refusing ordinary web pages with HTTP 403);
+pass `--ws-allow-origin <origin>` only for local unpacked extension testing.
+
+For **Track 2 standalone sync**, create a non-voting away invitation on an
+existing device (`invite without-vote away` in `osm-peer`, or a non-voting
+"away from this network" invitation in the desktop app), then paste the
+`OSM-PAIR1-` code and your relay's `wss://<host>/osm-relay` URL into the
+standalone vault workspace (`vault.html`) and verify the 6-digit code on both
+devices. The browser learner never syncs while locked: open `vault.html`,
+unlock, and use the **Sync** tab to pull and push revisions or update the
+relay WebSocket URL.

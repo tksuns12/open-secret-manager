@@ -29,7 +29,6 @@ use rustls::{
         NoServerSessionStorage,
     },
     sign::{CertifiedKey, SingleCertAndKey},
-    time_provider::TimeProvider,
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, ServerConfig,
     SignatureScheme,
 };
@@ -55,6 +54,7 @@ pub use crate::sans_io::{
     MAX_PREAUTH_FRAME_BYTES, MAX_RELAY_FRAME_BYTES, PAIRING_OPENING, RELAY_CONTROL, RELAY_JOIN,
     RELAY_PROTOCOL_VERSION,
 };
+pub use rustls::time_provider::TimeProvider;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

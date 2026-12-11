@@ -359,6 +359,48 @@
         </form>
       </div>
     </div>
+
+    <div id="join-card" class="card" style="margin-top: 16px;">
+      <h2 data-i18n="vaultJoinHeading">Join an existing vault (non-voting learner)</h2>
+      <p class="muted" data-i18n="vaultJoinDesc">Pair this browser with an existing Open Secret Manager device using an away non-voting invitation (OSM-PAIR1-) over your osm-relay WebSocket endpoint. This browser never votes in membership changes and syncs only while unlocked.</p>
+      <form id="join-form">
+        <div class="grid-2">
+          <div>
+            <label class="field" for="join-code" data-i18n="vaultJoinCodeLabel">Away invitation code (OSM-PAIR1-...)</label>
+            <input id="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="OSM-PAIR1-..." required>
+          </div>
+          <div>
+            <label class="field" for="join-relay-ws" data-i18n="vaultJoinRelayWsLabel">Relay WebSocket URL (wss://.../osm-relay)</label>
+            <input id="join-relay-ws" type="url" autocomplete="off" spellcheck="false" placeholder="wss://relay.example.com/osm-relay" required>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label class="field" for="join-password" data-i18n="vaultNewBrowserPasswordLabel">Master password for this browser</label>
+            <input id="join-password" type="password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <div>
+            <label class="field" for="join-confirm" data-i18n="vaultConfirmPasswordLabel">Confirm master password</label>
+            <input id="join-confirm" type="password" autocomplete="new-password" minlength="8" required>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="join-start-btn" type="submit" class="primary" data-i18n="vaultJoinStartBtn">Start pairing</button>
+        </div>
+      </form>
+
+      <div id="join-progress-box" class="card notice" hidden style="margin-top: 14px;">
+        <p id="join-stage-text" style="margin: 0 0 8px; font-weight: 600;"></p>
+        <div id="join-sas-box" hidden style="margin: 10px 0;">
+          <p style="margin: 0 0 6px;" data-i18n="vaultJoinSasPrompt">Verify that this 6-digit code matches the inviting device before approving:</p>
+          <span id="join-sas-code" class="totp-box"></span>
+        </div>
+        <div class="actions">
+          <button id="join-confirm-sas-btn" type="button" class="primary" hidden data-i18n="vaultJoinConfirmSasBtn">Confirm code matches</button>
+          <button id="join-cancel-btn" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section id="view-locked" class="narrow" hidden>
@@ -415,6 +457,7 @@
       <button type="button" class="tab-btn" role="tab" id="tab-generator" aria-selected="false" data-panel="panel-generator" data-i18n="vaultTabGenerator">Generator</button>
       <button type="button" class="tab-btn" role="tab" id="tab-health" aria-selected="false" data-panel="panel-health" data-i18n="vaultTabHealth">Health</button>
       <button type="button" class="tab-btn" role="tab" id="tab-backup" aria-selected="false" data-panel="panel-backup" data-i18n="vaultTabBackup">Backup & Import</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-sync" aria-selected="false" data-panel="panel-sync" data-i18n="vaultTabSync">Sync</button>
       <button type="button" class="tab-btn" role="tab" id="tab-security" aria-selected="false" data-panel="panel-security" data-i18n="vaultTabSecurity">Security</button>
     </nav>
 
@@ -657,6 +700,42 @@
               <button id="import-cancel-btn" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="panel-sync" role="tabpanel" aria-labelledby="tab-sync" hidden>
+      <div id="sync-removed-banner" class="card warn" hidden>
+        <h2 data-i18n="vaultSyncRemovedTitle">This browser was removed from the vault</h2>
+        <p data-i18n="vaultSyncRemovedDesc">The vault's voting devices removed this browser and rotated the vault key. Local items remain readable, but sync is disabled permanently.</p>
+      </div>
+
+      <div id="sync-local-only-note" class="card notice" hidden>
+        <h2 data-i18n="vaultSyncLocalOnlyTitle">Local-only standalone vault</h2>
+        <p data-i18n="vaultSyncLocalOnlyDesc">This standalone vault was created or restored locally and is not enrolled in a multi-device control plane. To sync with Desktop or mobile devices, join an existing vault from an away non-voting invitation on a fresh standalone profile.</p>
+      </div>
+
+      <div id="sync-enrolled-body" class="grid-2" hidden>
+        <div class="card">
+          <h2 data-i18n="vaultSyncHeading">Non-voting learner sync (unlocked-only)</h2>
+          <p class="muted" data-i18n="vaultSyncDesc">Connects through your osm-relay using post-quantum pinned mTLS 1.3 (X25519MLKEM768) only while this vault window is unlocked. Locking or closing this window immediately closes all relay sockets and wipes transport keys from memory.</p>
+          <div id="sync-meta" class="detail-kv"></div>
+          <div class="actions">
+            <button id="sync-now-btn" type="button" class="primary" data-i18n="vaultSyncNowBtn">Sync now</button>
+          </div>
+          <p id="sync-result-text" class="muted" style="margin-top: 10px;"></p>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="vaultSyncRelayHeading">Relay WebSocket endpoint</h2>
+          <p class="muted" data-i18n="vaultSyncRelayDesc">Encrypted inside this vault under your master key (unreadable while locked). Update only if your self-hosted osm-relay WebSocket address changed.</p>
+          <form id="sync-relay-form">
+            <label class="field" for="sync-relay-ws-input" data-i18n="vaultJoinRelayWsLabel">Relay WebSocket URL (wss://.../osm-relay)</label>
+            <input id="sync-relay-ws-input" type="url" autocomplete="off" spellcheck="false" required>
+            <div class="actions">
+              <button id="sync-relay-save-btn" type="submit" data-i18n="vaultSaveBtn">Save</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>

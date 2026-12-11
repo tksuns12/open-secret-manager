@@ -187,6 +187,105 @@ export interface CxfExportOutDto {
   };
 }
 
+export interface LearnerSyncOverviewDto {
+  enrolled: boolean;
+  removed: boolean;
+  relayWsUrl: string | null;
+  relayAddress: string | null;
+  epoch: number;
+  memberCount: number;
+  peerCount: number;
+  lastSyncedAt: number | null;
+  deviceIdHex: string;
+}
+
+export interface JoinSessionStatusDto {
+  stage:
+    | "connecting_relay"
+    | "dialing_inviter"
+    | "pairing_handshake"
+    | "awaiting_approval"
+    | "enrolling"
+    | "ready_to_finish"
+    | "failed";
+  sas: string | null;
+  ownerConfirmed: boolean;
+  grantReceived: boolean;
+  enrolled: boolean;
+  readyToFinish: boolean;
+  epoch: number;
+  memberCount: number;
+  error: string | null;
+}
+
+export interface ReconcileReportDto {
+  authorized: number;
+  revoked: number;
+  installed: number[];
+  activated: number | null;
+  released: number;
+  awaitingKeys: number[];
+  removed: boolean;
+}
+
+export interface StandaloneSyncReportDto {
+  sent: number;
+  received: number;
+  duplicates: number;
+  applied: number;
+  quarantined: number;
+  pending: number;
+}
+
+export interface LearnerSyncStatusDto {
+  relayRegistered: boolean;
+  controlHeartbeatReceived: boolean;
+  peersDialed: boolean;
+  peersTotal: number;
+  peersSynced: number;
+  peersUnreachable: number;
+  peersRefused: number;
+  activeSyncConns: number;
+  done: boolean;
+  removed: boolean;
+  epoch: number;
+  memberCount: number;
+  reconcile: ReconcileReportDto;
+  sync: StandaloneSyncReportDto;
+  error: string | null;
+}
+
+export interface WasmActionBatchHandle extends WasmVaultDisposable {
+  len(): number;
+  is_empty(): boolean;
+  kind(idx: number): string;
+  socket_id(idx: number): number;
+  bytes(idx: number): Uint8Array;
+}
+
+export interface WasmLearnerJoinSessionHandle extends WasmVaultDisposable {
+  relay_ws_url(): string;
+  take_initial_actions(): WasmActionBatchHandle;
+  on_socket_bytes(socket_id: number, bytes: Uint8Array): WasmActionBatchHandle;
+  on_socket_closed(socket_id: number): void;
+  ping_relay(): WasmActionBatchHandle;
+  confirm_sas(): void;
+  status_json(): string;
+  finish(password: string): WasmStandaloneVaultHandle;
+  close_all(): WasmActionBatchHandle;
+}
+
+export interface WasmLearnerSyncSessionHandle extends WasmVaultDisposable {
+  relay_ws_url(): string;
+  take_initial_actions(): WasmActionBatchHandle;
+  dial_peers(vault: WasmStandaloneVaultHandle): WasmActionBatchHandle;
+  on_socket_bytes(vault: WasmStandaloneVaultHandle, socket_id: number, bytes: Uint8Array): WasmActionBatchHandle;
+  on_socket_closed(socket_id: number): void;
+  status_json(): string;
+  save_state(vault: WasmStandaloneVaultHandle): void;
+  close_all(): WasmActionBatchHandle;
+}
+
 export interface WasmVaultCreatedHandle extends WasmVaultDisposable {
   take_vault(): WasmStandaloneVaultHandle;
   recovery_key(): string;
@@ -238,8 +337,8 @@ export interface WasmStandaloneVaultHandle extends WasmVaultDisposable {
   preview_import_json(format: string, bytes: Uint8Array): string;
   confirm_import(): number;
   cancel_import(): void;
-  set_network_state(bytes: Uint8Array | undefined): void;
-  get_network_state(): Uint8Array | undefined;
+  learner_sync_overview_json(): string;
+  set_learner_relay_ws_url(relay_ws_url: string): void;
 }
 
 export interface WasmVault {
@@ -247,6 +346,12 @@ export interface WasmVault {
     create(password: string): WasmVaultCreatedHandle;
     from_snapshot(bytes: Uint8Array): WasmStandaloneVaultHandle;
     restore_backup(backup_bytes: Uint8Array, recovery_key: string, new_password: string): WasmStandaloneVaultHandle;
+  };
+  readonly WasmLearnerJoinSession: {
+    start(invitation_code: string, relay_ws_url: string): WasmLearnerJoinSessionHandle;
+  };
+  readonly WasmLearnerSyncSession: {
+    start(vault: WasmStandaloneVaultHandle): WasmLearnerSyncSessionHandle;
   };
   generate_password_json(policy_json: string): string;
   generate_passphrase_json(policy_json: string): string;

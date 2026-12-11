@@ -2611,6 +2611,41 @@ impl StandaloneVault {
             .collect()
     }
 
+    /// Stored revisions matching `ids` in insertion (parents-first) order, with
+    /// each ciphertext length, for Sync v2 batching.
+    pub fn stored_revision_sizes(&self, ids: &[[u8; 32]]) -> Vec<([u8; 32], usize)> {
+        let mut found = Vec::new();
+        for id in ids {
+            let hex = encode_hex_32(id);
+            if let Some(&idx) = self.revision_index.get(&hex) {
+                found.push((idx, *id, self.revisions[idx].ciphertext.len()));
+            }
+        }
+        found.sort_by_key(|(idx, _, _)| *idx);
+        found.dedup_by_key(|(idx, _, _)| *idx);
+        found.into_iter().map(|(_, id, len)| (id, len)).collect()
+    }
+
+    /// Missing parent revision IDs referenced by currently staged revisions.
+    pub fn staged_missing_parents(&self) -> Vec<String> {
+        let mut missing = BTreeSet::new();
+        for rev in &self.staged {
+            for parent in &rev.parents {
+                if !self.revision_index.contains_key(parent)
+                    && !self.staged_index.contains_key(parent)
+                {
+                    missing.insert(parent.clone());
+                }
+            }
+        }
+        missing.into_iter().collect()
+    }
+
+    /// Number of revisions currently waiting in the staging queue.
+    pub fn staged_count(&self) -> usize {
+        self.staged.len()
+    }
+
     /// All revision IDs held by this device (accepted, staged, or quarantined)
     /// as raw 32-byte digests for Sync v2 256-bucket summaries.
     pub fn held_revision_ids(&self) -> Vec<[u8; 32]> {
@@ -2738,6 +2773,52 @@ impl StandaloneVault {
             self.staged_index.insert(id, idx);
         }
         Ok(report)
+    }
+
+    /// Re-evaluates quarantined revisions whose authors are now authorized and
+    /// not revoked, applying any whose parents and epoch keys are present.
+    pub fn retry_quarantined(&mut self) -> Result<usize> {
+        self.key()?;
+        let held = std::mem::take(&mut self.quarantine);
+        self.quarantine_index.clear();
+        let ordered = parents_first(held);
+        let mut applied = 0usize;
+        let mut remaining = Vec::new();
+        for rev in ordered {
+            let active_author = self.devices.contains_key(&rev.author_device_id)
+                && !self.revoked.contains(&rev.author_device_id);
+            if !active_author {
+                remaining.push(rev);
+                continue;
+            }
+            match self.apply_encrypted_revision(rev.clone()) {
+                Ok(_) => applied += 1,
+                Err(Error::Quarantined | Error::MissingParent | Error::MissingEpochKey) => {
+                    remaining.push(rev);
+                }
+                Err(err) => {
+                    remaining.push(rev);
+                    for rest in remaining {
+                        let id = rest.revision_id();
+                        if !self.quarantine_index.contains_key(&id) {
+                            let idx = self.quarantine.len();
+                            self.quarantine.push(rest);
+                            self.quarantine_index.insert(id, idx);
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        for rev in remaining {
+            let id = rev.revision_id();
+            if !self.quarantine_index.contains_key(&id) {
+                let idx = self.quarantine.len();
+                self.quarantine.push(rev);
+                self.quarantine_index.insert(id, idx);
+            }
+        }
+        Ok(applied)
     }
 
     pub fn quarantined(&self) -> Result<Vec<QuarantinedRevision>> {
@@ -2896,6 +2977,16 @@ impl StandaloneVault {
         self.key()?;
         Ok(self.revoked.iter().copied().collect())
     }
+}
+
+fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0x0f)]));
+    }
+    out
 }
 
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
