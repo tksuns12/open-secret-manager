@@ -16,14 +16,17 @@ import { isFilled, isFilledCard, isFilledIdentity, isPrepared, type Field, type 
 import { outcomeOf, siteKeyOf, toBrowser, waitFor, type Outcome } from "./passkey";
 import { msg } from "./i18n";
 import { defaultBrowserLabel, detectBrowserKind, loadRemoteConfig, RemoteFillSession, RemoteTransportError, runRemotePairing, saveRemoteConfig, toRemoteStatusSnapshot, type PairingProgress, type StoredRemoteConfig, type TransportMode } from "./relay-transport";
+import { clampIdleLockMinutes, defaultStandaloneConfig, loadStandaloneConfig, loadStandaloneSnapshotMeta, saveStandaloneConfig, STANDALONE_CONFIG_KEY, STANDALONE_VAULT_KEY, toStandaloneStatusSnapshot, wipeStandaloneVault, type StandaloneConfig } from "./standalone-storage";
 import { isWasmBridgeAvailable, loadWasmBridge } from "./wasm-bridge";
+import { WASM_VAULT_AVAILABLE } from "./wasm-vault-avail";
 
 /**
- * A request the owner has yet to decide in the app: a login's, with the
+ * A request the owner has yet to decide in the app (Tier 1) or in the
+ * extension's Zero Standing Key popup (Tier 2 standalone): a login's, with the
  * connection to the document it was made in, or a card's, with one to each
  * document it names.
  */
-type Waiting = { tabId: number; giveUp: ReturnType<typeof setTimeout> } & (
+type Waiting = { tabId: number; giveUp: ReturnType<typeof setTimeout>; transport?: "native" | "remote" | "standalone" } & (
   | { kind: "login"; request: FillRequest; page: chrome.runtime.Port }
   | { kind: "signup"; request: SignupRequest; page: chrome.runtime.Port }
   | { kind: "card"; request: CardRequest; pages: Map<number, chrome.runtime.Port> }
@@ -95,9 +98,18 @@ const remoteConfigReady: Promise<void> = loadRemoteConfig().then((cfg) => {
   remoteConfig = cfg;
   remoteConfigLoaded = true;
 });
+let standaloneConfig: StandaloneConfig = defaultStandaloneConfig();
+let standaloneConfigLoaded = false;
+const standaloneConfigReady: Promise<void> = loadStandaloneConfig().then((cfg) => {
+  standaloneConfig = cfg;
+  standaloneConfigLoaded = true;
+});
+const configReady: Promise<void> = Promise.all([remoteConfigReady, standaloneConfigReady]).then(() => {});
+/** Dedicated popup windows/tabs opened for standalone WebAuthn passkey prompts. */
+const standalonePromptWindows = new Map<string, { windowId?: number; tabId?: number }>();
 let pairingState: PairingProgress = { state: "idle" };
 let pairingAbort: AbortController | null = null;
-/** Open options pages subscribed to Track 1 remote-device pairing status. */
+/** Open options pages subscribed to Track 1 remote-device and Track 2 standalone status. */
 const optionsPorts = new Set<chrome.runtime.Port>();
 /** Until when each origin or site's requests for passkeys are the browser's own. */
 const paused = new Map<string, number>();
@@ -438,22 +450,108 @@ function giveUp(requestId: string): ReturnType<typeof setTimeout> {
   return setTimeout(() => end(requestId, "problem", msg("errNoAnswer", "Open Secret Manager did not answer. Nothing was filled."), true), GIVE_UP_AFTER_MS);
 }
 
-/** Sends a request to the app, through the local native host or the paired remote device. */
+function activeTransportMode(): "native" | "remote" | "standalone" {
+  if (standaloneConfig.enabled && standaloneConfig.active) return "standalone";
+  if (remoteConfig.mode === "remote" && remoteConfig.pairing !== null) return "remote";
+  return "native";
+}
+
+function closeStandalonePrompt(requestId: string) {
+  const handle = standalonePromptWindows.get(requestId);
+  if (!handle) return;
+  standalonePromptWindows.delete(requestId);
+  if (handle.windowId !== undefined) {
+    void chrome.windows.remove(handle.windowId).catch(() => {});
+  } else if (handle.tabId !== undefined) {
+    void chrome.tabs.remove(handle.tabId).catch(() => {});
+  }
+}
+
+async function openStandalonePasskeyPrompt(requestId: string) {
+  const url = chrome.runtime.getURL(`popup.html?standaloneRequest=${encodeURIComponent(requestId)}`);
+  try {
+    const win = await chrome.windows.create({ url, type: "popup", width: 380, height: 540, focused: true });
+    if (win?.id !== undefined) {
+      if (waiting.has(requestId)) {
+        standalonePromptWindows.set(requestId, { windowId: win.id });
+      } else {
+        void chrome.windows.remove(win.id).catch(() => {});
+      }
+      return;
+    }
+  } catch { /* fall back to tab */ }
+  try {
+    const tab = await chrome.tabs.create({ url, active: true });
+    if (tab?.id !== undefined) {
+      if (waiting.has(requestId)) {
+        standalonePromptWindows.set(requestId, { tabId: tab.id });
+      } else {
+        void chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    }
+  } catch {
+    end(requestId, "none", "", false, toBrowser());
+  }
+}
+
+/** Sends a request to the app (Tier 1) or routes it to the extension's Zero Standing Key popup (Tier 2). */
 function begin(requestId: string, request: Waiting) {
   waiting.set(requestId, request);
-  show(request.tabId, "waiting", msg("statusAsking", "Asking Open Secret Manager…"));
-  if (remoteConfigLoaded) {
+  if (remoteConfigLoaded && standaloneConfigLoaded) {
     dispatchRequest(requestId, request);
     return;
   }
-  void remoteConfigReady.then(() => {
+  show(request.tabId, "waiting", msg("statusAsking", "Asking Open Secret Manager…"));
+  void configReady.then(() => {
     if (!waiting.has(requestId)) return;
     dispatchRequest(requestId, request);
   });
 }
 
 function dispatchRequest(requestId: string, request: Waiting) {
-  if (remoteConfig.mode === "remote" && remoteConfig.pairing !== null) {
+  const mode = activeTransportMode();
+  if (mode === "standalone") {
+    request.transport = "standalone";
+    if (!WASM_VAULT_AVAILABLE) {
+      end(requestId, "problem", msg("errStandaloneUnavailable", "Standalone vault support is not included in this extension build."), false);
+      return;
+    }
+    void loadStandaloneSnapshotMeta().then((meta) => {
+      if (!waiting.has(requestId)) return;
+      if (!meta.hasVault) {
+        if (request.kind === "passkey") {
+          end(requestId, "none", "", false, toBrowser());
+          return;
+        }
+        const popups = popupPorts.get(request.tabId);
+        if (popups) {
+          for (const port of [...popups]) {
+            try { port.postMessage({ type: "standalone:needs-setup", tabId: request.tabId }); } catch { popups.delete(port); }
+          }
+        }
+        end(requestId, "problem", msg("errStandaloneNoVault", "No standalone vault exists in this browser yet. Open the vault to create or restore one."), false);
+        return;
+      }
+      show(request.tabId, "waiting", request.kind === "passkey"
+        ? msg("statusStandaloneUnlockPasskey", "Unlock your standalone vault to answer this passkey request.")
+        : msg("statusStandaloneUnlock", "Unlock your standalone vault in the popup to fill this page."));
+      if (request.kind === "passkey") {
+        void openStandalonePasskeyPrompt(requestId);
+        return;
+      }
+      const popups = popupPorts.get(request.tabId);
+      if (popups) {
+        for (const port of [...popups]) {
+          try { port.postMessage({ type: "standalone:request", request: request.request }); } catch { popups.delete(port); }
+        }
+      }
+    });
+    return;
+  }
+
+  show(request.tabId, "waiting", msg("statusAsking", "Asking Open Secret Manager…"));
+  if (mode === "remote" && remoteConfig.pairing !== null) {
+    request.transport = "remote";
     const pairing = remoteConfig.pairing;
     if (!isWasmBridgeAvailable()) {
       end(requestId, "problem", msg("errRemoteUnavailable", "Remote device support is not included in this extension build."), false);
@@ -482,6 +580,7 @@ function dispatchRequest(requestId: string, request: Waiting) {
     remoteSession.send(request.request);
     return;
   }
+  request.transport = "native";
   try {
     connectHost().postMessage(request.request);
   } catch {
@@ -534,7 +633,15 @@ function end(requestId: string, mark: Mark, text: string, withdraw: boolean, out
   if (!request) return;
   waiting.delete(requestId);
   clearTimeout(request.giveUp);
-  if (withdraw) {
+  if (request.transport === "standalone") {
+    closeStandalonePrompt(requestId);
+    const popups = popupPorts.get(request.tabId);
+    if (popups) {
+      for (const port of [...popups]) {
+        try { port.postMessage({ type: "standalone:cancelled", requestId }); } catch { popups.delete(port); }
+      }
+    }
+  } else if (withdraw) {
     if (remoteSession) {
       if (waiting.size === 0) {
         const session = remoteSession;
@@ -551,6 +658,7 @@ function end(requestId: string, mark: Mark, text: string, withdraw: boolean, out
 }
 
 function finish(request: Waiting, mark: Mark, text: string, outcome?: Outcome) {
+  closeStandalonePrompt(request.request.requestId);
   if (request.kind === "passkey") {
     try { request.page.postMessage(outcome ?? toBrowser()); } catch { /* the page went away */ }
   }
@@ -896,54 +1004,140 @@ function tabLeft(tabId: number) {
   }
 }
 
-/** Handles the extension's own status/error popup (never exposes any vault list). */
+/** Handles the extension's own popup (status in Tier 1; Zero Standing Key unlock/picker in Tier 2). */
 function servePopup(port: chrome.runtime.Port) {
   const sender = port.sender;
+  const popupUrl = chrome.runtime.getURL("popup.html");
   if (
     sender?.id !== chrome.runtime.id
-    || sender.tab !== undefined
     || typeof sender.url !== "string"
-    || !sender.url.endsWith("/popup.html")
+    || (sender.url !== popupUrl && !sender.url.startsWith(`${popupUrl}?`) && !sender.url.startsWith(`${popupUrl}#`))
   ) {
     try { port.disconnect(); } catch { /* already closed */ }
     return;
   }
   let boundTab: number | null = null;
-  const unbind = () => {
-    if (boundTab === null) return;
-    const set = popupPorts.get(boundTab);
-    if (set) {
-      set.delete(port);
-      if (set.size === 0) popupPorts.delete(boundTab);
-    }
-    boundTab = null;
+  let claimedPasskeyId: string | null = null;
+  const bindTab = (tabId: number) => {
+    if (boundTab === tabId) return;
+    unbind(false);
+    boundTab = tabId;
+    let set = popupPorts.get(tabId);
+    if (!set) { set = new Set(); popupPorts.set(tabId, set); }
+    set.add(port);
   };
-  port.onDisconnect.addListener(unbind);
+  const unbind = (cancelStandaloneOnClose: boolean) => {
+    const prevTab = boundTab;
+    if (prevTab !== null) {
+      const set = popupPorts.get(prevTab);
+      if (set) {
+        set.delete(port);
+        if (set.size === 0) popupPorts.delete(prevTab);
+      }
+      boundTab = null;
+    }
+    if (!cancelStandaloneOnClose) return;
+    if (claimedPasskeyId !== null) {
+      const reqId = claimedPasskeyId;
+      claimedPasskeyId = null;
+      const req = waiting.get(reqId);
+      if (req && req.transport === "standalone") {
+        end(reqId, "none", "", false, toBrowser());
+      }
+    }
+    if (prevTab !== null && !popupPorts.has(prevTab)) {
+      for (const [reqId, req] of [...waiting]) {
+        if (req.tabId === prevTab && req.transport === "standalone" && req.kind !== "passkey") {
+          end(reqId, "none", "", false);
+        }
+      }
+    }
+  };
+  port.onDisconnect.addListener(() => unbind(true));
   port.onMessage.addListener((message: unknown) => {
     if (typeof message !== "object" || message === null) return;
-    const { type, tabId } = message as { type?: unknown; tabId?: unknown };
-    if (typeof tabId !== "number" || !Number.isInteger(tabId)) return;
-    if (boundTab !== tabId) {
-      unbind();
-      boundTab = tabId;
-      let set = popupPorts.get(tabId);
-      if (!set) { set = new Set(); popupPorts.set(tabId, set); }
-      set.add(port);
+    const msgObj = message as { type?: unknown; tabId?: unknown; requestId?: unknown; reply?: unknown; code?: unknown };
+    const { type } = msgObj;
+
+    if (type === "standalone:claim" && typeof msgObj.requestId === "string") {
+      const reqId = msgObj.requestId;
+      void configReady.then(async () => {
+        const req = waiting.get(reqId);
+        if (!req || req.transport !== "standalone") {
+          try { port.postMessage({ type: "close" }); } catch { /* gone */ }
+          return;
+        }
+        claimedPasskeyId = reqId;
+        bindTab(req.tabId);
+        const meta = await loadStandaloneSnapshotMeta();
+        try {
+          port.postMessage({ type: "mode", mode: activeTransportMode(), wasmVaultAvailable: WASM_VAULT_AVAILABLE, hasVault: meta.hasVault });
+          port.postMessage({ type: "standalone:request", request: req.request });
+        } catch { unbind(true); }
+      });
+      return;
     }
+
+    if (type === "standalone:reply") {
+      void configReady.then(() => {
+        if (activeTransportMode() !== "standalone") return;
+        const reply = msgObj.reply;
+        if (typeof reply !== "object" || reply === null) return;
+        const reqId = (reply as { requestId?: unknown }).requestId;
+        if (typeof reqId !== "string") return;
+        const pending = waiting.get(reqId);
+        if (!pending || pending.transport !== "standalone") return;
+        if (claimedPasskeyId === reqId) claimedPasskeyId = null;
+        fromHost(reply);
+      });
+      return;
+    }
+
+    if (type === "standalone:error" && typeof msgObj.requestId === "string" && typeof msgObj.code === "string") {
+      const reqId = msgObj.requestId;
+      const code = msgObj.code;
+      void configReady.then(() => {
+        if (activeTransportMode() !== "standalone") return;
+        const pending = waiting.get(reqId);
+        if (!pending || pending.transport !== "standalone") return;
+        if (claimedPasskeyId === reqId) claimedPasskeyId = null;
+        fromHost({ type: "error", requestId: reqId, code });
+      });
+      return;
+    }
+
+    const tabId = msgObj.tabId;
+    if (typeof tabId !== "number" || !Number.isInteger(tabId)) return;
+    bindTab(tabId);
     if (type === "cancel") {
       for (const [requestId, request] of waiting) {
         if (request.tabId === tabId) end(requestId, "none", msg("statusRequestCancelled", "Request cancelled."), true);
       }
       return;
     }
-    if (type === "open" && [...waiting.values()].some((other) => other.tabId === tabId && other.kind !== "passkey")) {
-      const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: msg("statusWaitingGeneric", "Waiting for you in Open Secret Manager.") };
-      try { port.postMessage({ type: "status", ...current }); } catch { unbind(); }
-      return;
-    }
     if (type === "open" || type === "ask") {
-      void chrome.tabs.get(tabId).then((tab) => ask(tab), () => {
-        try { port.postMessage({ type: "status", mark: "problem", text: msg("errTabReadFailed", "This tab could not be read.") }); } catch { unbind(); }
+      void configReady.then(async () => {
+        const mode = activeTransportMode();
+        const meta = mode === "standalone" ? await loadStandaloneSnapshotMeta() : { hasVault: false, updatedAtMs: null };
+        try {
+          port.postMessage({ type: "mode", mode, wasmVaultAvailable: WASM_VAULT_AVAILABLE, hasVault: meta.hasVault });
+        } catch { unbind(false); return; }
+
+        if (type === "open") {
+          const existing = [...waiting.values()].find((other) => other.tabId === tabId && other.kind !== "passkey");
+          if (existing) {
+            if (mode === "standalone" && existing.transport === "standalone") {
+              try { port.postMessage({ type: "standalone:request", request: existing.request }); } catch { unbind(false); }
+            } else {
+              const current = tabStatus.get(tabId) ?? { mark: "waiting" as Mark, text: msg("statusWaitingGeneric", "Waiting for you in Open Secret Manager.") };
+              try { port.postMessage({ type: "status", ...current }); } catch { unbind(false); }
+            }
+            return;
+          }
+        }
+        void chrome.tabs.get(tabId).then((tab) => ask(tab), () => {
+          try { port.postMessage({ type: "status", mark: "problem", text: msg("errTabReadFailed", "This tab could not be read.") }); } catch { unbind(false); }
+        });
       });
     }
   });
@@ -953,6 +1147,14 @@ function broadcastRemoteStatus() {
   const snapshot = toRemoteStatusSnapshot(remoteConfig, pairingState, isWasmBridgeAvailable());
   for (const port of [...optionsPorts]) {
     try { port.postMessage({ type: "remote:status", status: snapshot }); } catch { optionsPorts.delete(port); }
+  }
+}
+
+async function broadcastStandaloneStatus() {
+  const meta = await loadStandaloneSnapshotMeta();
+  const snapshot = toStandaloneStatusSnapshot(standaloneConfig, meta, WASM_VAULT_AVAILABLE);
+  for (const port of [...optionsPorts]) {
+    try { port.postMessage({ type: "standalone:status", status: snapshot }); } catch { optionsPorts.delete(port); }
   }
 }
 
@@ -1008,8 +1210,13 @@ async function startOptionsPairing(linkCodeText: string, browserLabel: string) {
     }
     remoteConfig = { version: 1, mode: "remote", pairing: paired };
     await saveRemoteConfig(remoteConfig);
+    if (standaloneConfig.active) {
+      standaloneConfig = { ...standaloneConfig, active: false };
+      await saveStandaloneConfig(standaloneConfig);
+    }
     pairingState = { state: "idle" };
     broadcastRemoteStatus();
+    void broadcastStandaloneStatus();
   } catch (err) {
     if (pairingAbort !== controller) return;
     pairingAbort = null;
@@ -1027,7 +1234,7 @@ async function startOptionsPairing(linkCodeText: string, browserLabel: string) {
   }
 }
 
-/** Handles Track 1 remote-device pairing and mode controls from the extension's own Options page. */
+/** Handles Track 1 remote-device pairing and Track 2 opt-in standalone controls from the extension's Options page. */
 function serveOptions(port: chrome.runtime.Port) {
   const sender = port.sender;
   const optionsUrl = chrome.runtime.getURL("options.html");
@@ -1048,13 +1255,25 @@ function serveOptions(port: chrome.runtime.Port) {
   });
   port.onMessage.addListener((message: unknown) => {
     if (typeof message !== "object" || message === null) return;
-    const msgObj = message as { type?: unknown; linkCode?: unknown; browserLabel?: unknown; mode?: unknown };
+    const msgObj = message as { type?: unknown; linkCode?: unknown; browserLabel?: unknown; mode?: unknown; minutes?: unknown };
     if (msgObj.type === "remote:status") {
       void remoteConfigReady.then(() => {
         try {
           port.postMessage({
             type: "remote:status",
             status: toRemoteStatusSnapshot(remoteConfig, pairingState, isWasmBridgeAvailable()),
+          });
+        } catch { optionsPorts.delete(port); }
+      });
+      return;
+    }
+    if (msgObj.type === "standalone:status") {
+      void standaloneConfigReady.then(async () => {
+        const meta = await loadStandaloneSnapshotMeta();
+        try {
+          port.postMessage({
+            type: "standalone:status",
+            status: toStandaloneStatusSnapshot(standaloneConfig, meta, WASM_VAULT_AVAILABLE),
           });
         } catch { optionsPorts.delete(port); }
       });
@@ -1086,7 +1305,7 @@ function serveOptions(port: chrome.runtime.Port) {
     }
     if (msgObj.type === "remote:set-mode" && (msgObj.mode === "native" || msgObj.mode === "remote")) {
       const requestedMode: TransportMode = msgObj.mode;
-      void remoteConfigReady.then(async () => {
+      void configReady.then(async () => {
         const nextMode: TransportMode = requestedMode === "remote" && remoteConfig.pairing !== null ? "remote" : "native";
         if (nextMode !== remoteConfig.mode && remoteSession) {
           remoteSession.close();
@@ -1094,11 +1313,96 @@ function serveOptions(port: chrome.runtime.Port) {
         }
         remoteConfig = { ...remoteConfig, mode: nextMode };
         await saveRemoteConfig(remoteConfig);
+        if (standaloneConfig.active) {
+          standaloneConfig = { ...standaloneConfig, active: false };
+          await saveStandaloneConfig(standaloneConfig);
+        }
         broadcastRemoteStatus();
+        void broadcastStandaloneStatus();
+      });
+      return;
+    }
+    if (msgObj.type === "standalone:enable") {
+      if (!WASM_VAULT_AVAILABLE) return;
+      void configReady.then(async () => {
+        if (remoteSession) {
+          remoteSession.close();
+          remoteSession = undefined;
+        }
+        standaloneConfig = {
+          ...standaloneConfig,
+          enabled: true,
+          active: true,
+          consentedAtMs: standaloneConfig.consentedAtMs ?? Date.now(),
+        };
+        await saveStandaloneConfig(standaloneConfig);
+        broadcastRemoteStatus();
+        void broadcastStandaloneStatus();
+      });
+      return;
+    }
+    if (msgObj.type === "standalone:set-mode" && (msgObj.mode === "native" || msgObj.mode === "remote" || msgObj.mode === "standalone")) {
+      const requested = msgObj.mode;
+      void configReady.then(async () => {
+        if (requested === "standalone") {
+          if (!standaloneConfig.enabled || !WASM_VAULT_AVAILABLE) return;
+          if (remoteSession) {
+            remoteSession.close();
+            remoteSession = undefined;
+          }
+          standaloneConfig = { ...standaloneConfig, active: true };
+          await saveStandaloneConfig(standaloneConfig);
+        } else {
+          const nextRemote: TransportMode = requested === "remote" && remoteConfig.pairing !== null ? "remote" : "native";
+          if (nextRemote !== remoteConfig.mode && remoteSession) {
+            remoteSession.close();
+            remoteSession = undefined;
+          }
+          remoteConfig = { ...remoteConfig, mode: nextRemote };
+          await saveRemoteConfig(remoteConfig);
+          if (standaloneConfig.active) {
+            standaloneConfig = { ...standaloneConfig, active: false };
+            await saveStandaloneConfig(standaloneConfig);
+          }
+        }
+        broadcastRemoteStatus();
+        void broadcastStandaloneStatus();
+      });
+      return;
+    }
+    if (msgObj.type === "standalone:set-idle-lock") {
+      const minutes = clampIdleLockMinutes(msgObj.minutes);
+      void standaloneConfigReady.then(async () => {
+        standaloneConfig = { ...standaloneConfig, idleLockMinutes: minutes };
+        await saveStandaloneConfig(standaloneConfig);
+        void broadcastStandaloneStatus();
+      });
+      return;
+    }
+    if (msgObj.type === "standalone:wipe") {
+      void configReady.then(async () => {
+        await wipeStandaloneVault();
+        standaloneConfig = defaultStandaloneConfig();
+        await saveStandaloneConfig(standaloneConfig);
+        broadcastRemoteStatus();
+        void broadcastStandaloneStatus();
       });
     }
   });
 }
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  if (STANDALONE_CONFIG_KEY in changes) {
+    void loadStandaloneConfig().then((cfg) => {
+      standaloneConfig = cfg;
+      standaloneConfigLoaded = true;
+      void broadcastStandaloneStatus();
+    });
+  } else if (STANDALONE_VAULT_KEY in changes) {
+    void broadcastStandaloneStatus();
+  }
+});
 
 chrome.action.onClicked.addListener((tab) => { void ask(tab); });
 chrome.tabs.onRemoved.addListener((tabId) => {

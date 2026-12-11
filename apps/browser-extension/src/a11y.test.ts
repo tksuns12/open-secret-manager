@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const popupHtml = readFileSync(path.resolve(here, "../popup.html"), "utf8");
 const optionsHtml = readFileSync(path.resolve(here, "../options.html"), "utf8");
+const vaultHtml = readFileSync(path.resolve(here, "../vault.html"), "utf8");
 
 type RGB = [number, number, number];
 type RGBA = [number, number, number, number];
@@ -155,4 +156,37 @@ test("popup.html and options.html color tokens meet WCAG 2.1 AA (>= 4.5:1) in li
       );
     }
   }
+
+  const vaultThemes = extractThemeBlocks(vaultHtml);
+  for (const { mode, base } of surfaces) {
+    const vars = vaultThemes[mode];
+    const pairs: Array<[string, string, string | null]> = [
+      ["muted", vars["--muted-fg"], null],
+      ["primary button", vars["--primary-fg"], vars["--primary-bg"]],
+      ["badge / notice", vars["--badge-fg"], vars["--badge-bg"]],
+      ["ok / filled", vars["--filled-fg"], vars["--filled-bg"]],
+      ["problem / warn", vars["--problem-fg"], vars["--problem-bg"]],
+    ];
+    for (const [label, fgRaw, bgRaw] of pairs) {
+      const bg = bgRaw ? composite(parseColor(bgRaw), base) : base;
+      const fg = composite(parseColor(fgRaw), bg);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(
+        ratio >= 4.5,
+        `vault.html ${mode} ${label} contrast ${ratio.toFixed(2)}:1 is below WCAG AA 4.5:1 (base ${base.join(",")})`,
+      );
+    }
+  }
+});
+
+test("vault.html exposes landmarks, tablist semantics, live status, focus rings, and reduced-motion styles", () => {
+  assert.match(vaultHtml, /<html\s+lang="en">/);
+  assert.match(vaultHtml, /<header>[\s\S]*?<h1\b[^>]*>[\s\S]*?<\/header>/);
+  assert.match(vaultHtml, /<main>[\s\S]*?<\/main>/);
+  assert.match(vaultHtml, /id="vault-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+  assert.match(vaultHtml, /role="tablist"/);
+  assert.match(vaultHtml, /role="tabpanel"/);
+  assert.match(vaultHtml, /:focus-visible/);
+  assert.match(vaultHtml, /prefers-reduced-motion:\s*reduce/);
+  assert.doesNotMatch(vaultHtml, /GrayText/);
 });

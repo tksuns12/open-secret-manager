@@ -4,9 +4,12 @@
 //    so this browser can fill from a paired phone or other device without a
 //    local desktop install. Secret material never leaves background.ts or
 //    `chrome.storage.local`.
+// 3. Track 2 opt-in standalone vault mode (Tier 2) with explicit security
+//    trade-off acknowledgement, mode switch, auto-lock setting, and wipe.
 
 import { applyDocumentI18n, msg } from "./i18n.ts";
 import { defaultBrowserLabel, type RemoteStatusSnapshot } from "./relay-transport.ts";
+import type { StandaloneStatusSnapshot } from "./standalone-storage.ts";
 
 // Only https sites, all the extension serves: `<all_urls>` would also take
 // plain http pages and the computer's own files, which Firefox lists as a
@@ -34,6 +37,27 @@ const sasPromptEl = document.getElementById("remote-sas-prompt") as HTMLParagrap
 const pairCancelBtn = document.getElementById("remote-pair-cancel") as HTMLButtonElement;
 
 const remoteStatusEl = document.getElementById("remote-status") as HTMLParagraphElement;
+
+const standaloneUnavailableEl = document.getElementById("standalone-unavailable") as HTMLParagraphElement;
+const standaloneConsentPanel = document.getElementById("standalone-consent-panel") as HTMLDivElement;
+const standaloneConsentCheck = document.getElementById("standalone-consent-check") as HTMLInputElement;
+const standaloneEnableBtn = document.getElementById("standalone-enable-btn") as HTMLButtonElement;
+const standaloneEnabledPanel = document.getElementById("standalone-enabled-panel") as HTMLDivElement;
+const standaloneVaultCard = document.getElementById("standalone-vault-card") as HTMLDivElement;
+const standaloneVaultState = document.getElementById("standalone-vault-state") as HTMLElement;
+const standaloneVaultMeta = document.getElementById("standalone-vault-meta") as HTMLParagraphElement;
+const modeStandaloneRadio = document.getElementById("mode-standalone") as HTMLInputElement;
+const modeTier1Radio = document.getElementById("mode-tier1") as HTMLInputElement;
+const idleLockSelect = document.getElementById("standalone-idle-lock") as HTMLSelectElement;
+const openVaultBtn = document.getElementById("standalone-open-vault") as HTMLButtonElement;
+const wipeBtn = document.getElementById("standalone-wipe-btn") as HTMLButtonElement;
+const wipeConfirmBox = document.getElementById("standalone-wipe-confirm-box") as HTMLDivElement;
+const wipeConfirmBtn = document.getElementById("standalone-wipe-confirm-btn") as HTMLButtonElement;
+const wipeCancelBtn = document.getElementById("standalone-wipe-cancel-btn") as HTMLButtonElement;
+const standaloneStatusEl = document.getElementById("standalone-status") as HTMLParagraphElement;
+
+let latestRemote: RemoteStatusSnapshot | null = null;
+let latestStandalone: StandaloneStatusSnapshot | null = null;
 
 applyDocumentI18n();
 browserNameInput.value = defaultBrowserLabel();
@@ -63,7 +87,25 @@ function setRemoteStatus(kind: "info" | "error" | "none", text: string) {
   remoteStatusEl.textContent = text;
 }
 
+function setStandaloneStatus(kind: "info" | "error" | "none", text: string) {
+  standaloneStatusEl.dataset.kind = kind;
+  standaloneStatusEl.textContent = text;
+}
+
+function syncModeRadios() {
+  const standaloneActive = Boolean(latestStandalone?.enabled && latestStandalone.active);
+  if (latestRemote?.paired) {
+    modeRemoteRadio.checked = !standaloneActive && latestRemote.mode === "remote";
+    modeNativeRadio.checked = !standaloneActive && latestRemote.mode === "native";
+  }
+  if (latestStandalone?.enabled) {
+    modeStandaloneRadio.checked = standaloneActive;
+    modeTier1Radio.checked = !standaloneActive;
+  }
+}
+
 function renderRemote(snapshot: RemoteStatusSnapshot) {
+  latestRemote = snapshot;
   if (!snapshot.wasmAvailable) {
     remoteUnavailableEl.hidden = false;
     pairedPanelEl.hidden = true;
@@ -86,8 +128,6 @@ function renderRemote(snapshot: RemoteStatusSnapshot) {
       "Paired as \"$1\" via $2 (fingerprint $3).",
       [snapshot.paired.browserLabel, snapshot.paired.relayHost, snapshot.paired.devicePinShort],
     );
-    modeRemoteRadio.checked = snapshot.mode === "remote";
-    modeNativeRadio.checked = snapshot.mode === "native";
   } else {
     pairedPanelEl.hidden = true;
     pairForm.hidden = snapshot.pairing.state === "awaiting_confirm";
@@ -117,15 +157,50 @@ function renderRemote(snapshot: RemoteStatusSnapshot) {
     }
     setRemoteStatus("none", "");
   }
+  syncModeRadios();
+}
+
+function renderStandalone(snapshot: StandaloneStatusSnapshot) {
+  latestStandalone = snapshot;
+  if (!snapshot.wasmVaultAvailable) {
+    standaloneUnavailableEl.hidden = false;
+    standaloneConsentPanel.hidden = true;
+    standaloneEnabledPanel.hidden = true;
+    return;
+  }
+  standaloneUnavailableEl.hidden = true;
+
+  if (!snapshot.enabled) {
+    standaloneConsentPanel.hidden = false;
+    standaloneEnabledPanel.hidden = true;
+    standaloneConsentCheck.checked = false;
+    standaloneEnableBtn.disabled = true;
+    wipeConfirmBox.hidden = true;
+  } else {
+    standaloneConsentPanel.hidden = true;
+    standaloneEnabledPanel.hidden = false;
+    standaloneVaultCard.classList.toggle("paired", snapshot.hasVault);
+    standaloneVaultState.textContent = snapshot.hasVault
+      ? msg("optionsStandaloneVaultReady", "Encrypted local vault stored in this browser")
+      : msg("optionsStandaloneVaultEmpty", "Standalone mode enabled — no local vault created yet");
+    standaloneVaultMeta.textContent = snapshot.hasVault
+      ? msg("optionsStandaloneVaultReadyMeta", "Stored only in local browser extension storage (never synced by the browser). Popup fills unlock on demand and wipe keys immediately.")
+      : msg("optionsStandaloneVaultEmptyMeta", "Open the standalone vault window to create a new vault or restore a Desktop .osmbackup file.");
+    idleLockSelect.value = String(snapshot.idleLockMinutes);
+    wipeBtn.disabled = false;
+  }
+  syncModeRadios();
 }
 
 const optionsPort = chrome.runtime.connect({ name: "options" });
 
 optionsPort.onMessage.addListener((message: unknown) => {
   if (typeof message !== "object" || message === null) return;
-  const obj = message as { type?: unknown; status?: RemoteStatusSnapshot };
+  const obj = message as { type?: unknown; status?: unknown };
   if (obj.type === "remote:status" && obj.status) {
-    renderRemote(obj.status);
+    renderRemote(obj.status as RemoteStatusSnapshot);
+  } else if (obj.type === "standalone:status" && obj.status) {
+    renderStandalone(obj.status as StandaloneStatusSnapshot);
   }
 });
 
@@ -156,4 +231,57 @@ modeNativeRadio.addEventListener("change", () => {
   if (modeNativeRadio.checked) optionsPort.postMessage({ type: "remote:set-mode", mode: "native" });
 });
 
+standaloneConsentCheck.addEventListener("change", () => {
+  standaloneEnableBtn.disabled = !standaloneConsentCheck.checked;
+});
+
+standaloneEnableBtn.addEventListener("click", () => {
+  if (!standaloneConsentCheck.checked) return;
+  optionsPort.postMessage({ type: "standalone:enable" });
+  setStandaloneStatus("info", msg("optionsStandaloneEnabledNotice", "Standalone vault mode enabled (Tier 2)."));
+});
+
+modeStandaloneRadio.addEventListener("change", () => {
+  if (modeStandaloneRadio.checked) {
+    optionsPort.postMessage({ type: "standalone:set-mode", mode: "standalone" });
+    setStandaloneStatus("none", "");
+  }
+});
+
+modeTier1Radio.addEventListener("change", () => {
+  if (modeTier1Radio.checked) {
+    const tier1Target = latestRemote?.paired ? latestRemote.mode : "native";
+    optionsPort.postMessage({ type: "standalone:set-mode", mode: tier1Target });
+    setStandaloneStatus("none", "");
+  }
+});
+
+idleLockSelect.addEventListener("change", () => {
+  const minutes = Number.parseInt(idleLockSelect.value, 10);
+  if (Number.isFinite(minutes)) {
+    optionsPort.postMessage({ type: "standalone:set-idle-lock", minutes });
+  }
+});
+
+openVaultBtn.addEventListener("click", () => {
+  void chrome.tabs.create({ url: chrome.runtime.getURL("vault.html") });
+});
+
+wipeBtn.addEventListener("click", () => {
+  wipeConfirmBox.hidden = false;
+  wipeCancelBtn.focus();
+});
+
+wipeCancelBtn.addEventListener("click", () => {
+  wipeConfirmBox.hidden = true;
+  wipeBtn.focus();
+});
+
+wipeConfirmBtn.addEventListener("click", () => {
+  wipeConfirmBox.hidden = true;
+  optionsPort.postMessage({ type: "standalone:wipe" });
+  setStandaloneStatus("info", msg("optionsStandaloneWipedNotice", "Local standalone vault deleted and standalone mode disabled."));
+});
+
 optionsPort.postMessage({ type: "remote:status" });
+optionsPort.postMessage({ type: "standalone:status" });

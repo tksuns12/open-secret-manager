@@ -1,16 +1,59 @@
-// Toolbar status popup: starts a fill on open (keeping one-click UX) and shows
-// live waiting/error/filled status clearly instead of hiding errors in a hover
-// tooltip. Never holds or displays any vault item list.
+// Toolbar popup (and dedicated passkey prompt window in Tier 2 standalone mode).
+//
+// - Tier 1 (Desktop native host / Track 1 remote phone): starts a fill on open
+//   (one-click UX), shows live waiting/error/filled status, and NEVER loads
+//   `osm-wasm-vault` or sees any vault list.
+// - Tier 2 (Opt-in standalone vault): enforces Zero Standing Key — loads the
+//   encrypted `OSM-SV1` snapshot from `chrome.storage.local`, unlocks on demand
+//   via WebAuthn PRF or Master Password inside the popup, releases ONLY the
+//   single chosen login/card/identity/passkey back to `background.ts`, and
+//   immediately calls `vault.lock(); vault.free();` before closing or showing
+//   confirmation.
 
 import { applyDocumentI18n, msg } from "./i18n.ts";
+import type { CardReply, CardRequest, FillReply, FillRequest, IdentityReply, IdentityRequest, PasskeyReply, PasskeyRequest, SignupReply, SignupRequest } from "./protocol.ts";
+import { loadStandaloneSnapshotBytes, saveStandaloneSnapshotBytes } from "./standalone-storage.ts";
+import { loadWasmVault } from "./wasm-vault.ts";
+import type {
+  FillCredentialsDto,
+  ItemSummaryDto,
+  PasskeyCreateChoicesDto,
+  PasskeyGetChoicesDto,
+  StandaloneCardFillDto,
+  StandaloneIdentityFillDto,
+  WasmStandaloneVaultHandle,
+  WasmVault,
+  WebAuthnPrfDescriptorDto,
+} from "./wasm-vault-types.ts";
+import { evaluateWebAuthnPrf } from "./webauthn-prf.ts";
 
 type Mark = "waiting" | "filled" | "problem" | "none";
+type Mode = "native" | "remote" | "standalone";
+type ActiveStandaloneRequest = FillRequest | SignupRequest | CardRequest | IdentityRequest | PasskeyRequest;
 
 const badgeEl = document.getElementById("badge") as HTMLSpanElement;
 const messageEl = document.getElementById("message") as HTMLParagraphElement;
+const noteEl = document.getElementById("note") as HTMLParagraphElement;
+const openVaultBtn = document.getElementById("open-vault") as HTMLButtonElement;
 const cancelBtn = document.getElementById("cancel") as HTMLButtonElement;
 const retryBtn = document.getElementById("retry") as HTMLButtonElement;
 const optionsBtn = document.getElementById("options") as HTMLButtonElement;
+
+const standaloneSection = document.getElementById("standalone-section") as HTMLElement;
+const setupBox = document.getElementById("standalone-setup-box") as HTMLDivElement;
+const setupBtn = document.getElementById("standalone-setup-btn") as HTMLButtonElement;
+const requestCard = document.getElementById("standalone-request-card") as HTMLDivElement;
+const kindLabelEl = document.getElementById("standalone-kind-label") as HTMLSpanElement;
+const originEl = document.getElementById("standalone-origin") as HTMLDivElement;
+const extraMetaEl = document.getElementById("standalone-extra-meta") as HTMLDivElement;
+const unlockPanel = document.getElementById("standalone-unlock-panel") as HTMLDivElement;
+const prfBtn = document.getElementById("standalone-prf-btn") as HTMLButtonElement;
+const unlockForm = document.getElementById("standalone-unlock-form") as HTMLFormElement;
+const passwordInput = document.getElementById("standalone-password") as HTMLInputElement;
+const unlockBtn = document.getElementById("standalone-unlock-btn") as HTMLButtonElement;
+const pickerPanel = document.getElementById("standalone-picker-panel") as HTMLDivElement;
+const pickerBody = document.getElementById("standalone-picker-body") as HTMLDivElement;
+const errorBox = document.getElementById("standalone-error") as HTMLDivElement;
 
 applyDocumentI18n();
 
@@ -21,53 +64,758 @@ const LABELS: Record<Mark, string> = {
   none: msg("badgeReady", "Ready"),
 };
 
+const params = new URLSearchParams(location.search);
+const standaloneClaimId = params.get("standaloneRequest");
+
+let currentMode: Mode = "native";
+let activePort: chrome.runtime.Port | null = null;
+let activeRequest: ActiveStandaloneRequest | null = null;
+let activeWasm: WasmVault | null = null;
+let activeVault: WasmStandaloneVaultHandle | null = null;
+let activePrfDescriptor: WebAuthnPrfDescriptorDto | null = null;
+let unlocking = false;
+
+function setVaultState(state: "locked" | "unlocked" | "wiped") {
+  standaloneSection.dataset.vaultState = state;
+}
+
+function showStandaloneError(text: string) {
+  if (!text) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  } else {
+    errorBox.hidden = false;
+    errorBox.textContent = text;
+  }
+}
+
+/** Zero Standing Key: wipes WASM vault keys, inputs, and picker DOM immediately. */
+function wipeVault(nextState: "locked" | "wiped" = "wiped") {
+  if (activeVault) {
+    try { activeVault.lock(); } catch { /* already locked */ }
+    try { activeVault.free(); } catch { /* already freed */ }
+    activeVault = null;
+  }
+  activePrfDescriptor = null;
+  unlocking = false;
+  passwordInput.value = "";
+  pickerBody.textContent = "";
+  pickerPanel.hidden = true;
+  unlockPanel.hidden = true;
+  prfBtn.hidden = true;
+  setVaultState(nextState);
+}
+
+window.addEventListener("pagehide", () => wipeVault("wiped"));
+window.addEventListener("beforeunload", () => wipeVault("wiped"));
+
 function render(mark: Mark, text: string) {
   badgeEl.dataset.mark = mark;
   badgeEl.textContent = LABELS[mark];
   messageEl.dataset.mark = mark;
   messageEl.textContent = text || msg("popupChooseDefault", "Choose a login or card in Open Secret Manager.");
   cancelBtn.hidden = mark !== "waiting";
-  retryBtn.hidden = mark === "waiting";
+  retryBtn.hidden = mark === "waiting" || standaloneClaimId !== null;
   retryBtn.textContent = mark === "problem" ? msg("popupTryAgain", "Try again") : msg("popupFillPage", "Fill this page");
+  if (mark === "filled" || mark === "problem") {
+    requestCard.hidden = true;
+    wipeVault("wiped");
+  }
 }
 
+function applyMode(mode: Mode, hasVault: boolean) {
+  currentMode = mode;
+  const standalone = mode === "standalone";
+  openVaultBtn.hidden = !standalone;
+  standaloneSection.hidden = !standalone;
+  noteEl.textContent = standalone
+    ? msg("popupStandaloneNote", "Standalone vault (Tier 2). Unlocks only for this fill and wipes keys immediately afterward.")
+    : msg("popupNote", "Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.");
+  if (standalone) {
+    setupBox.hidden = hasVault;
+    if (!hasVault) {
+      requestCard.hidden = true;
+      wipeVault("locked");
+    }
+  } else {
+    setupBox.hidden = true;
+    requestCard.hidden = true;
+    wipeVault("wiped");
+  }
+}
+
+function openVaultPage() {
+  wipeVault("wiped");
+  void chrome.tabs.create({ url: chrome.runtime.getURL("vault.html") });
+  window.close();
+}
+
+openVaultBtn.addEventListener("click", openVaultPage);
+setupBtn.addEventListener("click", openVaultPage);
 optionsBtn.addEventListener("click", () => {
+  wipeVault("wiped");
   void chrome.runtime.openOptionsPage();
   window.close();
 });
 
+function requestKindLabel(req: ActiveStandaloneRequest): string {
+  switch (req.type) {
+    case "fill_request": return msg("popupKindLogin", "Login");
+    case "signup_request": return msg("popupKindSignup", "Sign up / New password");
+    case "card_request": return msg("popupKindCard", "Payment card");
+    case "identity_request": return msg("popupKindIdentity", "Identity");
+    case "passkey_create": return msg("popupKindPasskeyCreate", "Create passkey");
+    case "passkey_get": return msg("popupKindPasskeyGet", "Sign in with passkey");
+  }
+}
+
+function requestTargetOrigin(req: ActiveStandaloneRequest): string {
+  return req.type === "card_request" ? req.topOrigin : req.origin;
+}
+
+async function prepareStandaloneRequest(req: ActiveStandaloneRequest) {
+  wipeVault("locked");
+  activeRequest = req;
+  showStandaloneError("");
+  standaloneSection.hidden = false;
+  setupBox.hidden = true;
+  requestCard.hidden = false;
+  kindLabelEl.textContent = requestKindLabel(req);
+  originEl.textContent = requestTargetOrigin(req);
+
+  if (req.type === "card_request") {
+    const otherOrigins = [...new Set(req.frames.map((f) => f.origin).filter((o) => o !== req.topOrigin))];
+    if (otherOrigins.length > 0) {
+      extraMetaEl.hidden = false;
+      extraMetaEl.textContent = msg("popupCardFrameOrigins", "Payment frame: $1", otherOrigins.join(", "));
+    } else {
+      extraMetaEl.hidden = true;
+      extraMetaEl.textContent = "";
+    }
+  } else {
+    extraMetaEl.hidden = true;
+    extraMetaEl.textContent = "";
+  }
+
+  try {
+    const [wasm, snapshot] = await Promise.all([loadWasmVault(), loadStandaloneSnapshotBytes()]);
+    if (activeRequest !== req) return;
+    if (!snapshot) {
+      setupBox.hidden = false;
+      requestCard.hidden = true;
+      return;
+    }
+    activeWasm = wasm;
+    activeVault = wasm.WasmStandaloneVault.from_snapshot(snapshot);
+    setVaultState("locked");
+    const prfJson = activeVault.prf_descriptor_json();
+    activePrfDescriptor = prfJson ? (JSON.parse(prfJson) as WebAuthnPrfDescriptorDto) : null;
+    prfBtn.hidden = activePrfDescriptor === null;
+    unlockPanel.hidden = false;
+    pickerPanel.hidden = true;
+    if (activePrfDescriptor) {
+      prfBtn.focus();
+    } else {
+      passwordInput.focus();
+    }
+  } catch (err) {
+    wipeVault("locked");
+    showStandaloneError(err instanceof Error ? err.message : msg("errStandaloneLoadFailed", "Could not load the local standalone vault."));
+  }
+}
+
+function sendStandaloneReplyAndWipe(reply: FillReply | SignupReply | CardReply | IdentityReply | PasskeyReply) {
+  const isPasskeyPrompt = standaloneClaimId !== null;
+  activeRequest = null;
+  wipeVault("wiped");
+  requestCard.hidden = true;
+  activePort?.postMessage({ type: "standalone:reply", reply });
+  if (isPasskeyPrompt) {
+    setTimeout(() => window.close(), 120);
+  }
+}
+
+function sendStandaloneErrorAndWipe(requestId: string, code: string) {
+  const isPasskeyPrompt = standaloneClaimId !== null;
+  activeRequest = null;
+  wipeVault("wiped");
+  requestCard.hidden = true;
+  activePort?.postMessage({ type: "standalone:error", requestId, code });
+  if (isPasskeyPrompt) {
+    setTimeout(() => window.close(), 120);
+  }
+}
+
+function createItemButton(title: string, subtitle: string, onClick: () => void, testId?: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "item-btn";
+  if (testId) btn.dataset.itemId = testId;
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "item-title";
+  titleSpan.textContent = title;
+  btn.appendChild(titleSpan);
+  if (subtitle) {
+    const subSpan = document.createElement("span");
+    subSpan.className = "item-sub";
+    subSpan.textContent = subtitle;
+    btn.appendChild(subSpan);
+  }
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function generateStrongPasswordForSignup(maxLength: number): string {
+  if (!activeWasm) return "";
+  const targetLen = maxLength >= 8 && maxLength < 20 ? maxLength : 20;
+  return activeWasm.generate_password_json(JSON.stringify({
+    length: targetLen,
+    lowercase: true,
+    uppercase: true,
+    digits: true,
+    symbols: true,
+    avoid_look_alike: true,
+  }));
+}
+
+function renderUnlockedPicker() {
+  if (!activeVault || !activeRequest) return;
+  const vault = activeVault;
+  const req = activeRequest;
+  showStandaloneError("");
+  unlockPanel.hidden = true;
+  pickerPanel.hidden = false;
+  pickerBody.textContent = "";
+  setVaultState("unlocked");
+
+  try {
+    if (req.type === "fill_request") {
+      const matches = JSON.parse(vault.logins_for_origin_json(req.origin)) as ItemSummaryDto[];
+      const list = document.createElement("div");
+      list.className = "picker-list";
+      list.id = "standalone-exact-matches";
+      if (matches.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "note";
+        empty.textContent = msg("popupStandaloneNoLoginMatch", "No saved login matches this exact website.");
+        pickerBody.appendChild(empty);
+      } else {
+        for (const item of matches) {
+          list.appendChild(createItemButton(
+            item.title,
+            item.username || item.url,
+            () => {
+              try {
+                const creds = JSON.parse(vault.fill_login_json(item.id, req.origin, false)) as FillCredentialsDto;
+                sendStandaloneReplyAndWipe({
+                  type: "fill_reply",
+                  requestId: req.requestId,
+                  tabId: req.tabId,
+                  frameId: req.frameId,
+                  documentId: req.documentId,
+                  origin: req.origin,
+                  username: creds.username,
+                  password: creds.password,
+                });
+              } catch (err) {
+                showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+              }
+            },
+            item.id,
+          ));
+        }
+        pickerBody.appendChild(list);
+      }
+
+      // Explicit cross-origin override expander (collapsed by default).
+      const allLogins = (JSON.parse(vault.list_items_json()) as ItemSummaryDto[])
+        .filter((item) => item.kind === "login" && !matches.some((m) => m.id === item.id));
+      if (allLogins.length > 0) {
+        const details = document.createElement("details");
+        details.className = "override";
+        details.id = "standalone-override-details";
+        const summary = document.createElement("summary");
+        summary.textContent = msg("popupStandaloneOtherLogins", "Fill a different login (other website)");
+        details.appendChild(summary);
+        const warn = document.createElement("p");
+        warn.className = "override-warn";
+        warn.textContent = msg("popupStandaloneOverrideWarning", "Warning: these logins belong to other websites. Verify the address above before filling.");
+        details.appendChild(warn);
+        const otherList = document.createElement("div");
+        otherList.className = "picker-list";
+        for (const item of allLogins) {
+          otherList.appendChild(createItemButton(
+            item.title,
+            [item.username, item.url].filter(Boolean).join(" · "),
+            () => {
+              try {
+                const creds = JSON.parse(vault.fill_login_json(item.id, req.origin, true)) as FillCredentialsDto;
+                sendStandaloneReplyAndWipe({
+                  type: "fill_reply",
+                  requestId: req.requestId,
+                  tabId: req.tabId,
+                  frameId: req.frameId,
+                  documentId: req.documentId,
+                  origin: req.origin,
+                  username: creds.username,
+                  password: creds.password,
+                });
+              } catch (err) {
+                showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+              }
+            },
+            item.id,
+          ));
+        }
+        details.appendChild(otherList);
+        pickerBody.appendChild(details);
+      }
+      return;
+    }
+
+    if (req.type === "signup_request") {
+      const hostname = new URL(req.origin).hostname;
+      let generated = generateStrongPasswordForSignup(req.maxLength);
+
+      const titleLabel = document.createElement("label");
+      titleLabel.className = "field";
+      titleLabel.htmlFor = "signup-title";
+      titleLabel.textContent = msg("vaultFieldTitle", "Title");
+      const titleInput = document.createElement("input");
+      titleInput.id = "signup-title";
+      titleInput.type = "text";
+      titleInput.value = hostname;
+
+      const userLabel = document.createElement("label");
+      userLabel.className = "field";
+      userLabel.htmlFor = "signup-username";
+      userLabel.textContent = msg("vaultFieldUsername", "Username or email");
+      const userInput = document.createElement("input");
+      userInput.id = "signup-username";
+      userInput.type = "text";
+      userInput.autocomplete = "off";
+
+      const pwLabel = document.createElement("label");
+      pwLabel.className = "field";
+      pwLabel.htmlFor = "signup-password";
+      pwLabel.textContent = msg("popupStandaloneGeneratedPw", "Generated strong password");
+      const pwRow = document.createElement("div");
+      pwRow.className = "gen-row";
+      const pwInput = document.createElement("input");
+      pwInput.id = "signup-password";
+      pwInput.type = "text";
+      pwInput.readOnly = true;
+      pwInput.value = generated;
+      const regenBtn = document.createElement("button");
+      regenBtn.type = "button";
+      regenBtn.textContent = msg("vaultRegenerate", "New");
+      regenBtn.addEventListener("click", () => {
+        generated = generateStrongPasswordForSignup(req.maxLength);
+        pwInput.value = generated;
+      });
+      pwRow.append(pwInput, regenBtn);
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.id = "signup-save-fill";
+      saveBtn.className = "primary full-btn";
+      saveBtn.textContent = msg("popupStandaloneSaveFillBtn", "Save new login & fill");
+      saveBtn.addEventListener("click", () => {
+        void (async () => {
+          try {
+            const creds = JSON.parse(
+              vault.save_and_fill_login_json(
+                titleInput.value.trim() || hostname,
+                userInput.value.trim(),
+                pwInput.value,
+                req.origin,
+              ),
+            ) as FillCredentialsDto;
+            await saveStandaloneSnapshotBytes(vault.export_snapshot());
+            pwInput.value = "";
+            sendStandaloneReplyAndWipe({
+              type: "signup_reply",
+              requestId: req.requestId,
+              tabId: req.tabId,
+              frameId: req.frameId,
+              documentId: req.documentId,
+              origin: req.origin,
+              username: creds.username,
+              password: creds.password,
+            });
+          } catch (err) {
+            showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+          }
+        })();
+      });
+
+      pickerBody.append(titleLabel, titleInput, userLabel, userInput, pwLabel, pwRow, saveBtn);
+
+      const matches = JSON.parse(vault.logins_for_origin_json(req.origin)) as ItemSummaryDto[];
+      if (matches.length > 0) {
+        const heading = document.createElement("p");
+        heading.className = "field";
+        heading.textContent = req.hasCurrentPassword
+          ? msg("popupStandaloneUpdateExisting", "Or update an existing login's password")
+          : msg("popupStandaloneFillExisting", "Or fill an existing login");
+        pickerBody.appendChild(heading);
+        const list = document.createElement("div");
+        list.className = "picker-list";
+        for (const item of matches) {
+          list.appendChild(createItemButton(
+            item.title,
+            item.username || item.url,
+            () => {
+              void (async () => {
+                try {
+                  if (req.hasCurrentPassword) {
+                    const creds = JSON.parse(vault.update_and_fill_password_json(item.id, pwInput.value, req.origin)) as FillCredentialsDto;
+                    await saveStandaloneSnapshotBytes(vault.export_snapshot());
+                    pwInput.value = "";
+                    sendStandaloneReplyAndWipe({
+                      type: "signup_reply",
+                      requestId: req.requestId,
+                      tabId: req.tabId,
+                      frameId: req.frameId,
+                      documentId: req.documentId,
+                      origin: req.origin,
+                      username: creds.username,
+                      password: creds.password,
+                    });
+                  } else {
+                    const creds = JSON.parse(vault.fill_login_json(item.id, req.origin, false)) as FillCredentialsDto;
+                    pwInput.value = "";
+                    sendStandaloneReplyAndWipe({
+                      type: "fill_reply",
+                      requestId: req.requestId,
+                      tabId: req.tabId,
+                      frameId: req.frameId,
+                      documentId: req.documentId,
+                      origin: req.origin,
+                      username: creds.username,
+                      password: creds.password,
+                    });
+                  }
+                } catch (err) {
+                  showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+                }
+              })();
+            },
+            item.id,
+          ));
+        }
+        pickerBody.appendChild(list);
+      }
+      return;
+    }
+
+    if (req.type === "card_request") {
+      const cards = JSON.parse(vault.cards_json()) as ItemSummaryDto[];
+      if (cards.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "note";
+        empty.textContent = msg("popupStandaloneNoCards", "No payment cards are saved in this vault.");
+        pickerBody.appendChild(empty);
+        return;
+      }
+      const list = document.createElement("div");
+      list.className = "picker-list";
+      for (const card of cards) {
+        const sub = [card.brand, card.cardEnding ? `•••• ${card.cardEnding}` : ""].filter(Boolean).join(" · ");
+        list.appendChild(createItemButton(card.title, sub, () => {
+          try {
+            const values = JSON.parse(vault.fill_card_json(card.id)) as StandaloneCardFillDto;
+            sendStandaloneReplyAndWipe({
+              type: "card_reply",
+              requestId: req.requestId,
+              tabId: req.tabId,
+              topOrigin: req.topOrigin,
+              frames: req.frames,
+              card: values,
+            });
+          } catch (err) {
+            showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+          }
+        }, card.id));
+      }
+      pickerBody.appendChild(list);
+      return;
+    }
+
+    if (req.type === "identity_request") {
+      const identities = JSON.parse(vault.identities_json()) as ItemSummaryDto[];
+      if (identities.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "note";
+        empty.textContent = msg("popupStandaloneNoIdentities", "No identities are saved in this vault.");
+        pickerBody.appendChild(empty);
+        return;
+      }
+      const list = document.createElement("div");
+      list.className = "picker-list";
+      for (const item of identities) {
+        list.appendChild(createItemButton(item.title, item.username, () => {
+          try {
+            const values = JSON.parse(vault.fill_identity_json(item.id)) as StandaloneIdentityFillDto;
+            sendStandaloneReplyAndWipe({
+              type: "identity_reply",
+              requestId: req.requestId,
+              tabId: req.tabId,
+              frameId: req.frameId,
+              documentId: req.documentId,
+              origin: req.origin,
+              fields: req.fields,
+              identity: values,
+            });
+          } catch (err) {
+            showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+          }
+        }, item.id));
+      }
+      pickerBody.appendChild(list);
+      return;
+    }
+
+    if (req.type === "passkey_create") {
+      const choices = JSON.parse(vault.inspect_passkey_create_json(req.origin, req.options)) as PasskeyCreateChoicesDto;
+      const info = document.createElement("p");
+      info.className = "note";
+      info.textContent = msg("popupStandalonePasskeyCreateMeta", "Site: $1 · Account: $2", [choices.rpId, choices.userName || choices.userDisplayName]);
+      pickerBody.appendChild(info);
+
+      if (choices.alreadyExists) {
+        showStandaloneError(msg("popupStandalonePasskeyExists", "A matching passkey for this account already exists in your vault."));
+      } else {
+        let targetSelect: HTMLSelectElement | null = null;
+        if (choices.logins.length > 0) {
+          const label = document.createElement("label");
+          label.className = "field";
+          label.htmlFor = "passkey-target-login";
+          label.textContent = msg("popupStandalonePasskeyAttachLabel", "Save passkey into");
+          targetSelect = document.createElement("select");
+          targetSelect.id = "passkey-target-login";
+          const newOpt = document.createElement("option");
+          newOpt.value = "";
+          newOpt.textContent = msg("popupStandalonePasskeyNewLogin", "New login item");
+          targetSelect.appendChild(newOpt);
+          for (const login of choices.logins) {
+            const opt = document.createElement("option");
+            opt.value = login.id;
+            opt.textContent = login.username ? `${login.title} (${login.username})` : login.title;
+            targetSelect.appendChild(opt);
+          }
+          pickerBody.append(label, targetSelect);
+        }
+        const approveBtn = document.createElement("button");
+        approveBtn.type = "button";
+        approveBtn.id = "passkey-approve-create";
+        approveBtn.className = "primary full-btn";
+        approveBtn.textContent = msg("popupStandalonePasskeyCreateBtn", "Create & save passkey");
+        approveBtn.addEventListener("click", () => {
+          void (async () => {
+            try {
+              const intoId = targetSelect?.value || undefined;
+              // Unlocking via Master Password or WebAuthn PRF (userVerification="required") verifies the owner.
+              const credential = vault.approve_passkey_create_json(req.origin, req.options, intoId, true);
+              await saveStandaloneSnapshotBytes(vault.export_snapshot());
+              sendStandaloneReplyAndWipe({
+                type: "passkey_reply",
+                requestId: req.requestId,
+                tabId: req.tabId,
+                origin: req.origin,
+                credential,
+              });
+            } catch (err) {
+              showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+            }
+          })();
+        });
+        pickerBody.appendChild(approveBtn);
+      }
+
+      const useBrowserBtn = document.createElement("button");
+      useBrowserBtn.type = "button";
+      useBrowserBtn.className = "full-btn";
+      useBrowserBtn.textContent = msg("popupStandaloneUseBrowserPasskey", "Use browser passkeys instead");
+      useBrowserBtn.addEventListener("click", () => sendStandaloneErrorAndWipe(req.requestId, "use_browser"));
+      pickerBody.appendChild(useBrowserBtn);
+      return;
+    }
+
+    if (req.type === "passkey_get") {
+      const choices = JSON.parse(vault.inspect_passkey_get_json(req.origin, req.options)) as PasskeyGetChoicesDto;
+      if (choices.passkeys.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "note";
+        empty.textContent = msg("popupStandaloneNoPasskey", "No passkey in this vault matches $1.", choices.rpId);
+        pickerBody.appendChild(empty);
+      } else {
+        const list = document.createElement("div");
+        list.className = "picker-list";
+        for (const pk of choices.passkeys) {
+          list.appendChild(createItemButton(
+            pk.title,
+            pk.userName || pk.userDisplayName || choices.rpId,
+            () => {
+              void (async () => {
+                try {
+                  const credential = vault.approve_passkey_get_json(req.origin, req.options, pk.itemId, pk.credentialId, true);
+                  await saveStandaloneSnapshotBytes(vault.export_snapshot());
+                  sendStandaloneReplyAndWipe({
+                    type: "passkey_reply",
+                    requestId: req.requestId,
+                    tabId: req.tabId,
+                    origin: req.origin,
+                    credential,
+                  });
+                } catch (err) {
+                  showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+                }
+              })();
+            },
+            pk.credentialId,
+          ));
+        }
+        pickerBody.appendChild(list);
+      }
+      const useBrowserBtn = document.createElement("button");
+      useBrowserBtn.type = "button";
+      useBrowserBtn.className = "full-btn";
+      useBrowserBtn.textContent = msg("popupStandaloneUseBrowserPasskey", "Use browser passkeys instead");
+      useBrowserBtn.addEventListener("click", () => sendStandaloneErrorAndWipe(req.requestId, choices.passkeys.length === 0 ? "no_passkey" : "use_browser"));
+      pickerBody.appendChild(useBrowserBtn);
+    }
+  } catch (err) {
+    showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
+  }
+}
+
+prfBtn.addEventListener("click", () => {
+  if (!activeVault || !activePrfDescriptor || unlocking) return;
+  unlocking = true;
+  prfBtn.disabled = true;
+  unlockBtn.disabled = true;
+  showStandaloneError("");
+  void (async () => {
+    let prfOutput: Uint8Array | null = null;
+    try {
+      prfOutput = await evaluateWebAuthnPrf({ descriptor: activePrfDescriptor! });
+      activeVault!.unlock_with_prf(prfOutput);
+      renderUnlockedPicker();
+    } catch (err) {
+      showStandaloneError(err instanceof Error ? err.message : msg("errPrfFailed", "Could not complete WebAuthn PRF verification. Unlock with your master password instead."));
+    } finally {
+      prfOutput?.fill(0);
+      unlocking = false;
+      prfBtn.disabled = false;
+      unlockBtn.disabled = false;
+    }
+  })();
+});
+
+unlockForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!activeVault || unlocking) return;
+  const password = passwordInput.value;
+  if (!password) return;
+  unlocking = true;
+  unlockBtn.disabled = true;
+  prfBtn.disabled = true;
+  showStandaloneError("");
+  // Yield one paint frame so the disabled state is visible during 64 MiB Argon2id.
+  setTimeout(() => {
+    try {
+      activeVault?.unlock_with_password(password);
+      passwordInput.value = "";
+      renderUnlockedPicker();
+    } catch {
+      passwordInput.value = "";
+      showStandaloneError(msg("errStandaloneWrongPassword", "Wrong master password. Try again."));
+      passwordInput.focus();
+    } finally {
+      unlocking = false;
+      unlockBtn.disabled = false;
+      prfBtn.disabled = false;
+    }
+  }, 0);
+});
+
 async function start() {
+  const port = chrome.runtime.connect({ name: "popup" });
+  activePort = port;
+
+  port.onMessage.addListener((message: unknown) => {
+    if (typeof message !== "object" || message === null) return;
+    const obj = message as Record<string, unknown>;
+    if (obj.type === "close") {
+      wipeVault("wiped");
+      window.close();
+      return;
+    }
+    if (obj.type === "mode" && (obj.mode === "native" || obj.mode === "remote" || obj.mode === "standalone")) {
+      applyMode(obj.mode, obj.hasVault === true);
+      return;
+    }
+    if (obj.type === "standalone:needs-setup") {
+      applyMode("standalone", false);
+      return;
+    }
+    if (obj.type === "standalone:cancelled") {
+      activeRequest = null;
+      requestCard.hidden = true;
+      wipeVault("wiped");
+      if (standaloneClaimId !== null) window.close();
+      return;
+    }
+    if (obj.type === "standalone:request" && typeof obj.request === "object" && obj.request !== null) {
+      void prepareStandaloneRequest(obj.request as ActiveStandaloneRequest);
+      return;
+    }
+    if (
+      obj.type === "status"
+      && typeof obj.mark === "string"
+      && typeof obj.text === "string"
+    ) {
+      const mark = obj.mark as Mark;
+      render(mark in LABELS ? mark : "none", obj.text);
+    }
+  });
+
+  if (standaloneClaimId !== null) {
+    cancelBtn.addEventListener("click", () => {
+      sendStandaloneErrorAndWipe(standaloneClaimId, "denied");
+    });
+    port.postMessage({ type: "standalone:claim", requestId: standaloneClaimId });
+    return;
+  }
+
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const tabId = tab?.id;
   if (tabId === undefined) {
     render("problem", msg("popupNoTab", "No active tab was found."));
     return;
   }
-  const port = chrome.runtime.connect({ name: "popup" });
   const closeIfOtherTab = ({ tabId: activeId }: { tabId: number }) => {
-    if (activeId !== tabId) window.close();
+    if (activeId !== tabId) {
+      wipeVault("wiped");
+      window.close();
+    }
   };
   const closeIfSameTab = (removedId: number) => {
-    if (removedId === tabId) window.close();
+    if (removedId === tabId) {
+      wipeVault("wiped");
+      window.close();
+    }
   };
   chrome.tabs.onActivated.addListener(closeIfOtherTab);
   chrome.tabs.onRemoved.addListener(closeIfSameTab);
-  port.onMessage.addListener((message: unknown) => {
-    if (typeof message !== "object" || message === null) return;
-    if ((message as { type?: unknown }).type === "close") {
-      window.close();
-      return;
-    }
-    if (
-      (message as { type?: unknown }).type === "status"
-      && typeof (message as { mark?: unknown }).mark === "string"
-      && typeof (message as { text?: unknown }).text === "string"
-    ) {
-      const mark = (message as { mark: Mark }).mark;
-      render(mark in LABELS ? mark : "none", (message as { text: string }).text);
-    }
-  });
+
   cancelBtn.addEventListener("click", () => {
+    if (currentMode === "standalone") {
+      activeRequest = null;
+      requestCard.hidden = true;
+      wipeVault("wiped");
+    }
     port.postMessage({ type: "cancel", tabId });
   });
   retryBtn.addEventListener("click", () => {

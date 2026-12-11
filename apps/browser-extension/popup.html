@@ -19,6 +19,7 @@
     --primary-bg: #754f20;
     --primary-fg: #ffffff;
     --focus-ring: #6b491c;
+    --surface-border: rgba(127, 127, 127, 0.35);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -33,10 +34,11 @@
       --primary-bg: #dda45b;
       --primary-fg: #1d1408;
       --focus-ring: #f0c47f;
+      --surface-border: rgba(255, 255, 255, 0.22);
     }
   }
   body {
-    width: 300px;
+    width: 340px;
     margin: 0;
     padding: 14px;
     box-sizing: border-box;
@@ -69,7 +71,7 @@
     color: var(--filled-fg);
   }
   #message {
-    margin: 0 0 12px;
+    margin: 0 0 10px;
     padding: 10px;
     border-radius: 8px;
     background: rgba(127, 127, 127, 0.12);
@@ -77,24 +79,144 @@
   }
   #message[data-mark="problem"] {
     background: var(--problem-bg);
+    color: var(--problem-fg);
     border: 1px solid var(--problem-border);
   }
   .note {
-    margin: 0 0 12px;
+    margin: 0 0 10px;
     font-size: 11.5px;
     color: var(--muted-fg);
+  }
+  .card {
+    margin: 0 0 10px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--surface-border);
+  }
+  .origin-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    word-break: break-all;
+    margin-top: 3px;
+  }
+  .kind-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--badge-fg);
+    background: var(--badge-bg);
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    margin-bottom: 4px;
+  }
+  .error-box {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border: 1px solid var(--problem-border);
+    font-size: 12px;
+  }
+  label.field {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    margin: 8px 0 4px;
+  }
+  input[type="password"], input[type="text"], select {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+  }
+  .full-btn {
+    width: 100%;
+    margin-top: 8px;
+    text-align: center;
+  }
+  .picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0 10px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .item-btn {
+    width: 100%;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .item-btn:hover {
+    border-color: var(--focus-ring);
+  }
+  .item-title {
+    font-weight: 600;
+  }
+  .item-sub {
+    font-size: 11.5px;
+    color: var(--muted-fg);
+    word-break: break-all;
+  }
+  details.override {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--surface-border);
+  }
+  details.override summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-fg);
+  }
+  .override-warn {
+    margin: 6px 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border: 1px solid var(--problem-border);
+  }
+  .gen-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 4px;
+  }
+  .gen-row input {
+    flex: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
   }
   .actions {
     display: flex;
     gap: 8px;
     justify-content: flex-end;
+    flex-wrap: wrap;
+    margin-top: 10px;
   }
   button {
     font: inherit;
     font-weight: 600;
     padding: 6px 11px;
     border-radius: 6px;
-    border: 1px solid rgba(127, 127, 127, 0.45);
+    border: 1px solid var(--surface-border);
     background: transparent;
     color: inherit;
     cursor: pointer;
@@ -108,7 +230,7 @@
     opacity: 0.5;
     cursor: default;
   }
-  :is(button, a, input):focus-visible {
+  :is(button, a, input, select, summary):focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
@@ -129,8 +251,38 @@
 </header>
 <main>
   <p id="message" data-mark="none" role="status" aria-live="polite" aria-atomic="true" data-i18n="popupChecking">Checking this page…</p>
-  <p class="note" data-i18n="popupNote">Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.</p>
+
+  <section id="standalone-section" hidden data-vault-state="locked" aria-label="Standalone vault unlock">
+    <div id="standalone-setup-box" class="card" hidden>
+      <p class="note" data-i18n="popupStandaloneSetupDesc">No standalone vault has been created in this browser yet. Create a new vault or restore a Desktop .osmbackup to start filling.</p>
+      <button id="standalone-setup-btn" type="button" class="primary full-btn" data-i18n="popupStandaloneSetupBtn">Create or restore vault</button>
+    </div>
+
+    <div id="standalone-request-card" class="card" hidden>
+      <span id="standalone-kind-label" class="kind-label"></span>
+      <div id="standalone-origin" class="origin-pill"></div>
+      <div id="standalone-extra-meta" class="note" hidden></div>
+
+      <div id="standalone-unlock-panel" hidden>
+        <button id="standalone-prf-btn" type="button" class="primary full-btn" hidden data-i18n="popupStandalonePrfBtn">Unlock with passkey / biometric</button>
+        <form id="standalone-unlock-form">
+          <label class="field" for="standalone-password" data-i18n="popupStandalonePasswordLabel">Master password</label>
+          <input id="standalone-password" type="password" autocomplete="current-password" required>
+          <button id="standalone-unlock-btn" type="submit" class="primary full-btn" data-i18n="popupStandaloneUnlockBtn">Unlock once to fill</button>
+        </form>
+      </div>
+
+      <div id="standalone-picker-panel" hidden>
+        <div id="standalone-picker-body"></div>
+      </div>
+
+      <div id="standalone-error" class="error-box" role="alert" hidden></div>
+    </div>
+  </section>
+
+  <p id="note" class="note" data-i18n="popupNote">Logins are chosen in the Open Secret Manager app. This extension never sees your vault list.</p>
   <div class="actions">
+    <button id="open-vault" type="button" hidden data-i18n="popupOpenVault">Open vault</button>
     <button id="options" type="button" data-i18n="popupOptions">Options</button>
     <button id="cancel" type="button" hidden data-i18n="popupCancel">Cancel</button>
     <button id="retry" type="button" class="primary" hidden data-i18n="popupTryAgain">Try again</button>

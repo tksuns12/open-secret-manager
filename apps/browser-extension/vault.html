@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Secret Manager — Standalone Vault</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 14px/1.5 system-ui, -apple-system, sans-serif;
+    --muted-fg: #55514a;
+    --focus-ring: #6b491c;
+    --primary-bg: #754f20;
+    --primary-fg: #ffffff;
+    --badge-bg: rgba(117, 79, 32, 0.14);
+    --badge-fg: #6b491c;
+    --filled-bg: rgba(27, 102, 59, 0.14);
+    --filled-fg: #1b6339;
+    --problem-bg: rgba(164, 42, 23, 0.14);
+    --problem-fg: #9a2514;
+    --problem-border: rgba(164, 42, 23, 0.38);
+    --surface-border: rgba(127, 127, 127, 0.32);
+    --surface-subtle: rgba(127, 127, 127, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --muted-fg: #c2bcb2;
+      --focus-ring: #f0c47f;
+      --primary-bg: #dda45b;
+      --primary-fg: #1d1408;
+      --badge-bg: rgba(240, 196, 127, 0.18);
+      --badge-fg: #f3cf94;
+      --filled-bg: rgba(125, 214, 158, 0.2);
+      --filled-fg: #9ce5b7;
+      --problem-bg: rgba(245, 132, 114, 0.2);
+      --problem-fg: #ffb4a8;
+      --problem-border: rgba(245, 132, 114, 0.48);
+      --surface-border: rgba(255, 255, 255, 0.2);
+      --surface-subtle: rgba(255, 255, 255, 0.06);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    max-width: 64rem;
+    margin: 0 auto;
+    padding: 18px 20px 40px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--surface-border);
+    margin-bottom: 18px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  h3 { font-size: 14px; margin: 14px 0 6px; }
+  .badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+  }
+  .badge.ok {
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .muted { color: var(--muted-fg); }
+  .card {
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--surface-border);
+    margin-bottom: 14px;
+  }
+  .card.notice {
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+    border-color: transparent;
+  }
+  .card.warn {
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border-color: var(--problem-border);
+  }
+  .card.ok {
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+    border-color: transparent;
+  }
+  #vault-status {
+    min-height: 1.5em;
+    margin: 0 0 12px;
+    padding: 0;
+    color: var(--muted-fg);
+  }
+  #vault-status[data-kind="error"] {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border: 1px solid var(--problem-border);
+  }
+  #vault-status[data-kind="ok"] {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 16px;
+  }
+  .workspace {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 720px) {
+    .workspace { grid-template-columns: 1fr; }
+  }
+  .tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .tab-btn[aria-selected="true"] {
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
+  }
+  label.field {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+    margin: 10px 0 4px;
+  }
+  label.check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 10px 0;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="search"], textarea, select {
+    display: block;
+    width: 100%;
+    font: inherit;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+  }
+  textarea { resize: vertical; }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-all;
+  }
+  .recovery-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13.5px;
+    font-weight: 700;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    word-break: break-all;
+    margin: 8px 0;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .row > input { flex: 1; min-width: 160px; }
+  .actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 7px 13px;
+    border-radius: 6px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
+  }
+  button.danger {
+    background: var(--problem-bg);
+    border-color: var(--problem-border);
+    color: var(--problem-fg);
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .item-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+    max-height: 520px;
+    overflow-y: auto;
+  }
+  .item-row {
+    width: 100%;
+    text-align: left;
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--surface-border);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .item-row[aria-current="true"] {
+    border-color: var(--focus-ring);
+    background: var(--surface-subtle);
+  }
+  .item-row-title { font-weight: 600; }
+  .item-row-sub { font-size: 12px; color: var(--muted-fg); word-break: break-all; }
+  .detail-kv {
+    display: grid;
+    grid-template-columns: 140px 1fr;
+    gap: 8px 12px;
+    margin: 10px 0;
+    align-items: center;
+  }
+  @media (max-width: 560px) {
+    .detail-kv { grid-template-columns: 1fr; }
+  }
+  .detail-k { font-weight: 600; color: var(--muted-fg); font-size: 12.5px; }
+  .detail-v { word-break: break-word; }
+  .totp-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: 0.1em;
+  }
+  .totp-ttl {
+    font-size: 12px;
+    letter-spacing: normal;
+  }
+  .clipboard-banner {
+    font-size: 12px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+    margin: 10px 0;
+  }
+  .narrow { max-width: 32rem; margin: 0 auto; }
+  :is(button, a, input, textarea, select, summary):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1 data-i18n="vaultHeading">Open Secret Manager — Standalone Vault</h1>
+    <span class="badge" data-i18n="optionsTier2Badge">Tier 2 · Opt-in</span>
+  </div>
+  <div class="header-actions">
+    <span id="idle-info" class="muted" hidden></span>
+    <button id="lock-now-btn" type="button" hidden data-i18n="vaultLockNowBtn">Lock now</button>
+    <button id="open-options-btn" type="button" data-i18n="popupOptions">Options</button>
+  </div>
+</header>
+
+<main>
+  <p id="vault-status" role="status" aria-live="polite" aria-atomic="true"></p>
+
+  <section id="view-unavailable" class="card warn" hidden>
+    <h2 data-i18n="vaultUnavailableTitle">Standalone vault unavailable</h2>
+    <p data-i18n="optionsStandaloneUnavailable">Standalone vault support is not included in this build of the extension.</p>
+  </section>
+
+  <section id="view-setup" hidden>
+    <div id="setup-not-enabled-banner" class="card notice" hidden>
+      <p data-i18n="vaultEnableInOptionsNote">Standalone mode is not enabled in Options yet. After creating or restoring your vault, enable Tier 2 standalone mode in Options to use toolbar autofill.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2 data-i18n="vaultCreateHeading">Create a new standalone vault</h2>
+        <p class="muted" data-i18n="vaultCreateDesc">Encrypts a fresh vault locally inside this browser with Argon2id (64 MiB) and ChaCha20-Poly1305. Nothing leaves your browser.</p>
+        <form id="create-form">
+          <label class="field" for="create-password" data-i18n="vaultMasterPasswordLabel">Master password</label>
+          <input id="create-password" type="password" autocomplete="new-password" minlength="8" required>
+          <label class="field" for="create-confirm" data-i18n="vaultConfirmPasswordLabel">Confirm master password</label>
+          <input id="create-confirm" type="password" autocomplete="new-password" minlength="8" required>
+          <div class="actions">
+            <button id="create-submit" type="submit" class="primary" data-i18n="vaultCreateBtn">Create vault</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="vaultRestoreHeading">Restore a Desktop or Standalone .osmbackup</h2>
+        <p class="muted" data-i18n="vaultRestoreDesc">Import an encrypted .osmbackup v4 file using its OSM-RK1- recovery key and choose a master password for this browser.</p>
+        <form id="restore-form">
+          <label class="field" for="restore-file" data-i18n="vaultRestoreFileLabel">Backup file (.osmbackup)</label>
+          <input id="restore-file" type="file" accept=".osmbackup,application/octet-stream,application/json" required>
+          <label class="field" for="restore-recovery-key" data-i18n="vaultRecoveryKeyLabel">Recovery key (OSM-RK1-...)</label>
+          <input id="restore-recovery-key" type="text" autocomplete="off" spellcheck="false" placeholder="OSM-RK1-..." required>
+          <label class="field" for="restore-password" data-i18n="vaultNewBrowserPasswordLabel">Master password for this browser</label>
+          <input id="restore-password" type="password" autocomplete="new-password" minlength="8" required>
+          <label class="field" for="restore-confirm" data-i18n="vaultConfirmPasswordLabel">Confirm master password</label>
+          <input id="restore-confirm" type="password" autocomplete="new-password" minlength="8" required>
+          <div class="actions">
+            <button id="restore-submit" type="submit" class="primary" data-i18n="vaultRestoreBtn">Restore backup</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-locked" class="narrow" hidden>
+    <div class="card">
+      <h2 data-i18n="vaultLockedHeading">Unlock standalone vault</h2>
+      <p class="muted" data-i18n="vaultLockedDesc">Your vault stays encrypted in local extension storage. Closing this window wipes all keys from memory immediately.</p>
+
+      <div class="actions" style="margin-bottom: 10px;">
+        <button id="unlock-prf-btn" type="button" class="primary" hidden data-i18n="popupStandalonePrfBtn">Unlock with passkey / biometric</button>
+      </div>
+
+      <form id="unlock-form">
+        <label class="field" for="unlock-password" data-i18n="vaultMasterPasswordLabel">Master password</label>
+        <input id="unlock-password" type="password" autocomplete="current-password" required>
+        <div class="actions">
+          <button id="unlock-submit" type="submit" class="primary" data-i18n="vaultUnlockBtn">Unlock vault</button>
+        </div>
+      </form>
+
+      <details style="margin-top: 16px;">
+        <summary data-i18n="vaultForgotPasswordSummary">Forgot password? Reset with recovery key</summary>
+        <form id="reset-form">
+          <label class="field" for="reset-recovery-key" data-i18n="vaultRecoveryKeyLabel">Recovery key (OSM-RK1-...)</label>
+          <input id="reset-recovery-key" type="text" autocomplete="off" spellcheck="false" placeholder="OSM-RK1-..." required>
+          <label class="field" for="reset-new-password" data-i18n="vaultNewPasswordLabel">New master password</label>
+          <input id="reset-new-password" type="password" autocomplete="new-password" minlength="8" required>
+          <label class="field" for="reset-confirm" data-i18n="vaultConfirmPasswordLabel">Confirm master password</label>
+          <input id="reset-confirm" type="password" autocomplete="new-password" minlength="8" required>
+          <div class="actions">
+            <button id="reset-submit" type="submit" data-i18n="vaultResetPasswordBtn">Reset password & unlock</button>
+          </div>
+        </form>
+      </details>
+    </div>
+  </section>
+
+  <section id="view-unlocked" hidden>
+    <div id="recovery-banner" class="card warn" hidden>
+      <h2 data-i18n="vaultSaveRecoveryTitle">Save your recovery key offline</h2>
+      <p data-i18n="vaultSaveRecoveryDesc">Write down or store this recovery key outside this browser. It is the only way to restore an .osmbackup or reset a forgotten master password.</p>
+      <div id="recovery-key-text" class="recovery-code"></div>
+      <label class="check">
+        <input type="checkbox" id="recovery-confirm-check">
+        <span data-i18n="vaultSaveRecoveryCheck">I have saved this recovery key in a safe place.</span>
+      </label>
+      <div class="actions">
+        <button id="recovery-confirm-btn" type="button" class="primary" disabled data-i18n="vaultSaveRecoveryConfirmBtn">Confirm recovery key saved</button>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Vault sections">
+      <button type="button" class="tab-btn" role="tab" id="tab-items" aria-selected="true" data-panel="panel-items" data-i18n="vaultTabItems">Items</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-trash" aria-selected="false" data-panel="panel-trash" data-i18n="vaultTabTrash">Trash</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-generator" aria-selected="false" data-panel="panel-generator" data-i18n="vaultTabGenerator">Generator</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-health" aria-selected="false" data-panel="panel-health" data-i18n="vaultTabHealth">Health</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-backup" aria-selected="false" data-panel="panel-backup" data-i18n="vaultTabBackup">Backup & Import</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-security" aria-selected="false" data-panel="panel-security" data-i18n="vaultTabSecurity">Security</button>
+    </nav>
+
+    <div id="panel-items" role="tabpanel" aria-labelledby="tab-items">
+      <div class="workspace">
+        <div class="card">
+          <div class="row">
+            <input id="search-input" type="search" placeholder="Search vault…" aria-label="Search vault">
+            <button id="new-item-btn" type="button" class="primary" data-i18n="vaultNewItemBtn">+ New</button>
+          </div>
+          <label class="field" for="kind-filter" data-i18n="vaultFilterLabel">Category</label>
+          <select id="kind-filter">
+            <option value="all" data-i18n="vaultFilterAll">All items</option>
+            <option value="login" data-i18n="vaultKindLogin">Logins</option>
+            <option value="card" data-i18n="vaultKindCard">Cards</option>
+            <option value="identity" data-i18n="vaultKindIdentity">Identities</option>
+            <option value="secure_note" data-i18n="vaultKindNote">Secure notes</option>
+          </select>
+          <div id="item-list" class="item-list"></div>
+        </div>
+
+        <div class="card" id="item-pane">
+          <div id="item-empty" class="muted" data-i18n="vaultSelectOrCreate">Select an item from the list or click + New to add one.</div>
+
+          <div id="item-detail" hidden>
+            <div class="row" style="justify-content: space-between;">
+              <h2 id="detail-title" style="margin: 0;"></h2>
+              <div class="row">
+                <button id="detail-edit-btn" type="button" data-i18n="vaultEditBtn">Edit</button>
+                <button id="detail-delete-btn" type="button" class="danger" data-i18n="vaultDeleteBtn">Delete</button>
+              </div>
+            </div>
+            <div class="clipboard-banner" data-i18n="vaultClipboardWarning">Browser clipboard cannot hide copied secrets from OS clipboard history or cloud sync. Prefer toolbar autofill whenever possible.</div>
+            <div id="detail-body"></div>
+          </div>
+
+          <form id="item-form" hidden>
+            <h2 id="form-heading"></h2>
+            <input id="item-id" type="hidden">
+            <input id="item-revision" type="hidden">
+
+            <label class="field" for="item-kind" data-i18n="vaultFieldKind">Type</label>
+            <select id="item-kind">
+              <option value="login" data-i18n="vaultKindLogin">Login</option>
+              <option value="card" data-i18n="vaultKindCard">Card</option>
+              <option value="identity" data-i18n="vaultKindIdentity">Identity</option>
+              <option value="secure_note" data-i18n="vaultKindNote">Secure note</option>
+            </select>
+
+            <label class="field" for="item-title" data-i18n="vaultFieldTitle">Title</label>
+            <input id="item-title" type="text" required>
+
+            <div id="fields-login">
+              <label class="field" for="item-username" data-i18n="vaultFieldUsername">Username or email</label>
+              <input id="item-username" type="text" autocomplete="off">
+
+              <label class="field" for="item-password" data-i18n="vaultFieldPassword">Password</label>
+              <div class="row">
+                <input id="item-password" type="password" autocomplete="new-password">
+                <button id="item-gen-pw-btn" type="button" data-i18n="vaultGenerateBtn">Generate</button>
+              </div>
+
+              <label class="field" for="item-url" data-i18n="vaultFieldUrl">Website URL (https://...)</label>
+              <input id="item-url" type="url" placeholder="https://example.com">
+
+              <label class="field" for="item-totp" data-i18n="vaultFieldTotp">One-time code secret (Base32 or otpauth://)</label>
+              <input id="item-totp" type="text" autocomplete="off" spellcheck="false">
+            </div>
+
+            <div id="fields-card" hidden>
+              <label class="field" for="card-holder" data-i18n="fieldCardholder">Cardholder's name</label>
+              <input id="card-holder" type="text" autocomplete="off">
+              <label class="field" for="card-number" data-i18n="vaultFieldCardNumber">Card number</label>
+              <input id="card-number" type="text" autocomplete="off" inputmode="numeric">
+              <div class="grid-2">
+                <div>
+                  <label class="field" for="card-exp-month" data-i18n="fieldExpiryMonth">Expiry month</label>
+                  <input id="card-exp-month" type="text" maxlength="2" placeholder="08" autocomplete="off">
+                </div>
+                <div>
+                  <label class="field" for="card-exp-year" data-i18n="fieldExpiryYear">Expiry year</label>
+                  <input id="card-exp-year" type="text" maxlength="4" placeholder="2030" autocomplete="off">
+                </div>
+              </div>
+              <label class="field" for="card-cvv" data-i18n="fieldSecurityCode">Security code</label>
+              <input id="card-cvv" type="password" autocomplete="off" inputmode="numeric">
+            </div>
+
+            <div id="fields-identity" hidden>
+              <div class="grid-2">
+                <div>
+                  <label class="field" for="id-first" data-i18n="fieldFirstName">First name</label>
+                  <input id="id-first" type="text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="field" for="id-last" data-i18n="fieldLastName">Last name</label>
+                  <input id="id-last" type="text" autocomplete="off">
+                </div>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label class="field" for="id-email" data-i18n="fieldEmail">Email</label>
+                  <input id="id-email" type="text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="field" for="id-phone" data-i18n="fieldPhone">Phone</label>
+                  <input id="id-phone" type="text" autocomplete="off">
+                </div>
+              </div>
+              <label class="field" for="id-company" data-i18n="fieldCompany">Company</label>
+              <input id="id-company" type="text" autocomplete="off">
+              <label class="field" for="id-address1" data-i18n="fieldAddress1">Address line 1</label>
+              <input id="id-address1" type="text" autocomplete="off">
+              <div class="grid-2">
+                <div>
+                  <label class="field" for="id-city" data-i18n="fieldCity">City</label>
+                  <input id="id-city" type="text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="field" for="id-state" data-i18n="fieldState">State</label>
+                  <input id="id-state" type="text" autocomplete="off">
+                </div>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label class="field" for="id-postal" data-i18n="fieldPostalCode">Postal code</label>
+                  <input id="id-postal" type="text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="field" for="id-country" data-i18n="fieldCountry">Country</label>
+                  <input id="id-country" type="text" autocomplete="off">
+                </div>
+              </div>
+              <label class="field" for="id-ssn" data-i18n="vaultFieldSsn">Social security number (never autofilled)</label>
+              <input id="id-ssn" type="password" autocomplete="off">
+            </div>
+
+            <label class="field" for="item-tags" data-i18n="vaultFieldTags">Tags (comma-separated)</label>
+            <input id="item-tags" type="text" autocomplete="off">
+
+            <label class="field" for="item-notes" data-i18n="vaultFieldNotes">Notes</label>
+            <textarea id="item-notes" rows="3"></textarea>
+
+            <label class="check">
+              <input type="checkbox" id="item-favorite">
+              <span data-i18n="vaultFieldFavorite">Favorite</span>
+            </label>
+
+            <div class="actions">
+              <button id="item-save-btn" type="submit" class="primary" data-i18n="vaultSaveBtn">Save</button>
+              <button id="item-cancel-btn" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div id="panel-trash" role="tabpanel" aria-labelledby="tab-trash" hidden class="card">
+      <div class="row" style="justify-content: space-between;">
+        <h2 style="margin: 0;" data-i18n="vaultTabTrash">Trash</h2>
+        <button id="empty-trash-btn" type="button" class="danger" data-i18n="vaultEmptyTrashBtn">Empty trash</button>
+      </div>
+      <div id="trash-list" style="margin-top: 12px;"></div>
+    </div>
+
+    <div id="panel-generator" role="tabpanel" aria-labelledby="tab-generator" hidden class="card">
+      <h2 data-i18n="vaultTabGenerator">Password & Passphrase Generator</h2>
+      <div class="clipboard-banner" data-i18n="vaultClipboardWarning">Browser clipboard cannot hide copied secrets from OS clipboard history or cloud sync. Prefer toolbar autofill whenever possible.</div>
+      <div class="row">
+        <input id="gen-output" type="text" class="mono" readonly aria-label="Generated password">
+        <button id="gen-run-pw" type="button" class="primary" data-i18n="vaultGenPasswordBtn">Password</button>
+        <button id="gen-run-phrase" type="button" data-i18n="vaultGenPassphraseBtn">Passphrase</button>
+        <button id="gen-copy-btn" type="button" data-i18n="vaultCopyBtn">Copy</button>
+      </div>
+      <div class="grid-2" style="margin-top: 12px;">
+        <div>
+          <label class="field" for="gen-length" data-i18n="vaultGenLengthLabel">Password length</label>
+          <input id="gen-length" type="number" min="8" max="128" value="20">
+        </div>
+        <div>
+          <label class="field" for="gen-words" data-i18n="vaultGenWordsLabel">Passphrase words</label>
+          <input id="gen-words" type="number" min="3" max="12" value="5">
+        </div>
+      </div>
+    </div>
+
+    <div id="panel-health" role="tabpanel" aria-labelledby="tab-health" hidden class="card">
+      <h2 data-i18n="vaultTabHealth">Password health</h2>
+      <div id="health-body"></div>
+    </div>
+
+    <div id="panel-backup" role="tabpanel" aria-labelledby="tab-backup" hidden>
+      <div class="grid-2">
+        <div class="card">
+          <h2 data-i18n="vaultBackupExportHeading">Export encrypted backup (.osmbackup)</h2>
+          <p class="muted" data-i18n="vaultBackupExportDesc">Encrypted with your recovery key and fully compatible with Open Secret Manager Desktop.</p>
+          <div class="actions">
+            <button id="export-backup-btn" type="button" class="primary" data-i18n="vaultExportBackupBtn">Download .osmbackup</button>
+          </div>
+          <hr style="border: 0; border-top: 1px solid var(--surface-border); margin: 16px 0;">
+          <h3 data-i18n="vaultCxfExportHeading">Export FIDO CXF 1.0 JSON (unencrypted)</h3>
+          <p class="muted" data-i18n="vaultCxfExportDesc">Re-enter your master password to export portable Credential Exchange Format JSON.</p>
+          <form id="cxf-export-form">
+            <label class="field" for="cxf-password" data-i18n="vaultMasterPasswordLabel">Master password</label>
+            <input id="cxf-password" type="password" autocomplete="current-password" required>
+            <label class="check">
+              <input type="checkbox" id="cxf-include-passkeys" checked>
+              <span data-i18n="vaultCxfIncludePasskeys">Include passkeys</span>
+            </label>
+            <div class="actions">
+              <button id="export-cxf-btn" type="submit" data-i18n="vaultExportCxfBtn">Download CXF JSON</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="vaultImportHeading">Import from another password manager</h2>
+          <form id="import-form">
+            <label class="field" for="import-format" data-i18n="vaultImportFormatLabel">Format</label>
+            <select id="import-format">
+              <option value="bitwarden_json">Bitwarden JSON</option>
+              <option value="fido_cxf_json">FIDO CXF JSON</option>
+              <option value="proton_pass_json">Proton Pass JSON</option>
+              <option value="proton_pass_csv">Proton Pass CSV</option>
+              <option value="onepassword_csv">1Password CSV</option>
+              <option value="keepassxc_csv">KeePassXC CSV</option>
+              <option value="chrome_csv">Chrome CSV</option>
+              <option value="firefox_csv">Firefox CSV</option>
+            </select>
+            <label class="field" for="import-file" data-i18n="vaultImportFileLabel">Export file</label>
+            <input id="import-file" type="file" required>
+            <div class="actions">
+              <button id="import-preview-btn" type="submit" class="primary" data-i18n="vaultImportPreviewBtn">Preview import</button>
+            </div>
+          </form>
+          <div id="import-preview-box" class="card notice" hidden style="margin-top: 12px;">
+            <p id="import-preview-summary"></p>
+            <div class="actions">
+              <button id="import-confirm-btn" type="button" class="primary" data-i18n="vaultImportConfirmBtn">Confirm import</button>
+              <button id="import-cancel-btn" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="panel-security" role="tabpanel" aria-labelledby="tab-security" hidden>
+      <div class="grid-2">
+        <div class="card">
+          <h2 data-i18n="vaultPrfHeading">Passkey / biometric fast unlock (WebAuthn PRF)</h2>
+          <p class="muted" data-i18n="vaultPrfDesc">Wraps the vault key under a hardware-backed WebAuthn PRF credential so Zero Standing Key popups unlock in milliseconds. Master password always remains available as fallback.</p>
+          <p id="prf-status" class="muted"></p>
+          <div class="actions">
+            <button id="prf-enable-btn" type="button" class="primary" data-i18n="vaultPrfEnableBtn">Enable passkey fast unlock</button>
+            <button id="prf-disable-btn" type="button" class="danger" hidden data-i18n="vaultPrfDisableBtn">Disable passkey fast unlock</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="vaultChangePwHeading">Change master password</h2>
+          <form id="change-pw-form">
+            <label class="field" for="change-current-pw" data-i18n="vaultCurrentPasswordLabel">Current master password</label>
+            <input id="change-current-pw" type="password" autocomplete="current-password" required>
+            <label class="field" for="change-new-pw" data-i18n="vaultNewPasswordLabel">New master password</label>
+            <input id="change-new-pw" type="password" autocomplete="new-password" minlength="8" required>
+            <label class="field" for="change-confirm-pw" data-i18n="vaultConfirmPasswordLabel">Confirm master password</label>
+            <input id="change-confirm-pw" type="password" autocomplete="new-password" minlength="8" required>
+            <div class="actions">
+              <button id="change-pw-submit" type="submit" class="primary" data-i18n="vaultChangePwBtn">Update master password</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="vault.js"></script>
+</body>
+</html>

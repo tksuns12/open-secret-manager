@@ -37,15 +37,27 @@
       --surface-border: rgba(255, 255, 255, 0.2);
     }
   }
-  body { max-width: 36rem; margin: 24px auto; padding: 0 16px; }
+  body { max-width: 38rem; margin: 24px auto; padding: 0 16px 32px; }
   h1 { font-size: 18px; }
-  h2 { font-size: 15px; margin: 24px 0 8px; }
-  section + section { border-top: 1px solid var(--surface-border); padding-top: 16px; margin-top: 20px; }
+  h2 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  section + section { border-top: 1px solid var(--surface-border); padding-top: 20px; margin-top: 22px; }
+  .tier-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
+  }
+  .tier-badge.tier1 {
+    background: var(--filled-bg);
+    color: var(--filled-fg);
+  }
   label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; cursor: pointer; }
   label.field { display: block; font-weight: 600; margin: 12px 0 4px; }
   label.radio { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
   input[type="checkbox"], input[type="radio"] { margin-top: 3px; }
-  input[type="text"], textarea {
+  input[type="text"], textarea, select {
     display: block;
     width: 100%;
     box-sizing: border-box;
@@ -56,8 +68,11 @@
     background: transparent;
     color: inherit;
   }
+  select { max-width: 16rem; }
   textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; resize: vertical; }
   p { margin: 8px 0; }
+  ul.limits { margin: 8px 0 12px; padding-left: 20px; }
+  ul.limits li { margin: 6px 0; }
   .muted { color: var(--muted-fg); }
   #state { color: var(--muted-fg); }
   .card {
@@ -76,17 +91,22 @@
     color: var(--filled-fg);
     border-color: transparent;
   }
+  .card.warning {
+    background: var(--problem-bg);
+    color: var(--problem-fg);
+    border-color: var(--problem-border);
+  }
   .sas-code {
     font: 700 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
     letter-spacing: 0.14em;
     margin: 8px 0;
   }
-  #remote-status {
+  #remote-status, #standalone-status {
     margin: 10px 0;
     min-height: 1.5em;
     color: var(--muted-fg);
   }
-  #remote-status[data-kind="error"] {
+  #remote-status[data-kind="error"], #standalone-status[data-kind="error"] {
     padding: 10px 12px;
     border-radius: 8px;
     background: var(--problem-bg);
@@ -114,6 +134,11 @@
     border-color: var(--primary-bg);
     color: var(--primary-fg);
   }
+  button.danger {
+    background: var(--problem-bg);
+    border-color: var(--problem-border);
+    color: var(--problem-fg);
+  }
   button:disabled { opacity: 0.5; cursor: default; }
   fieldset {
     border: 1px solid var(--surface-border);
@@ -122,7 +147,7 @@
     margin: 12px 0;
   }
   legend { font-weight: 600; padding: 0 4px; }
-  :is(input, textarea, button, a):focus-visible {
+  :is(input, textarea, select, button, a):focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
@@ -148,7 +173,10 @@
   </section>
 
   <section aria-labelledby="remote-heading">
-    <h2 id="remote-heading" data-i18n="optionsRemoteHeading">Remote device (phone or other computer)</h2>
+    <h2 id="remote-heading">
+      <span data-i18n="optionsRemoteHeading">Remote device (phone or other computer)</span>
+      <span class="tier-badge tier1" data-i18n="optionsTier1Badge">Tier 1 · Recommended</span>
+    </h2>
     <p class="muted" data-i18n="optionsRemoteDesc">Pair this browser with Open Secret Manager on your phone over your relay so you can fill logins without installing the desktop app here. This extension still never stores your vault or sees your vault list.</p>
 
     <p id="remote-unavailable" class="muted" hidden data-i18n="optionsRemoteUnavailable">Remote device pairing is not included in this build of the extension.</p>
@@ -188,6 +216,74 @@
     </div>
 
     <p id="remote-status" role="status" aria-live="polite" aria-atomic="true"></p>
+  </section>
+
+  <section aria-labelledby="standalone-heading">
+    <h2 id="standalone-heading">
+      <span data-i18n="optionsStandaloneHeading">Standalone vault in this browser</span>
+      <span class="tier-badge" data-i18n="optionsTier2Badge">Tier 2 · Opt-in</span>
+    </h2>
+    <p class="muted" data-i18n="optionsStandaloneDesc">Keep an encrypted Open Secret Manager vault directly in this browser when neither the desktop app nor an enrolled phone is available. Uses pure-Rust WebAssembly encryption and Zero Standing Key popups (unlock on demand, wipe immediately after each fill).</p>
+
+    <p id="standalone-unavailable" class="muted" hidden data-i18n="optionsStandaloneUnavailable">Standalone vault support is not included in this build of the extension.</p>
+
+    <div id="standalone-consent-panel" class="card" hidden>
+      <strong data-i18n="optionsStandaloneLimitsTitle">Security trade-offs compared with Tier 1 (desktop or phone app)</strong>
+      <ul class="limits">
+        <li data-i18n="optionsStandaloneLimitUpdates">Store auto-updates: if installed from the Chrome Web Store or Firefox Add-ons with automatic updates enabled, a malicious extension update can run inside this browser without a new permission prompt.</li>
+        <li data-i18n="optionsStandaloneLimitClipboard">No OS clipboard concealment: autofill avoids the clipboard, but manually copying a secret cannot hide it from OS clipboard history or cloud clipboard sync.</li>
+        <li data-i18n="optionsStandaloneLimitProcess">Shared process with all-sites access: turning on the all-sites passkey/card switch runs page-bridged scripts in the same extension process as the standalone vault.</li>
+        <li data-i18n="optionsStandaloneLimitProfile">Browser profile storage: uninstalling the extension or resetting this browser profile deletes the local vault unless you export an encrypted .osmbackup or sync it.</li>
+      </ul>
+      <label class="check">
+        <input type="checkbox" id="standalone-consent-check">
+        <span data-i18n="optionsStandaloneConsentLabel">I understand these Tier 2 browser limits and want to enable standalone vault mode.</span>
+      </label>
+      <div class="actions">
+        <button id="standalone-enable-btn" type="button" class="primary" disabled data-i18n="optionsStandaloneEnableBtn">Enable standalone vault mode</button>
+      </div>
+    </div>
+
+    <div id="standalone-enabled-panel" hidden>
+      <div id="standalone-vault-card" class="card">
+        <strong id="standalone-vault-state"></strong>
+        <p id="standalone-vault-meta" class="muted"></p>
+      </div>
+
+      <fieldset>
+        <legend data-i18n="optionsStandaloneActiveLegend">Vault custody mode</legend>
+        <label class="radio">
+          <input type="radio" name="standalone-custody-mode" id="mode-standalone" value="standalone">
+          <span data-i18n="optionsStandaloneModeActive">Use standalone vault in this browser (Tier 2)</span>
+        </label>
+        <label class="radio">
+          <input type="radio" name="standalone-custody-mode" id="mode-tier1" value="tier1">
+          <span data-i18n="optionsStandaloneModeTier1">Use desktop app or paired remote device (Tier 1)</span>
+        </label>
+      </fieldset>
+
+      <label class="field" for="standalone-idle-lock" data-i18n="optionsStandaloneIdleLabel">Vault window idle auto-lock</label>
+      <select id="standalone-idle-lock">
+        <option value="1" data-i18n="optionsStandaloneIdle1">1 minute</option>
+        <option value="5" data-i18n="optionsStandaloneIdle5">5 minutes</option>
+        <option value="15" data-i18n="optionsStandaloneIdle15">15 minutes</option>
+      </select>
+
+      <div class="actions">
+        <button id="standalone-open-vault" type="button" class="primary" data-i18n="optionsStandaloneOpenBtn">Open standalone vault</button>
+        <button id="standalone-wipe-btn" type="button" class="danger" data-i18n="optionsStandaloneWipeBtn">Delete local vault</button>
+      </div>
+
+      <div id="standalone-wipe-confirm-box" class="card warning" hidden>
+        <p data-i18n="optionsStandaloneWipeConfirmText">This permanently removes the encrypted standalone vault stored in this browser and turns off standalone mode. Export an .osmbackup first if you still need these items.</p>
+        <div class="actions">
+          <button id="standalone-wipe-confirm-btn" type="button" class="danger" data-i18n="optionsStandaloneWipeConfirmBtn">Yes, delete local vault</button>
+          <button id="standalone-wipe-cancel-btn" type="button" data-i18n="optionsRemoteCancelBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <p id="standalone-status" role="status" aria-live="polite" aria-atomic="true"></p>
   </section>
 </main>
 <script src="options.js"></script>
