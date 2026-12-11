@@ -10,6 +10,7 @@
 [![CI (Linux & macOS)](https://github.com/tksuns12/open-secret-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/ci.yml)
 [![Windows CI](https://github.com/tksuns12/open-secret-manager/actions/workflows/windows.yml/badge.svg)](https://github.com/tksuns12/open-secret-manager/actions/workflows/windows.yml)
 [![License: GPL-3.0](https://img.shields.io/github/license/tksuns12/open-secret-manager?color=blue)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/gilkang)
 
 [![Desktop release](https://img.shields.io/github/v/release/tksuns12/open-secret-manager?label=Desktop&logo=github)](https://github.com/tksuns12/open-secret-manager/releases/latest)
 [![Android release](https://img.shields.io/github/v/tag/tksuns12/open-secret-manager?filter=android-v*&label=Android&sort=semver&logo=android)](https://github.com/tksuns12/open-secret-manager/releases)
@@ -238,6 +239,13 @@ testing requirements, and pull requests, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md
 for community standards, [GOVERNANCE.md](GOVERNANCE.md) for project roles and
 decision-making, [ROADMAP.md](ROADMAP.md) for planned work and non-goals, and
 [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
+
+## Supporting
+
+Open Secret Manager is independent, free, and GPL-3.0 licensed, with no
+accounts, subscriptions, or paid store tiers. If you find it useful and want
+to support ongoing development, you can
+[buy me a coffee](https://buymeacoffee.com/gilkang).
 
 ## License
 
