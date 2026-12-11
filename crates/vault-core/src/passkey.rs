@@ -23,20 +23,20 @@ use std::{collections::BTreeMap, fmt};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use p256::{
     ecdsa::{signature::Signer, Signature, SigningKey},
-    elliptic_curve::Generate,
     pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey},
     PublicKey, SecretKey,
 };
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::{other_fields, zeroize_value},
-    Error, Item, ItemKind, Origin, Result, RevisionInfo, Vault,
+    Error, Item, ItemKind, Origin, Result,
 };
+#[cfg(feature = "sqlite")]
+use crate::{RevisionInfo, Vault};
 
 /// ES256 as COSE numbers it: the one algorithm of passkeys made here.
 pub const ES256: i64 = -7;
@@ -45,7 +45,7 @@ pub const MAX_PASSKEYS: usize = 32;
 /// The length of a credential ID made here.
 const CREDENTIAL_ID_LEN: usize = 16;
 /// The longest credential ID WebAuthn allows.
-const MAX_CREDENTIAL_ID: usize = 1023;
+pub(crate) const MAX_CREDENTIAL_ID: usize = 1023;
 /// The longest user handle WebAuthn allows.
 const MAX_USER_HANDLE: usize = 64;
 /// How much of a site's name for an account is kept, in characters.
@@ -441,7 +441,7 @@ pub fn rp_id_allowed(rp_id: &str, origin: &Origin) -> bool {
 /// exception rule of the list makes the host's public suffix a domain of
 /// its own, as `kawasaki.jp` is for `city.kawasaki.jp`, that rule is not
 /// defined; this refuses, as the two are different sites.
-fn on_site(host: &str, rp_id: &str) -> bool {
+pub(crate) fn on_site(host: &str, rp_id: &str) -> bool {
     if host == rp_id {
         return true;
     }
@@ -727,10 +727,15 @@ impl Registering {
         if self.user_verification == UserVerification::Required && !verified {
             return Err(Error::UserVerificationRequired);
         }
-        let mut credential_id = [0_u8; CREDENTIAL_ID_LEN];
-        OsRng.fill_bytes(&mut credential_id);
-        // From the system's random source, as OsRng is.
-        let key = SigningKey::try_generate().map_err(|_| Error::Crypto)?;
+        let credential_id = crate::crypto::random_array::<CREDENTIAL_ID_LEN>();
+        // Uniform P-256 scalar generation from the system CSPRNG (FIPS 186-4
+        // rejection sampling; retry probability < 2^-32).
+        let key = loop {
+            let candidate = Zeroizing::new(crate::crypto::random_array::<32>());
+            if let Ok(key) = SigningKey::from_slice(&*candidate) {
+                break key;
+            }
+        };
         self.create_with(&key, &credential_id, verified, now)
     }
 
@@ -929,7 +934,7 @@ fn b64(bytes: &[u8]) -> String {
 
 /// Bytes a passkey keeps in base64url, written as this code writes them:
 /// without padding, and between 1 and `max` long.
-fn stored_bytes(text: &str, max: usize) -> Option<Vec<u8>> {
+pub(crate) fn stored_bytes(text: &str, max: usize) -> Option<Vec<u8>> {
     Base64UrlUnpadded::decode_vec(text)
         .ok()
         .filter(|bytes| (1..=max).contains(&bytes.len()))
@@ -1033,6 +1038,7 @@ pub(crate) fn check_written(item: &Item, followed: &[Item]) -> Result<()> {
 /// Adds to a version that settles others the passkeys of theirs it lacks,
 /// skipping passkeys present in a common ancestor (which the kept branch
 /// intentionally deleted) and respecting [`MAX_PASSKEYS`].
+#[cfg(feature = "sqlite")]
 pub(crate) fn keep_all(
     item: &mut Item,
     followed: &[Item],
@@ -1073,6 +1079,7 @@ impl fmt::Debug for FoundPasskey {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl Vault {
     /// The items whose current versions hold a passkey: every version of
     /// an item in conflict, so that a passkey on either is found.

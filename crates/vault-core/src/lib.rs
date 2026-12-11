@@ -9,6 +9,9 @@ pub mod identity;
 mod import;
 mod model;
 pub mod passkey;
+mod shared;
+pub mod standalone;
+#[cfg(feature = "sqlite")]
 mod storage;
 mod util;
 mod wordlist;
@@ -25,10 +28,17 @@ pub use model::{
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
-pub use storage::{
-    verify_pairing_signature, EncryptedRevision, EnrollmentMaterial, PendingDevice, Vault,
-    BACKUPS_ID, CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
+pub use shared::{
+    verify_pairing_signature, EncryptedRevision, EnrollmentMaterial, PendingDevice, BACKUPS_ID,
+    CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
 };
+pub use standalone::{
+    StandaloneCardFill, StandaloneIdentityFill, StandaloneVault, WebAuthnPrfDescriptor,
+    MAX_NETWORK_STATE_BYTES, MAX_STANDALONE_SNAPSHOT_BYTES, STANDALONE_FORMAT_VERSION,
+    STANDALONE_MAGIC,
+};
+#[cfg(feature = "sqlite")]
+pub use storage::Vault;
 pub use util::{
     generate_passphrase, generate_password, totp_code, totp_code_with_ttl, validate_totp_input,
     TotpCode, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,
@@ -36,6 +46,7 @@ pub use util::{
 };
 pub use wordlist::PASSPHRASE_WORDS;
 
+#[cfg(feature = "sqlite")]
 impl Vault {
     /// Generates the current TOTP code for an unlocked vault item.
     pub fn item_totp_code(&self, item_id: &str, unix_time: u64) -> Result<String> {
@@ -61,17 +72,19 @@ impl Vault {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod fault_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod fixture_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod hostile_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod hygiene_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod passkey_tests;
 #[cfg(test)]
+mod standalone_tests;
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod vector_tests;

@@ -105,7 +105,7 @@ fn tidied(value: Option<String>, tidy: impl Fn(&str) -> String) -> Option<String
 
 /// A number as it is stored: without the spaces and dashes it is often
 /// written with.
-fn compact(number: &str) -> String {
+pub(crate) fn compact(number: &str) -> String {
     number.chars().filter(|c| !matches!(c, ' ' | '-')).collect()
 }
 

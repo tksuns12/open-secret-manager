@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, HashMap};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::Deserialize;
 use serde_json::Value;
-use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
@@ -502,7 +501,7 @@ fn parse_bitwarden(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
             });
         }
         items.push(Item {
-            id: Uuid::new_v4().to_string(),
+            id: crate::crypto::new_uuid_v4(),
             title: std::mem::take(&mut source.name),
             kind,
             username,
@@ -732,7 +731,7 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
             CsvFlavor::Chrome | CsvFlavor::Firefox => {}
         }
         items.push(Item {
-            id: Uuid::new_v4().to_string(),
+            id: crate::crypto::new_uuid_v4(),
             title,
             kind,
             username: if kind == ItemKind::Login {
@@ -2196,7 +2195,7 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
             let tags = crate::normalize_tags(raw_tags);
 
             items.push(Item {
-                id: Uuid::new_v4().to_string(),
+                id: crate::crypto::new_uuid_v4(),
                 title: std::mem::take(&mut source.title),
                 kind,
                 username: if kind == ItemKind::Login {
@@ -3663,7 +3662,7 @@ fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
             let tags = crate::normalize_tags(raw_tags);
 
             items.push(Item {
-                id: Uuid::new_v4().to_string(),
+                id: crate::crypto::new_uuid_v4(),
                 title: std::mem::take(&mut source.data.metadata.name),
                 kind,
                 username,
@@ -3902,7 +3901,7 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
         let tags = crate::normalize_tags(raw_tags);
 
         items.push(Item {
-            id: Uuid::new_v4().to_string(),
+            id: crate::crypto::new_uuid_v4(),
             title,
             kind,
             username,

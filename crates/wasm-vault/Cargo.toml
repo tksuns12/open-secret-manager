@@ -1,0 +1,26 @@
+[package]
+name = "osm-wasm-vault"
+description = "Lazy-loaded WebAssembly bindings for Open Secret Manager's Track 2 standalone vault"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+
+# Not `lints.workspace`: the workspace forbids `unsafe`, while `wasm-bindgen`
+# macro expansions emit FFI glue around exported items. This crate's own code
+# contains no `unsafe` (`#![deny(unsafe_code)]` in `src/lib.rs`).
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+getrandom = "0.3.4"
+js-sys = "0.3.105"
+osm-vault-core = { path = "../vault-core", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+wasm-bindgen = "0.2.128"
+zeroize = { version = "1.8.2", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3.4", features = ["wasm_js"] }

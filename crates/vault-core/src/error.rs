@@ -61,6 +61,7 @@ pub enum Error {
     UnsupportedVersion(u32),
     #[error("cryptographic operation failed")]
     Crypto,
+    #[cfg(feature = "sqlite")]
     #[error("vault database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("I/O error: {0}")]

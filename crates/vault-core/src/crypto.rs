@@ -5,7 +5,6 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
 };
 use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -44,10 +43,50 @@ impl Default for KdfConfig {
     }
 }
 
+pub(crate) fn fill_random(dest: &mut [u8]) {
+    getrandom::fill(dest).expect("operating system CSPRNG failed");
+}
+
 pub(crate) fn random_array<const N: usize>() -> [u8; N] {
     let mut value = [0_u8; N];
-    OsRng.fill_bytes(&mut value);
+    fill_random(&mut value);
     value
+}
+
+/// Unbiased uniform index in `0..upper` using rejection sampling over CSPRNG bytes.
+pub(crate) fn random_index(upper: usize) -> usize {
+    assert!(upper > 0, "random_index upper bound must be non-zero");
+    let upper_u64 = upper as u64;
+    let zone = u64::MAX - (u64::MAX % upper_u64);
+    loop {
+        let candidate = u64::from_le_bytes(random_array::<8>());
+        if candidate < zone {
+            return (candidate % upper_u64) as usize;
+        }
+    }
+}
+
+/// Version 4 random UUID derived from the unified CSPRNG (`getrandom 0.3`).
+pub(crate) fn new_uuid_v4() -> String {
+    uuid::Builder::from_random_bytes(random_array::<16>())
+        .into_uuid()
+        .to_string()
+}
+
+/// RFC 5869 HKDF-SHA256 deriving a single 32-byte key (used by WebAuthn PRF
+/// wrapping in Track 2 standalone vaults).
+pub(crate) fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SecretKey> {
+    type HmacSha256 = Hmac<Sha256>;
+    let mut extract = <HmacSha256 as Mac>::new_from_slice(salt).map_err(|_| Error::Crypto)?;
+    extract.update(ikm);
+    let mut prk = Zeroizing::new([0_u8; KEY_LEN]);
+    prk.copy_from_slice(&extract.finalize().into_bytes());
+    let mut expand = <HmacSha256 as Mac>::new_from_slice(&*prk).map_err(|_| Error::Crypto)?;
+    expand.update(info);
+    expand.update(&[1_u8]);
+    let mut out = Zeroizing::new([0_u8; KEY_LEN]);
+    out.copy_from_slice(&expand.finalize().into_bytes());
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -135,6 +174,7 @@ pub(crate) fn key_wrap_aad(vault_id: &[u8; 32], method: &[u8]) -> Vec<u8> {
 /// Prefix of device-local sealed blobs written by [`crate::Vault::seal_local`].
 pub const LOCAL_SEAL_MAGIC: &[u8; 9] = b"OSM-SEAL1";
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn local_seal_aad(vault_id: &[u8; 32], purpose: &str) -> Vec<u8> {
     let mut aad = b"osm-local-seal-v1\0".to_vec();
     aad.extend_from_slice(vault_id);
@@ -144,6 +184,7 @@ pub(crate) fn local_seal_aad(vault_id: &[u8; 32], purpose: &str) -> Vec<u8> {
 }
 
 /// Wraps a device signing key under the vault master key.
+#[cfg(feature = "sqlite")]
 pub(crate) fn device_key_aad(
     vault_id: &[u8; 32],
     device_id: &[u8; DEVICE_ID_LEN],
@@ -188,6 +229,7 @@ fn device_key_aad_labelled(
 
 /// The keys of the rows a vault never changes or removes: revision IDs,
 /// authorized and revoked device IDs, and epochs.
+#[cfg(feature = "sqlite")]
 pub(crate) struct RowSets {
     pub revisions: Vec<String>,
     pub devices: Vec<Vec<u8>>,
@@ -197,6 +239,7 @@ pub(crate) struct RowSets {
 
 /// From format 8: the key of the row seal, HMAC-SHA256 under the root key
 /// of `osm-row-seal-key-v1`.
+#[cfg(feature = "sqlite")]
 pub(crate) fn row_seal_key(root_key: &[u8; KEY_LEN]) -> Result<Zeroizing<[u8; 32]>> {
     let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
     derive.update(b"osm-row-seal-key-v1");
@@ -207,6 +250,7 @@ pub(crate) fn row_seal_key(root_key: &[u8; KEY_LEN]) -> Result<Zeroizing<[u8; 32
 /// `osm-row-mark-v1`, NUL, the name of the row's table, NUL, and the row's
 /// key (a revision ID as its 64 characters, a device ID as its 16 bytes,
 /// an epoch as 64 bits).
+#[cfg(feature = "sqlite")]
 pub(crate) fn row_mark(seal_key: &[u8; 32], table: &str, key: &[u8]) -> Result<[u8; 32]> {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(seal_key).map_err(|_| Error::Crypto)?;
     mac.update(b"osm-row-mark-v1\0");
@@ -219,6 +263,7 @@ pub(crate) fn row_mark(seal_key: &[u8; 32], table: &str, key: &[u8]) -> Result<[
 /// What the row seal keeps: the XOR of the marks of every row in the sets.
 /// It is kept encrypted, so a row can be added to it without reading the
 /// others, and not taken out by anyone who cannot open it.
+#[cfg(feature = "sqlite")]
 pub(crate) fn row_marks(seal_key: &[u8; 32], sets: &RowSets) -> Result<[u8; 32]> {
     let mut marks = [0; 32];
     let mut add = |table: &str, key: &[u8]| -> Result<()> {
@@ -240,6 +285,7 @@ pub(crate) fn row_marks(seal_key: &[u8; 32], sets: &RowSets) -> Result<[u8; 32]>
     Ok(marks)
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn xor_into(marks: &mut [u8; 32], mark: &[u8; 32]) {
     for (byte, other) in marks.iter_mut().zip(mark) {
         *byte ^= other;
@@ -248,6 +294,7 @@ pub(crate) fn xor_into(marks: &mut [u8; 32], mark: &[u8; 32]) {
 
 /// The row seal is the marks encrypted by the root key under this AAD:
 /// `osm-row-seal-v1`, NUL, and the vault ID.
+#[cfg(feature = "sqlite")]
 pub(crate) fn row_seal_aad(vault_id: &[u8; 32]) -> Vec<u8> {
     let mut aad = b"osm-row-seal-v1\0".to_vec();
     aad.extend_from_slice(vault_id);
@@ -447,6 +494,7 @@ pub(crate) fn revision_id(aad: &[u8], nonce: &[u8], ciphertext: &[u8], signature
 }
 
 /// Format 1 record AAD, kept only to read vaults during migration.
+#[cfg(feature = "sqlite")]
 pub(crate) fn legacy_record_aad(
     vault_id: &[u8; 32],
     item_id: &str,
@@ -464,6 +512,7 @@ pub(crate) fn legacy_record_aad(
 }
 
 /// Format 1 revision ID, kept only to validate vaults during migration.
+#[cfg(feature = "sqlite")]
 pub(crate) fn legacy_revision_id(aad: &[u8], nonce: &[u8], ciphertext: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"osm-revision-id-v1\0");

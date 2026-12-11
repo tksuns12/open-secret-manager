@@ -1,14 +1,16 @@
 use std::fmt;
 
 use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{wordlist::PASSPHRASE_WORDS, Error, PassphrasePolicy, PasswordPolicy, Result};
+use crate::{
+    crypto::random_index, wordlist::PASSPHRASE_WORDS, Error, PassphrasePolicy, PasswordPolicy,
+    Result,
+};
 
 /// Allowed word separators for [`generate_passphrase`].
 pub const PASSPHRASE_SEPARATORS: [&str; 5] = ["-", ".", "_", " ", ""];
@@ -71,7 +73,8 @@ pub fn generate_password(policy: &PasswordPolicy) -> Result<String> {
     loop {
         bytes.clear();
         for _ in 0..policy.length {
-            bytes.push(*alphabet.choose(&mut OsRng).ok_or(Error::Crypto)?);
+            let idx = random_index(alphabet.len());
+            bytes.push(alphabet[idx]);
         }
         if groups
             .iter()
@@ -98,16 +101,14 @@ pub fn generate_passphrase(policy: &PassphrasePolicy) -> Result<String> {
             "passphrase separator is not allowed".into(),
         ));
     }
-    let digit_slot = policy
-        .include_number
-        .then(|| OsRng.gen_range(0..policy.words));
-    let digit = policy.include_number.then(|| OsRng.gen_range(0_u8..10));
+    let digit_slot = policy.include_number.then(|| random_index(policy.words));
+    let digit = policy.include_number.then(|| random_index(10) as u8);
     let mut out = Zeroizing::new(String::new());
     for index in 0..policy.words {
         if index > 0 {
             out.push_str(&policy.separator);
         }
-        let word = *PASSPHRASE_WORDS.choose(&mut OsRng).ok_or(Error::Crypto)?;
+        let word = PASSPHRASE_WORDS[random_index(PASSPHRASE_WORDS.len())];
         if policy.capitalize {
             let mut chars = word.chars();
             if let Some(first) = chars.next() {

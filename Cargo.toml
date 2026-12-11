@@ -7,6 +7,7 @@ members = [
     "crates/win-pipe-acl",
     "crates/peer-tls",
     "crates/wasm-bridge",
+    "crates/wasm-vault",
     "crates/vault-core",
     "crates/vault-browser",
     "crates/vault-sync",

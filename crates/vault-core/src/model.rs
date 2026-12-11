@@ -5,7 +5,6 @@ use serde::{
     Deserialize, Deserializer, Serialize,
 };
 use serde_json::Value;
-use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::passkey::Passkey;
@@ -201,7 +200,7 @@ impl fmt::Debug for Item {
 impl Default for Item {
     fn default() -> Self {
         Self {
-            id: Uuid::new_v4().to_string(),
+            id: crate::crypto::new_uuid_v4(),
             title: String::new(),
             kind: ItemKind::Login,
             username: String::new(),
@@ -244,7 +243,7 @@ impl Item {
                 "TOTP secret must not be empty".into(),
             ));
         }
-        if crate::storage::RESERVED_IDS.contains(&self.id.as_str()) {
+        if crate::shared::RESERVED_IDS.contains(&self.id.as_str()) {
             return Err(crate::Error::InvalidItem(
                 "that ID is one the vault keeps notes of its own under".into(),
             ));
