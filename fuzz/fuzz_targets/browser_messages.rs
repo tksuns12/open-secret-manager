@@ -32,6 +32,14 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(signup.frame_id, 0);
             assert!(signup.max_length <= osm_browser_link::MAX_PASSWORD_LENGTH_HINT);
         }
+        Ok(Request::SaveRequest(save)) => {
+            let origin = save.check().expect("a save request read is a valid one");
+            assert_eq!(origin.to_string(), save.origin);
+            assert!(is_id(&save.request_id) && save.tab_id >= 0);
+            assert!(save.username.len() <= osm_browser_link::MAX_SAVE_USERNAME);
+            assert!((1..=osm_browser_link::MAX_SAVE_PASSWORD).contains(&save.password.len()));
+            assert!(!save.username.contains('\0') && !save.password.contains('\0'));
+        }
         Ok(Request::Cancel(cancel)) => assert!(is_id(&cancel.request_id)),
         Ok(Request::CardRequest(card)) => {
             let origin = card.check().expect("a request read is a valid one");
