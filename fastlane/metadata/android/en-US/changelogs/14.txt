@@ -1,0 +1,1 @@
+Unifies the Android UI with Warm Paper (light), Warm Obsidian (dark), and System theme selection in Settings, fixes the Material 3 purple accent leak, introduces grouped record detail cards with one-tap copy, and adds a standalone Password Generator screen alongside refreshed lock, autofill, and privacy cover screens.
