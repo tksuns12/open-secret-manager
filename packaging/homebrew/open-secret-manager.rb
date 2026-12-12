@@ -1,8 +1,8 @@
 cask "open-secret-manager" do
   arch arm: "arm64"
 
-  version "0.3.1"
-  sha256 "15a8c2f8ac2aea994325772b9c0b32c05d9cff41523407eeaf37025144aaef5d"
+  version "0.4.0"
+  sha256 "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4"
 
   url "https://github.com/tksuns12/open-secret-manager/releases/download/desktop-v#{version}/Open-Secret-Manager-#{version}-macos-#{arch}.dmg"
   name "Open Secret Manager"
