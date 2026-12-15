@@ -85,6 +85,7 @@ step "Localization catalogs"
 node --test scripts/check-i18n.test.mjs
 
 step "SPDX license headers"
+node --test scripts/check-spdx.test.mjs
 node scripts/check-spdx.mjs
 
 step "Dependencies"
