@@ -50,38 +50,70 @@ function read(root, rel) {
   return readFileSync(path.join(root, rel), "utf8");
 }
 
+// Groups the indented file lists in stderr under the "Missing '...'" line
+// above them, with paths in forward-slash form.
+function missing(stderr) {
+  const groups = {};
+  let current = null;
+  for (const line of stderr.split(/\r?\n/)) {
+    const heading = line.match(/^Missing '(.+)' in \d+ file\(s\):$/);
+    if (heading) {
+      current = heading[1];
+      groups[current] = [];
+    } else if (current && line.startsWith("  ")) {
+      groups[current].push(line.trim().split(path.sep).join("/"));
+    }
+  }
+  return groups;
+}
+
+function count(text, needle) {
+  return text.split(needle).length - 1;
+}
+
 test("passes when every source file carries the copyright and license headers", (t) => {
   const root = tree(t, {
     "crates/core/src/lib.rs": `// ${COPYRIGHT}\n// ${LICENSE}\npub fn f() {}\n`,
     "apps/desktop/src/App.tsx": `// ${COPYRIGHT}\n// ${LICENSE}\nexport {};\n`,
-    "apps/desktop/src/bridge.ts": `// ${LICENSE}\nexport {};\n`,
+    "apps/desktop/src/bridge.ts": `// ${COPYRIGHT}\n// ${LICENSE}\nexport {};\n`,
     "apps/mobile/android/Main.kt": `// ${COPYRIGHT}\n// ${LICENSE}\nfun main() {}\n`,
     "apps/mobile/ios/App.swift": `// ${COPYRIGHT}\n// ${LICENSE}\nimport Foundation\n`,
     "scripts/run.sh": `#!/bin/sh\n# ${COPYRIGHT}\n# ${LICENSE}\necho ok\n`,
   });
-  const { status, stdout } = check(root);
+  const { status, stdout, stderr } = check(root);
   assert.equal(status, 0);
+  assert.equal(stderr, "");
   // The six files above plus the copied script itself.
-  assert.match(stdout, /SPDX license headers verified across 7 source files\./);
+  assert.match(stdout, /^SPDX copyright and license headers verified across 7 source files\.$/m);
 });
 
-test("accepts the license header anywhere in the first five lines, and only there", (t) => {
+test("accepts both headers anywhere in the first six lines, and only there", (t) => {
   const within = tree(t, {
-    "src/a.rs": `// one\n// two\n// three\n// four\n// ${LICENSE}\n`,
+    "src/a.rs": `// one\n// two\n// three\n// four\n// ${COPYRIGHT}\n// ${LICENSE}\n`,
+    "src/b.rs": `// one\n// two\n// three\n// four\n// ${LICENSE}\n// ${COPYRIGHT}\n`,
   });
   assert.equal(check(within).status, 0);
 
-  const beyond = tree(t, {
-    "src/a.rs": `// one\n// two\n// three\n// four\n// five\n// ${LICENSE}\n`,
+  // License header on line 7.
+  const licenseBeyond = tree(t, {
+    "src/a.rs": `// one\n// two\n// three\n// four\n// ${COPYRIGHT}\n// six\n// ${LICENSE}\n`,
   });
-  const { status, stderr } = check(beyond);
-  assert.equal(status, 1);
-  assert.match(stderr, /src[\\/]a\.rs/);
+  const late = check(licenseBeyond);
+  assert.equal(late.status, 1);
+  assert.deepEqual(missing(late.stderr), { [LICENSE]: ["src/a.rs"] });
+
+  // Copyright header on line 7.
+  const copyrightBeyond = tree(t, {
+    "src/a.rs": `// ${LICENSE}\n// two\n// three\n// four\n// five\n// six\n// ${COPYRIGHT}\n`,
+  });
+  const lateCopyright = check(copyrightBeyond);
+  assert.equal(lateCopyright.status, 1);
+  assert.deepEqual(missing(lateCopyright.stderr), { "SPDX-FileCopyrightText:": ["src/a.rs"] });
 });
 
-test("fails with a non-zero exit code and names files missing the license header", (t) => {
+test("fails with a non-zero exit code and names files missing either header", (t) => {
   const root = tree(t, {
-    "crates/core/src/ok.rs": `// ${LICENSE}\n`,
+    "crates/core/src/ok.rs": `// ${COPYRIGHT}\n// ${LICENSE}\n`,
     "crates/core/src/bare.rs": "pub fn f() {}\n",
     "crates/core/src/copyright-only.rs": `// ${COPYRIGHT}\npub fn g() {}\n`,
     "scripts/tool.sh": "#!/bin/sh\necho hi\n",
@@ -93,23 +125,54 @@ test("fails with a non-zero exit code and names files missing the license header
   const { status, stdout, stderr } = check(root);
   assert.equal(status, 1);
   assert.equal(stdout, "");
-  assert.match(stderr, /Missing 'SPDX-License-Identifier: GPL-3\.0-only' in 3 file\(s\):/);
-  const listed = stderr
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("  "))
-    .map((line) => line.trim().split(path.sep).join("/"));
-  assert.deepEqual(listed, [
-    "crates/core/src/bare.rs",
-    "crates/core/src/copyright-only.rs",
-    "scripts/tool.sh",
-  ]);
+  assert.match(stderr, /^Missing 'SPDX-FileCopyrightText:' in 2 file\(s\):$/m);
+  assert.match(stderr, /^Missing 'SPDX-License-Identifier: GPL-3\.0-only' in 3 file\(s\):$/m);
+  assert.deepEqual(missing(stderr), {
+    "SPDX-FileCopyrightText:": ["crates/core/src/bare.rs", "scripts/tool.sh"],
+    [LICENSE]: ["crates/core/src/bare.rs", "crates/core/src/copyright-only.rs", "scripts/tool.sh"],
+  });
   assert.match(stderr, /Run 'node scripts\/check-spdx\.mjs --fix' to add them\./);
   // Without --fix nothing is written.
   assert.equal(read(root, "crates/core/src/bare.rs"), before.bare);
   assert.equal(read(root, "scripts/tool.sh"), before.sh);
 });
 
-test("--fix inserts the header after a #! line and keeps the script executable", (t) => {
+test("fails on a file with only the license header, and --fix adds just the copyright header", (t) => {
+  const root = tree(t, {
+    "crates/core/src/ok.rs": `// ${COPYRIGHT}\n// ${LICENSE}\n`,
+    "crates/core/src/license-only.rs": `// ${LICENSE}\npub fn f() {}\n`,
+    "scripts/license-only.sh": `#!/bin/sh\n# ${LICENSE}\necho hi\n`,
+  });
+  const { status, stdout, stderr } = check(root);
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /^Missing 'SPDX-FileCopyrightText:' in 2 file\(s\):$/m);
+  // The license header is present, so it is not reported as missing.
+  assert.doesNotMatch(stderr, /Missing 'SPDX-License-Identifier/);
+  assert.deepEqual(missing(stderr), {
+    "SPDX-FileCopyrightText:": ["crates/core/src/license-only.rs", "scripts/license-only.sh"],
+  });
+
+  const fixed = check(root, "--fix");
+  assert.equal(fixed.status, 0);
+  assert.match(fixed.stdout, /^Added missing SPDX headers to 2 files \(4 checked\)\.$/m);
+  const rs = read(root, "crates/core/src/license-only.rs");
+  const sh = read(root, "scripts/license-only.sh");
+  assert.equal(rs, `// ${COPYRIGHT}\n// ${LICENSE}\npub fn f() {}\n`);
+  assert.equal(sh, `#!/bin/sh\n# ${COPYRIGHT}\n# ${LICENSE}\necho hi\n`);
+  // The existing license header is kept once, not duplicated.
+  assert.equal(count(rs, LICENSE), 1);
+  assert.equal(count(sh, LICENSE), 1);
+  assert.equal(count(rs, "SPDX-FileCopyrightText:"), 1);
+  assert.equal(count(sh, "SPDX-FileCopyrightText:"), 1);
+
+  assert.equal(check(root).status, 0);
+  const again = check(root, "--fix");
+  assert.match(again.stdout, /^Added missing SPDX headers to 0 files \(4 checked\)\.$/m);
+  assert.equal(read(root, "crates/core/src/license-only.rs"), rs);
+});
+
+test("--fix inserts the headers after a #! line and keeps the script executable", (t) => {
   const root = tree(t, {
     "scripts/hello.sh": "#!/bin/sh\necho hello\n",
     "scripts/tool.mjs": "#!/usr/bin/env node\nconsole.log('tool');\n",
@@ -120,12 +183,12 @@ test("--fix inserts the header after a #! line and keeps the script executable",
 
   const fixed = check(root, "--fix");
   assert.equal(fixed.status, 0);
-  assert.match(fixed.stdout, /Added SPDX header to 2 files \(3 checked\)\./);
+  assert.match(fixed.stdout, /^Added missing SPDX headers to 2 files \(3 checked\)\.$/m);
 
-  assert.equal(read(root, "scripts/hello.sh"), `#!/bin/sh\n# ${LICENSE}\necho hello\n`);
+  assert.equal(read(root, "scripts/hello.sh"), `#!/bin/sh\n# ${COPYRIGHT}\n# ${LICENSE}\necho hello\n`);
   assert.equal(
     read(root, "scripts/tool.mjs"),
-    `#!/usr/bin/env node\n// ${LICENSE}\nconsole.log('tool');\n`,
+    `#!/usr/bin/env node\n// ${COPYRIGHT}\n// ${LICENSE}\nconsole.log('tool');\n`,
   );
   assert.equal(statSync(sh).mode & 0o777, mode);
   if (process.platform !== "win32") {
@@ -140,27 +203,30 @@ test("--fix inserts the header after a #! line and keeps the script executable",
   assert.equal(check(root).status, 0);
 });
 
-test("--fix prepends the header with the right comment syntax and line endings", (t) => {
+test("--fix prepends the headers with the right comment syntax and line endings", (t) => {
   const root = tree(t, {
     "crates/core/src/lib.rs": "pub fn f() {}\n",
     "scripts/plain.sh": "echo plain\n",
     "apps/win/Main.kt": "fun main() {}\r\nval x = 1\r\n",
     "scripts/crlf.sh": "#!/bin/sh\r\necho crlf\r\n",
-    "apps/desktop/src/done.ts": `// ${LICENSE}\nexport {};\n`,
+    "apps/desktop/src/done.ts": `// ${COPYRIGHT}\n// ${LICENSE}\nexport {};\n`,
   });
   const fixed = check(root, "--fix");
   assert.equal(fixed.status, 0);
-  assert.match(fixed.stdout, /Added SPDX header to 4 files \(6 checked\)\./);
+  assert.match(fixed.stdout, /^Added missing SPDX headers to 4 files \(6 checked\)\.$/m);
 
-  assert.equal(read(root, "crates/core/src/lib.rs"), `// ${LICENSE}\npub fn f() {}\n`);
-  assert.equal(read(root, "scripts/plain.sh"), `# ${LICENSE}\necho plain\n`);
-  assert.equal(read(root, "apps/win/Main.kt"), `// ${LICENSE}\r\nfun main() {}\r\nval x = 1\r\n`);
-  assert.equal(read(root, "scripts/crlf.sh"), `#!/bin/sh\r\n# ${LICENSE}\r\necho crlf\r\n`);
+  assert.equal(read(root, "crates/core/src/lib.rs"), `// ${COPYRIGHT}\n// ${LICENSE}\npub fn f() {}\n`);
+  assert.equal(read(root, "scripts/plain.sh"), `# ${COPYRIGHT}\n# ${LICENSE}\necho plain\n`);
+  assert.equal(
+    read(root, "apps/win/Main.kt"),
+    `// ${COPYRIGHT}\r\n// ${LICENSE}\r\nfun main() {}\r\nval x = 1\r\n`,
+  );
+  assert.equal(read(root, "scripts/crlf.sh"), `#!/bin/sh\r\n# ${COPYRIGHT}\r\n# ${LICENSE}\r\necho crlf\r\n`);
   // Files that already comply are left byte for byte as they were.
-  assert.equal(read(root, "apps/desktop/src/done.ts"), `// ${LICENSE}\nexport {};\n`);
+  assert.equal(read(root, "apps/desktop/src/done.ts"), `// ${COPYRIGHT}\n// ${LICENSE}\nexport {};\n`);
 
   const again = check(root, "--fix");
-  assert.match(again.stdout, /Added SPDX header to 0 files \(6 checked\)\./);
+  assert.match(again.stdout, /^Added missing SPDX headers to 0 files \(6 checked\)\.$/m);
   assert.equal(check(root).status, 0);
 });
 
@@ -175,15 +241,15 @@ test("skips generated bindings, build and corpus directories, and other file typ
     "apps/browser-extension/dist/chromium/background.mjs": "bundle();\n",
     "README.md": "# no header needed\n",
     "package.json": "{}\n",
-    "crates/core/src/lib.rs": `// ${LICENSE}\n`,
+    "crates/core/src/lib.rs": `// ${COPYRIGHT}\n// ${LICENSE}\n`,
   });
   const { status, stdout } = check(root);
   assert.equal(status, 0);
   // Only crates/core/src/lib.rs and the copied script are checked.
-  assert.match(stdout, /verified across 2 source files\./);
+  assert.match(stdout, /^SPDX copyright and license headers verified across 2 source files\.$/m);
 
   const fixed = check(root, "--fix");
-  assert.match(fixed.stdout, /Added SPDX header to 0 files \(2 checked\)\./);
+  assert.match(fixed.stdout, /^Added missing SPDX headers to 0 files \(2 checked\)\.$/m);
   assert.equal(read(root, "apps/mobile/android/vault/osm_mobile.kt"), "// generated by uniffi\n");
   assert.equal(read(root, "apps/mobile/ios/Sources/OSMVault.swift"), "// generated by uniffi\n");
   assert.equal(read(root, "target/debug/build/out.rs"), "fn generated() {}\n");
