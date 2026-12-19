@@ -599,14 +599,10 @@ fn restore_and_recover_preserve_encrypted_file_attachments() {
             .chosen_backup
             .lock()
             .unwrap() = Some(backup_path.clone());
-        let restored: Restored = backup::restore_backup(
-            recovery_key,
-            NEW_PASSWORD.into(),
-            new.state(),
-            new.clone(),
-        )
-        .await
-        .unwrap();
+        let restored: Restored =
+            backup::restore_backup(recovery_key, NEW_PASSWORD.into(), new.state(), new.clone())
+                .await
+                .unwrap();
         assert_eq!(restored.items, 1);
         assert!(!new_root.join("recovered.sqlite3.attachments").exists());
         assert!(!new_root.join("recovered.attachments").exists());
