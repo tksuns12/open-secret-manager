@@ -381,6 +381,7 @@ fun VaultScreen(
             state.remoteRequest?.takeIf { !it.locked }?.let { request ->
                 RemoteBrowserRequestDialog(
                     request = request,
+                    slotId = state.remoteRequestSlotId,
                     vaultName = state.remoteRequestVaultName.takeIf { state.slots.size > 1 },
                     vaultColor = state.remoteRequestBadgeColor,
                     session = session,
@@ -3588,17 +3589,18 @@ private fun RemoteBrowsersScreen(state: UiState, session: VaultSession) {
 @Composable
 private fun RemoteBrowserRequestDialog(
     request: RemoteBrowserRequest,
+    slotId: String?,
     vaultName: String?,
     vaultColor: String?,
     session: VaultSession,
 ) {
-    var signupTitle by remember(request.requestId) { mutableStateOf(request.origin.removePrefix("https://")) }
-    var signupUsername by remember(request.requestId) { mutableStateOf("") }
-    var generatedPassword by remember(request.requestId) {
+    var signupTitle by remember(request.requestId, slotId) { mutableStateOf(request.origin.removePrefix("https://")) }
+    var signupUsername by remember(request.requestId, slotId) { mutableStateOf("") }
+    var generatedPassword by remember(request.requestId, slotId) {
         mutableStateOf(if (request.kind == RemoteBrowserKind.SIGNUP) session.generatePassword() else "")
     }
-    var verifyPassword by remember(request.requestId) { mutableStateOf("") }
-    var userVerified by remember(request.requestId) { mutableStateOf(!request.userVerificationRequired) }
+    var verifyPassword by remember(request.requestId, slotId) { mutableStateOf("") }
+    var userVerified by remember(request.requestId, slotId) { mutableStateOf(!request.userVerificationRequired) }
     val browserName = request.browserLabel.ifBlank { request.browser }
 
     AlertDialog(
@@ -3745,7 +3747,7 @@ private fun RemoteBrowserRequestDialog(
                                 onClick = {
                                     val candidate = verifyPassword
                                     verifyPassword = ""
-                                    session.verifyVaultPassword(candidate) { ok -> if (ok) userVerified = true }
+                                    session.verifyVaultPassword(candidate, slotId = slotId) { ok -> if (ok) userVerified = true }
                                 },
                                 enabled = verifyPassword.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),

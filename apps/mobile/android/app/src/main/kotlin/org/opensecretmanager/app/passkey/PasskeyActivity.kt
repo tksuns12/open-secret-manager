@@ -119,11 +119,13 @@ class PasskeyActivity : ProtectedActivity() {
     private lateinit var asked: Asked
 
     /**
-     * Monotonic timestamp when the owner explicitly unlocked the vault inside
-     * this Activity instance. Cleared on [onStop] and consumed once by
-     * [consumeUnlockedHere] so an external unlock cannot spoof UV=1.
+     * Monotonic timestamp and vault slot ID when the owner explicitly unlocked
+     * inside this Activity instance. Cleared on [onStop] and consumed once by
+     * [consumeUnlockedHere] only for that exact slot so unlocking Vault A can
+     * never satisfy UV=1 for Vault B.
      */
     private var unlockedInActivityAt: Long? = null
+    private var unlockedInActivitySlotId: String? = null
 
     /** Pending vault-password verification fallback when strong biometrics are unavailable or declined. */
     internal var verifyPasswordPrompt by mutableStateOf<VerifyPasswordRequest?>(null)
@@ -152,6 +154,7 @@ class PasskeyActivity : ProtectedActivity() {
     override fun onStop() {
         super.onStop()
         unlockedInActivityAt = null
+        unlockedInActivitySlotId = null
     }
 
     /** What [onCreate] drew over, while nothing is drawn. */
@@ -208,21 +211,29 @@ class PasskeyActivity : ProtectedActivity() {
         (asker.requester as? Requester.App)?.let { PasskeyApps(this).allow(it, rpId) }
     }
 
-    /** Records an explicit unlock completed inside this Activity. */
+    /** Records an explicit unlock completed inside this Activity for the active slot. */
     internal fun markUnlockedHere() {
         unlockedInActivityAt = SystemClock.elapsedRealtime()
+        unlockedInActivitySlotId = session.state.value.activeSlotId
     }
 
-    /** Consumes a fresh in-activity unlock once for user verification. */
-    private fun consumeUnlockedHere(): Boolean {
+    /** Consumes a fresh in-activity unlock once for user verification on [targetSlotId]. */
+    private fun consumeUnlockedHere(targetSlotId: String?): Boolean {
         val at = unlockedInActivityAt ?: return false
+        val unlockedSlot = unlockedInActivitySlotId
         unlockedInActivityAt = null
-        return session.state.value.screen == Screen.UNLOCKED &&
+        unlockedInActivitySlotId = null
+        val resolvedTarget = targetSlotId ?: session.state.value.activeSlotId
+        if (unlockedSlot == null || unlockedSlot != resolvedTarget) return false
+        val targetUnlocked = session.state.value.slots
+            .firstOrNull { it.slotId == resolvedTarget }
+            ?.screen == Screen.UNLOCKED
+        return targetUnlocked &&
             SystemClock.elapsedRealtime() - at <= UNLOCK_VERIFICATION_TTL_MS
     }
 
-    private fun askVaultPassword(title: String, done: (Boolean) -> Unit) {
-        verifyPasswordPrompt = VerifyPasswordRequest(title, done)
+    private fun askVaultPassword(title: String, slotId: String?, done: (Boolean) -> Unit) {
+        verifyPasswordPrompt = VerifyPasswordRequest(title, slotId, done)
         if (background != null) show()
     }
 
@@ -230,7 +241,7 @@ class PasskeyActivity : ProtectedActivity() {
         val pending = verifyPasswordPrompt ?: return
         if (pending.submitting) return
         verifyPasswordPrompt = pending.copy(submitting = true)
-        session.verifyVaultPassword(password) { verified ->
+        session.verifyVaultPassword(password, slotId = pending.slotId) { verified ->
             if (verified) {
                 pending.done(true)
             } else {
@@ -241,18 +252,23 @@ class PasskeyActivity : ProtectedActivity() {
     }
 
     /**
-     * Verifies the owner as the site asks, then [done] with whether the owner
-     * was verified, or ends the request if the owner cancelled. Only Class 3
-     * strong biometrics (`BIOMETRIC_STRONG`) or this phone's vault password
-     * satisfy user verification (never weak device credentials).
+     * Verifies the owner as the site asks for [slotId], then [done] with whether
+     * the owner was verified, or ends the request if the owner cancelled. Only
+     * Class 3 strong biometrics (`BIOMETRIC_STRONG`) or that target slot's vault
+     * password satisfy user verification (never weak device credentials).
      */
-    internal fun verify(verification: PasskeyVerification, title: String, done: (Boolean) -> Unit) {
-        if (consumeUnlockedHere()) return done(true)
+    internal fun verify(
+        verification: PasskeyVerification,
+        title: String,
+        slotId: String?,
+        done: (Boolean) -> Unit,
+    ) {
+        if (consumeUnlockedHere(slotId)) return done(true)
         if (verification == PasskeyVerification.DISCOURAGED) return done(false)
         val canStrong = BiometricManager.from(this).canAuthenticate(BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
         if (!canStrong) {
             if (verification == PasskeyVerification.PREFERRED) return done(false)
-            return askVaultPassword(title, done)
+            return askVaultPassword(title, slotId, done)
         }
         BiometricPrompt(
             this,
@@ -262,7 +278,7 @@ class PasskeyActivity : ProtectedActivity() {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
-                        askVaultPassword(title, done)
+                        askVaultPassword(title, slotId, done)
                     } else {
                         cancel()
                     }
@@ -290,7 +306,7 @@ class PasskeyActivity : ProtectedActivity() {
             if (signIn.passkeys.none { it.itemId == get.item && it.credentialId == get.credential }) {
                 return@forPasskeyInSlot fail(NotAllowedError(), "That passkey is not one this site takes")
             }
-            verify(signIn.verification, "Sign in to ${signIn.rpId}") { verified ->
+            verify(signIn.verification, "Sign in to ${signIn.rpId}", get.slotId) { verified ->
                 session.forPasskeyInSlot(get.slotId, { it.signInWithPasskey(get.options, get.asker.caller, get.item, get.credential, verified) }) { signed ->
                     signed.onSuccess { json ->
                         if (allowOnSuccess) allow(get.asker, signIn.rpId)
@@ -303,7 +319,7 @@ class PasskeyActivity : ProtectedActivity() {
 
     /** Makes the passkey once the owner chose to save it, into the login [into] or a new one in [slotId]. */
     internal fun create(create: Asked.Create, creation: PasskeyCreation, into: String?, slotId: String? = null) {
-        verify(creation.verification, "Save a passkey for ${creation.rpId}") { verified ->
+        verify(creation.verification, "Save a passkey for ${creation.rpId}", slotId) { verified ->
             session.forPasskeyInSlot(slotId, { it.createPasskey(create.options, create.asker.caller, verified, into) }) { made ->
                 made.onSuccess { json ->
                     allow(create.asker, creation.rpId)
@@ -434,6 +450,7 @@ class PasskeyActivity : ProtectedActivity() {
 
 internal data class VerifyPasswordRequest(
     val title: String,
+    val slotId: String?,
     val done: (Boolean) -> Unit,
     val submitting: Boolean = false,
 )
