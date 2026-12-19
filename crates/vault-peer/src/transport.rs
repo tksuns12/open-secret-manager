@@ -965,6 +965,7 @@ async fn write_frames<W: AsyncWrite + Unpin>(
 ) -> Result<()> {
     while let Some(frame) = queued.recv().await {
         writer.write_all(&frame).await.map_err(io_error)?;
+        writer.flush().await.map_err(io_error)?;
     }
     let _ = writer.shutdown().await;
     Ok(())
@@ -975,9 +976,12 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     message: &impl Serialize,
 ) -> Result<()> {
     let frame = encode_frame(message)?;
-    with_timeout(FRAME_TIMEOUT, writer.write_all(&frame))
-        .await?
-        .map_err(io_error)
+    with_timeout(FRAME_TIMEOUT, async {
+        writer.write_all(&frame).await?;
+        writer.flush().await
+    })
+    .await?
+    .map_err(io_error)
 }
 
 /// Writes a frame whose body is JSON: control-plane RPCs use the encoding
@@ -992,9 +996,12 @@ pub(crate) async fn write_json_frame<W: AsyncWrite + Unpin>(
     }
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend_from_slice(&body);
-    with_timeout(FRAME_TIMEOUT, writer.write_all(&frame))
-        .await?
-        .map_err(io_error)
+    with_timeout(FRAME_TIMEOUT, async {
+        writer.write_all(&frame).await?;
+        writer.flush().await
+    })
+    .await?
+    .map_err(io_error)
 }
 
 /// Reads one JSON frame. The declared length is checked before the body is
