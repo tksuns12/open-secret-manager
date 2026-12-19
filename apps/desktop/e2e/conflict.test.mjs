@@ -58,8 +58,8 @@ async function stop(started) {
 /** Changes the username of the login titled `title` through its editor. */
 async function changeUsername(window, title, username) {
   await (await row(window, title)).click();
-  // The button reads "✎ Edit".
-  await press(window, "Edit", { partly: true, within: '//div[contains(@class, "detail-actions")]' });
+  // The button reads "Edit" with a pencil icon.
+  await press(window, "Edit", { partly: true, within: '//div[contains(@class, "detail-head-actions")]' });
   await fillIn(window, "Username", username);
   await press(window, "Save changes");
   await shows(window, username);

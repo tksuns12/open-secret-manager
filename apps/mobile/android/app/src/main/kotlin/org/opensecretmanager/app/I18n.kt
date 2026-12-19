@@ -589,7 +589,7 @@ object I18n {
         "System" to "시스템 설정",
         "Light" to "라이트",
         "Dark" to "다크",
-        "Warm Paper in light mode, Warm Obsidian in dark mode" to "라이트 모드는 따뜻한 페이퍼, 다크 모드는 따뜻한 옵시디언 테마를 사용합니다",
+        "Porcelain in light mode, Graphite in dark mode" to "라이트 모드는 포슬린, 다크 모드는 그라파이트 테마를 사용합니다",
         "Passkeys" to "패스키",
         "Every version, and which device made it" to "모든 버전과 변경한 기기 기록",
 

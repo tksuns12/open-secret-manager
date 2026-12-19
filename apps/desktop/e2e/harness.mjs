@@ -217,9 +217,9 @@ export async function row(window, title) {
 /** Where a device keeps its vault and the files beside it, under its home folder. */
 export const vaultFolder = (device) => path.join(device.home, ".local/share/OpenSecretManager");
 
-/** Opens the Devices workspace view from the window's footer. */
+/** Opens the Devices workspace view from the sidebar. */
 export async function openDevices(window) {
-  await press(window, "Devices", { within: "//footer" });
+  await press(window, "Devices", { partly: true, within: '//aside[contains(@class, "sidebar")]' });
   await shows(window, "Devices and sync");
 }
 

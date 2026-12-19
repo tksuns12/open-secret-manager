@@ -110,7 +110,7 @@ struct RootView: View {
                             .accessibilityIdentifier("new-item")
                     }
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: model.openGenerator) { Label(L("Password generator"), systemImage: "sparkles") }
+                        Button(action: model.openGenerator) { Label(L("Password generator"), systemImage: "die.face.5") }
                             .accessibilityIdentifier("open-generator")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -531,7 +531,7 @@ private struct Items: View {
                             AttentionBadge(title: item.title)
                         }
                         if item.favorite {
-                            Image(systemName: "star.fill").foregroundStyle(OSM.accent).accessibilityLabel("Favorite")
+                            Image(systemName: "star.fill").foregroundStyle(OSM.favorite).accessibilityLabel("Favorite")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -544,7 +544,7 @@ private struct Items: View {
             }
             if shown.isEmpty {
                 VStack(spacing: 8) {
-                    BrandMark(size: 36)
+                    BrandMark(size: 36, monochrome: true)
                     Text(model.items.isEmpty ? L("No items yet") : filter == .attention && query.isEmpty ? L("Nothing needs attention, by what this checks") : L("Nothing matches"))
                         .font(.headline)
                         .multilineTextAlignment(.center)
@@ -571,18 +571,19 @@ private struct Items: View {
     }
 }
 
-/// A filter's pill.
+/// A filter's chip.
 private struct ChipStyle: ButtonStyle {
     let selected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 13)
             .padding(.vertical, 7)
-            .foregroundStyle(selected ? Color(light: 0xFFFBF5, dark: 0x1D160E) : Color.primary)
-            .background(selected ? OSM.accent : OSM.card, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Color.clear : OSM.hairline, lineWidth: 1))
+            .foregroundStyle(selected ? OSM.onPrimary : Color.primary)
+            .background(selected ? OSM.primary : OSM.card, in: shape)
+            .overlay(shape.stroke(selected ? Color.clear : OSM.hairline, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
@@ -1061,8 +1062,8 @@ private struct Detail: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L("Tags")).font(.caption).foregroundStyle(.secondary)
                         Text(detail.tags.map { "#\($0)" }.joined(separator: ", "))
-                            .font(.subheadline.monospaced())
-                            .foregroundStyle(OSM.accent)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                             .accessibilityIdentifier("detail-tags")
                     }
                 }
@@ -2970,8 +2971,8 @@ private struct VaultSwitcherStrip: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .foregroundStyle(slot.active ? OSM.accent : .primary)
-                        .background(slot.active ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
-                        .overlay(Capsule().stroke(slot.active ? OSM.accent : OSM.hairline, lineWidth: 1))
+                        .background(slot.active ? OSM.accent.opacity(0.14) : OSM.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(slot.active ? OSM.accent : OSM.hairline, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("vault-chip:\(slot.slotId)")
@@ -2983,8 +2984,8 @@ private struct VaultSwitcherStrip: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .foregroundStyle(OSM.accent)
-                            .background(OSM.card, in: Capsule())
-                            .overlay(Capsule().stroke(OSM.hairline, lineWidth: 1))
+                            .background(OSM.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(OSM.hairline, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("add-vault-chip")
