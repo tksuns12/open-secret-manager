@@ -15,8 +15,8 @@ android {
         applicationId = "org.opensecretmanager.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.7.0"
+        versionCode = 18
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The shared code is built for arm64 only: a phone of another kind
         // refuses to install the app rather than failing to open the vault.
