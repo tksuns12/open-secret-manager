@@ -12,6 +12,7 @@ import {
   defaultStandaloneConfig,
   encodeBytesBase64,
   loadStandaloneConfig,
+  loadStandaloneSnapshot,
   loadStandaloneSnapshotBytes,
   loadStandaloneSnapshotMeta,
   parseStandaloneConfig,
@@ -19,6 +20,7 @@ import {
   saveStandaloneSnapshotBytes,
   STANDALONE_CONFIG_KEY,
   STANDALONE_VAULT_KEY,
+  StandaloneSnapshotConflictError,
   toStandaloneStatusSnapshot,
   wipeStandaloneVault,
   type LocalStorageArea,
@@ -106,6 +108,80 @@ test("standalone-storage handles multi-chunk Base64 snapshots and local-only per
   await wipeStandaloneVault(area);
   assert.equal((await loadStandaloneSnapshotMeta(area)).hasVault, false);
   assert.equal(await loadStandaloneSnapshotBytes(area), null);
+});
+
+test("standalone-storage CAS rejects stale overwrites and wipe resurrection", async () => {
+  const { area, bag } = makeMemoryLocalStorage();
+  const legacyBytes = new Uint8Array([1, 2, 3, 4]);
+  const popupBytes = new Uint8Array([5, 6, 7, 8]);
+  const staleTabBytes = new Uint8Array([9, 9, 9, 9]);
+
+  // Legacy snapshot without `generation` loads as generation 0 and upgrades cleanly via CAS.
+  bag[STANDALONE_VAULT_KEY] = {
+    version: 1,
+    snapshotB64: encodeBytesBase64(legacyBytes),
+    updatedAtMs: 1000,
+  };
+  const loadedLegacy = await loadStandaloneSnapshot(area);
+  assert.ok(loadedLegacy);
+  assert.equal(loadedLegacy.generation, 0);
+  assert.equal(loadedLegacy.writerId, null);
+
+  // Two contexts both load generation 0; popup commits generation 1 first.
+  const gen1 = await saveStandaloneSnapshotBytes(popupBytes, area, () => 2000, {
+    expectedGeneration: loadedLegacy.generation,
+    writerId: "popup-1",
+  });
+  assert.equal(gen1, 1);
+
+  // Stale vault tab still holding generation 0 must be rejected without clobbering popup's write.
+  await assert.rejects(
+    () => saveStandaloneSnapshotBytes(staleTabBytes, area, () => 3000, {
+      expectedGeneration: loadedLegacy.generation,
+      writerId: "vault-tab-1",
+    }),
+    (err: unknown) =>
+      err instanceof StandaloneSnapshotConflictError
+      && err.reason === "stale"
+      && err.expectedGeneration === 0
+      && err.actualGeneration === 1,
+  );
+  const afterConflict = await loadStandaloneSnapshot(area);
+  assert.ok(afterConflict);
+  assert.equal(afterConflict.generation, 1);
+  assert.equal(afterConflict.writerId, "popup-1");
+  assert.deepEqual(afterConflict.bytes, popupBytes);
+
+  // Initial creation (`expectedGeneration: null`) cannot clobber an existing vault.
+  await assert.rejects(
+    () => saveStandaloneSnapshotBytes(staleTabBytes, area, () => 3500, {
+      expectedGeneration: null,
+      writerId: "setup-tab-2",
+    }),
+    (err: unknown) => err instanceof StandaloneSnapshotConflictError && err.reason === "stale",
+  );
+
+  // After Options wipes the vault, a stale unlocked tab MUST NOT resurrect it.
+  await wipeStandaloneVault(area);
+  await assert.rejects(
+    () => saveStandaloneSnapshotBytes(staleTabBytes, area, () => 4000, {
+      expectedGeneration: gen1,
+      writerId: "vault-tab-1",
+    }),
+    (err: unknown) =>
+      err instanceof StandaloneSnapshotConflictError
+      && err.reason === "wiped"
+      && err.expectedGeneration === 1
+      && err.actualGeneration === null,
+  );
+  assert.equal(await loadStandaloneSnapshot(area), null);
+
+  // Creating fresh into an empty slot (`expectedGeneration: null`) now succeeds at generation 1.
+  const createdGen = await saveStandaloneSnapshotBytes(legacyBytes, area, () => 5000, {
+    expectedGeneration: null,
+    writerId: "setup-tab-1",
+  });
+  assert.equal(createdGen, 1);
 });
 
 test("webauthn-prf handles 1-step enrollment, 2-step enrollment, evaluation, and graceful errors", async () => {
