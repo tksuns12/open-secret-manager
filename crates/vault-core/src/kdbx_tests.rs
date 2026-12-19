@@ -944,6 +944,84 @@ fn rejects_tampering_wrong_password_zip_bomb_xxe_and_excessive_kdf_without_leaki
     let _ = xml;
 }
 
+#[test]
+fn repeated_binary_ref_enforces_caps_before_cloning() {
+    let inner_key = [0x22u8; 32];
+
+    // 1) A single 4 MiB binary referenced 500 times across three entries would
+    // allocate ~6 GiB if cloned before enforcing per-item (16) and total (128 MiB)
+    // caps. Enforcing caps before cloning keeps allocation strictly within 128 MiB
+    // and completes cleanly with one warning per entry.
+    let blob_4mib = vec![0x5Au8; 4 * 1024 * 1024];
+    let mut xml = String::from("<KeePassFile><Meta/><Root><Group><Name>R</Name>");
+    for entry_idx in 0..3 {
+        xml.push_str(&format!(
+            "<Entry><String><Key>Title</Key><Value>Entry{entry_idx}</Value></String>"
+        ));
+        for bin_idx in 0..500 {
+            xml.push_str(&format!(
+                "<Binary><Key>f{bin_idx}.bin</Key><Value Ref=\"0\" /></Binary>"
+            ));
+        }
+        xml.push_str("</Entry>");
+    }
+    xml.push_str("</Group></Root></KeePassFile>");
+
+    let db = build_kdbx4_sample(
+        "cap-pass",
+        None,
+        Algorithm::Argon2id,
+        true,
+        true,
+        64 * 1024,
+        1,
+        1,
+        &[&blob_4mib],
+        &xml,
+        &inner_key,
+    );
+    let preview = preview_kdbx_import(&db, "cap-pass", None).unwrap();
+    assert_eq!(preview.valid_count(), 3);
+    // Entry0 takes 16 * 4 MiB = 64 MiB, Entry1 takes 16 * 4 MiB = 64 MiB (128 MiB total),
+    // Entry2 hits the 128 MiB cap on its first attachment and clones none.
+    assert_eq!(preview.attachment_count(), 32);
+    assert_eq!(preview.warnings().len(), 3);
+    assert!(preview.warnings()[0].message.contains("more than 16"));
+    assert!(preview.warnings()[1].message.contains("more than 16"));
+    assert!(preview.warnings()[2].message.contains("128 MiB"));
+
+    // 2) An oversized (>10 MiB) pooled binary referenced 200 times skips without
+    // cloning and emits a single warning for the entry.
+    let oversized = vec![0x42u8; 10 * 1024 * 1024 + 1];
+    let mut big_xml = String::from(
+        "<KeePassFile><Meta/><Root><Group><Name>R</Name><Entry><String><Key>Title</Key><Value>Huge</Value></String>",
+    );
+    for i in 0..200 {
+        big_xml.push_str(&format!(
+            "<Binary><Key>huge{i}.bin</Key><Value Ref=\"0\" /></Binary>"
+        ));
+    }
+    big_xml.push_str("</Entry></Group></Root></KeePassFile>");
+    let big_db = build_kdbx4_sample(
+        "cap-pass",
+        None,
+        Algorithm::Argon2id,
+        true,
+        true,
+        64 * 1024,
+        1,
+        1,
+        &[&oversized],
+        &big_xml,
+        &inner_key,
+    );
+    let big_preview = preview_kdbx_import(&big_db, "cap-pass", None).unwrap();
+    assert_eq!(big_preview.valid_count(), 1);
+    assert_eq!(big_preview.attachment_count(), 0);
+    assert_eq!(big_preview.warnings().len(), 1);
+    assert!(big_preview.warnings()[0].message.contains("10 MiB"));
+}
+
 /// Regenerates the deterministic KDBX fixtures on disk when run explicitly with
 /// `cargo test -p osm-vault-core write_kdbx_fixtures -- --ignored`.
 #[test]
