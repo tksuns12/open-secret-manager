@@ -2858,7 +2858,7 @@ private struct RemoteBrowserRequestSheet: View {
                                 let candidate = verifyPassword
                                 verifyPassword = ""
                                 Task {
-                                    if await model.verifyVaultPassword(candidate) {
+                                    if await model.verifyVaultPassword(candidate, slotId: model.remoteRequestSlotId) {
                                         userVerified = true
                                     }
                                 }
@@ -2926,6 +2926,18 @@ private struct RemoteBrowserRequestSheet: View {
         .onAppear {
             signupTitle = request.origin.replacingOccurrences(of: "https://", with: "")
             generatedPassword = request.kind == .signup ? model.generatePassword() : ""
+            verifyPassword = ""
+            userVerified = !request.userVerificationRequired
+        }
+        .onChange(of: request.requestId) { _ in
+            signupTitle = request.origin.replacingOccurrences(of: "https://", with: "")
+            signupUsername = ""
+            generatedPassword = request.kind == .signup ? model.generatePassword() : ""
+            verifyPassword = ""
+            userVerified = !request.userVerificationRequired
+        }
+        .onChange(of: model.remoteRequestSlotId) { _ in
+            verifyPassword = ""
             userVerified = !request.userVerificationRequired
         }
     }

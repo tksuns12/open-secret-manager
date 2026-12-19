@@ -557,3 +557,101 @@ fn existing_backups_verify_with_active_vault_or_offline_recovery_key_and_reject_
             .is_err());
     });
 }
+
+#[test]
+fn restore_and_recover_preserve_encrypted_file_attachments() {
+    let old_dir = tempfile::tempdir().unwrap();
+    let new_dir = tempfile::tempdir().unwrap();
+    let old_app = shell(old_dir.path());
+    let new_app = shell(new_dir.path());
+    let old = old_app.handle().clone();
+    let new = new_app.handle().clone();
+    let backup_path = old_dir.path().join("with-attachment.osmbackup");
+    let new_root = new_dir.path().to_owned();
+
+    tauri::async_runtime::block_on(async move {
+        let recovery_key = crate::create_vault(PASSWORD.into(), old.state(), old.clone())
+            .await
+            .unwrap();
+        let item_id = {
+            let slot = old.state::<AppState>().active_slot();
+            let mut guard = slot.vault.lock().await;
+            let vault = guard.as_mut().unwrap();
+            let created = vault.put(Item::new("License")).unwrap();
+            vault
+                .attach_bytes(
+                    &created.item_id,
+                    &created.revision,
+                    "license.lic",
+                    Some("text/plain"),
+                    b"LICENSE-KEY-XXXX-YYYY-ZZZZ",
+                )
+                .unwrap();
+            created.item_id
+        };
+
+        let saved = backup::write(&old.state(), &backup_path).await.unwrap();
+        assert_eq!(saved.attachments, 1);
+        network::shutdown(&old).await;
+
+        *new.state::<AppState>()
+            .active_slot()
+            .chosen_backup
+            .lock()
+            .unwrap() = Some(backup_path.clone());
+        let restored: Restored =
+            backup::restore_backup(recovery_key, NEW_PASSWORD.into(), new.state(), new.clone())
+                .await
+                .unwrap();
+        assert_eq!(restored.items, 1);
+        assert!(!new_root.join("recovered.sqlite3.attachments").exists());
+        assert!(!new_root.join("recovered.attachments").exists());
+
+        // Attachment survived v5 backup restore (`restore_slot`).
+        let restored_att_id = {
+            let slot = new.state::<AppState>().active_slot();
+            let guard = slot.vault.lock().await;
+            let vault = guard.as_ref().unwrap();
+            let item = vault.get(&item_id).unwrap().item;
+            assert_eq!(item.attachments.len(), 1);
+            let att_id = item.attachments[0].id.clone();
+            let text = vault.read_attachment_text(&item_id, &att_id).unwrap();
+            assert_eq!(&*text, "LICENSE-KEY-XXXX-YYYY-ZZZZ");
+            att_id
+        };
+
+        // Now run `recover_vault` (start over) on the restored vault.
+        let recovered = network::recover_vault(NEW_PASSWORD.into(), new.state(), new.clone())
+            .await
+            .unwrap();
+        assert_eq!(recovered.items, 1);
+        assert!(!new_root.join("recovered.sqlite3.attachments").exists());
+        assert!(!new_root.join("recovered.attachments").exists());
+
+        // Attachment survived `recover_vault` under a fresh re-encrypted blob ID.
+        {
+            let slot = new.state::<AppState>().active_slot();
+            let guard = slot.vault.lock().await;
+            let vault = guard.as_ref().unwrap();
+            let item = vault.get(&item_id).unwrap().item;
+            assert_eq!(item.attachments.len(), 1);
+            let recovered_att_id = &item.attachments[0].id;
+            assert_ne!(recovered_att_id, &restored_att_id);
+            let text = vault
+                .read_attachment_text(&item_id, recovered_att_id)
+                .unwrap();
+            assert_eq!(&*text, "LICENSE-KEY-XXXX-YYYY-ZZZZ");
+        }
+
+        // The archived pre-recovery vault also kept its own attachments copy.
+        let mut archived =
+            Vault::open(std::path::Path::new(&recovered.archive).join("vault.sqlite3")).unwrap();
+        archived.unlock(NEW_PASSWORD).unwrap();
+        let archived_text = archived
+            .read_attachment_text(&item_id, &restored_att_id)
+            .unwrap();
+        assert_eq!(&*archived_text, "LICENSE-KEY-XXXX-YYYY-ZZZZ");
+
+        network::shutdown(&new).await;
+    });
+}

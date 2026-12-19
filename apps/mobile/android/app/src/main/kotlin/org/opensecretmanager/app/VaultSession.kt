@@ -900,13 +900,18 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
-     * Re-verifies this phone's vault password while already unlocked (for
-     * passkey user verification when strong biometrics are unavailable or
-     * declined). Locks and immediately re-unlocks inside [calls] so an
-     * incorrect password fails closed and leaves the vault locked.
+     * Re-verifies this phone's vault password for [slotId] (or the active slot
+     * when `null`) while already unlocked (for passkey user verification when
+     * strong biometrics are unavailable or declined). Locks and immediately
+     * re-unlocks that exact slot inside [calls] so an incorrect password fails
+     * closed and leaves that vault locked.
      */
-    fun verifyVaultPassword(password: String, done: (Boolean) -> Unit): Job = enqueueCall {
-        val dev = device
+    fun verifyVaultPassword(
+        password: String,
+        slotId: String? = null,
+        done: (Boolean) -> Unit,
+    ): Job = enqueueCall {
+        val dev = deviceFor(slotId)
         if (dev == null) {
             withContext(Dispatchers.Main) { done(false) }
             return@enqueueCall
@@ -919,18 +924,22 @@ class VaultSession(private val context: Context, private val folder: File) {
             true
         } catch (error: MobileException.InvalidCredentials) {
             synchronized(stateLock) {
-                unlockedNow = false
-                lockAt = null
                 lockEpoch.incrementAndGet()
+                if (!anySlotUnlocked()) {
+                    unlockedNow = false
+                    lockAt = null
+                }
             }
             _state.update { it.copy(notice = describe(error)) }
             runCatching { refresh() }
             false
         } catch (error: Exception) {
             synchronized(stateLock) {
-                unlockedNow = false
-                lockAt = null
                 lockEpoch.incrementAndGet()
+                if (!anySlotUnlocked()) {
+                    unlockedNow = false
+                    lockAt = null
+                }
             }
             report(error)
             runCatching { refresh() }

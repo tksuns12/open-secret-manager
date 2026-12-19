@@ -1819,17 +1819,18 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// Re-verifies this phone's vault password while unlocked (fail-closed) for
-    /// remote passkey requests that require user verification.
-    func verifyVaultPassword(_ password: String) async -> Bool {
-        guard let device else { return false }
+    /// Re-verifies the target slot's vault password while unlocked (fail-closed)
+    /// for remote passkey requests that require user verification.
+    func verifyVaultPassword(_ password: String, slotId: String? = nil) async -> Bool {
+        let resolvedSlotId = slotId ?? activeSlotId
+        guard let target = slotDevices[resolvedSlotId] else { return false }
         busy = L("Verifying…")
         notice = nil
         defer { busy = nil }
         do {
             try await onQueue {
-                if device.state() == .unlocked { device.lock() }
-                try device.unlock(password: password)
+                if target.state() == .unlocked { target.lock() }
+                try target.unlock(password: password)
             }
             await refresh()
             return true
@@ -1841,7 +1842,7 @@ final class VaultModel: ObservableObject {
     }
 
     private var remoteTargetDevice: Device? {
-        slotDevices[remoteRequestSlotId ?? activeSlotId] ?? device
+        slotDevices[remoteRequestSlotId ?? activeSlotId]
     }
 
     private func clearRemoteRequest() {
