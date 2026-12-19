@@ -15,11 +15,15 @@
 
 import { applyDocumentI18n, msg } from "./i18n.ts";
 import {
+  createStandaloneWriterId,
   DEFAULT_IDLE_LOCK_MINUTES,
   loadStandaloneConfig,
-  loadStandaloneSnapshotBytes,
+  loadStandaloneSnapshot,
+  parseStoredSnapshotMeta,
   saveStandaloneSnapshotBytes,
   STANDALONE_CONFIG_KEY,
+  STANDALONE_VAULT_KEY,
+  StandaloneSnapshotConflictError,
 } from "./standalone-storage.ts";
 import { ActiveJoinController, runUnlockedLearnerSync } from "./standalone-sync.ts";
 import { avatarGlyphFor, initExtensionTheme } from "./theme.ts";
@@ -198,8 +202,11 @@ const changeCurrentPw = document.getElementById("change-current-pw") as HTMLInpu
 const changeNewPw = document.getElementById("change-new-pw") as HTMLInputElement;
 const changeConfirmPw = document.getElementById("change-confirm-pw") as HTMLInputElement;
 
+const WRITER_ID = createStandaloneWriterId();
+
 let wasm: WasmVault | null = null;
 let vault: WasmStandaloneVaultHandle | null = null;
+let loadedGeneration: number | null = null;
 let selectedItemId: string | null = null;
 let currentDetail: ItemDetailDto | null = null;
 let idleLockMinutes = DEFAULT_IDLE_LOCK_MINUTES;
@@ -280,6 +287,7 @@ function wipeHandle() {
     try { vault.free(); } catch { /* already freed */ }
     vault = null;
   }
+  loadedGeneration = null;
   selectedItemId = null;
   currentDetail = null;
 }
@@ -306,9 +314,29 @@ window.addEventListener("beforeunload", () => {
   clearAllInputsAndSecrets();
 });
 
+function standaloneConflictNotice(err: StandaloneSnapshotConflictError): string {
+  return err.reason === "wiped"
+    ? msg("vaultWipedElsewhereNotice", "The local standalone vault was wiped in another page. Keys have been cleared from memory.")
+    : msg("vaultChangedElsewhereNotice", "The standalone vault was updated in another window. Re-unlock to load the latest changes.");
+}
+
 async function persistVault() {
   if (!vault) return;
-  await saveStandaloneSnapshotBytes(vault.export_snapshot());
+  try {
+    loadedGeneration = await saveStandaloneSnapshotBytes(
+      vault.export_snapshot(),
+      undefined,
+      undefined,
+      { expectedGeneration: loadedGeneration, writerId: WRITER_ID },
+    );
+  } catch (err) {
+    if (err instanceof StandaloneSnapshotConflictError) {
+      const notice = standaloneConflictNotice(err);
+      await lockAndReload(notice);
+      throw new Error(notice);
+    }
+    throw err;
+  }
 }
 
 async function lockAndReload(notice?: string) {
@@ -1255,9 +1283,26 @@ createForm.addEventListener("submit", (event) => {
         const snap = created.snapshot();
         const handle = created.take_vault();
         created.free();
-        await saveStandaloneSnapshotBytes(snap);
+        let nextGen: number;
+        try {
+          nextGen = await saveStandaloneSnapshotBytes(snap, undefined, undefined, {
+            expectedGeneration: null,
+            writerId: WRITER_ID,
+          });
+        } catch (err) {
+          try { handle.lock(); } catch { /* already locked */ }
+          try { handle.free(); } catch { /* already freed */ }
+          if (err instanceof StandaloneSnapshotConflictError) {
+            const notice = standaloneConflictNotice(err);
+            await lockAndReload(notice);
+            setStatus("error", notice);
+            return;
+          }
+          throw err;
+        }
         wipeHandle();
         vault = handle;
+        loadedGeneration = nextGen;
         setStatus("ok", msg("vaultCreatedNotice", "Standalone vault created. Save your recovery key below."));
         enterUnlockedWorkspace();
       } catch (err) {
@@ -1295,9 +1340,26 @@ restoreForm.addEventListener("submit", (event) => {
       const handle = wasm!.WasmStandaloneVault.restore_backup(backupBytes, rk, pw);
       restoreRecoveryKey.value = "";
       restoreFile.value = "";
-      await saveStandaloneSnapshotBytes(handle.export_snapshot());
+      let nextGen: number;
+      try {
+        nextGen = await saveStandaloneSnapshotBytes(handle.export_snapshot(), undefined, undefined, {
+          expectedGeneration: null,
+          writerId: WRITER_ID,
+        });
+      } catch (err) {
+        try { handle.lock(); } catch { /* already locked */ }
+        try { handle.free(); } catch { /* already freed */ }
+        if (err instanceof StandaloneSnapshotConflictError) {
+          const notice = standaloneConflictNotice(err);
+          await lockAndReload(notice);
+          setStatus("error", notice);
+          return;
+        }
+        throw err;
+      }
       wipeHandle();
       vault = handle;
+      loadedGeneration = nextGen;
       setStatus("ok", msg("vaultRestoredNotice", "Backup restored into standalone vault."));
       enterUnlockedWorkspace();
     } catch (err) {
@@ -1353,9 +1415,26 @@ function handleJoinStatusUpdate(st: JoinSessionStatusDto) {
           const handle = ctrl.finish(pw);
           joinCodeInput.value = "";
           joinRelayWsInput.value = "";
-          await saveStandaloneSnapshotBytes(handle.export_snapshot());
+          let nextGen: number;
+          try {
+            nextGen = await saveStandaloneSnapshotBytes(handle.export_snapshot(), undefined, undefined, {
+              expectedGeneration: null,
+              writerId: WRITER_ID,
+            });
+          } catch (err) {
+            try { handle.lock(); } catch { /* already locked */ }
+            try { handle.free(); } catch { /* already freed */ }
+            if (err instanceof StandaloneSnapshotConflictError) {
+              const notice = standaloneConflictNotice(err);
+              await lockAndReload(notice);
+              setStatus("error", notice);
+              return;
+            }
+            throw err;
+          }
           wipeHandle();
           vault = handle;
+          loadedGeneration = nextGen;
           setStatus(
             "ok",
             msg("vaultJoinSuccessNotice", "Joined vault as a non-voting learner. Running initial sync…"),
@@ -1493,33 +1572,58 @@ resetForm.addEventListener("submit", (event) => {
 });
 
 async function loadLockedOrSetup() {
-  const [cfg, snapshot] = await Promise.all([loadStandaloneConfig(), loadStandaloneSnapshotBytes()]);
+  const [cfg, loaded] = await Promise.all([loadStandaloneConfig(), loadStandaloneSnapshot()]);
   idleLockMinutes = cfg.idleLockMinutes;
   setupNotEnabledBanner.hidden = cfg.enabled;
 
-  if (!snapshot) {
+  if (!loaded) {
+    loadedGeneration = null;
     showView(viewSetup);
     return;
   }
   try {
-    vault = wasm!.WasmStandaloneVault.from_snapshot(snapshot);
+    vault = wasm!.WasmStandaloneVault.from_snapshot(loaded.bytes);
+    loadedGeneration = loaded.generation;
     unlockPrfBtn.hidden = !vault.has_prf();
     showView(viewLocked);
     if (vault.has_prf()) unlockPrfBtn.focus();
     else unlockPassword.focus();
   } catch (err) {
+    loadedGeneration = null;
     setStatus("error", err instanceof Error ? err.message : msg("errStandaloneLoadFailed", "Could not load the local standalone vault."));
     showView(viewSetup);
   }
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === "local" && STANDALONE_CONFIG_KEY in changes) {
+  if (areaName !== "local") return;
+  if (STANDALONE_CONFIG_KEY in changes) {
     void loadStandaloneConfig().then((cfg) => {
       idleLockMinutes = cfg.idleLockMinutes;
       setupNotEnabledBanner.hidden = cfg.enabled;
       resetIdleTimer();
     });
+  }
+  if (STANDALONE_VAULT_KEY in changes) {
+    const nextMeta = parseStoredSnapshotMeta(changes[STANDALONE_VAULT_KEY]?.newValue);
+    if (!nextMeta.hasVault) {
+      if (vault || loadedGeneration !== null) {
+        void lockAndReload(
+          msg("vaultWipedElsewhereNotice", "The local standalone vault was wiped in another page. Keys have been cleared from memory."),
+        );
+      }
+      return;
+    }
+    if (nextMeta.writerId === WRITER_ID) {
+      return;
+    }
+    if (vault) {
+      void lockAndReload(
+        msg("vaultChangedElsewhereNotice", "The standalone vault was updated in another window. Re-unlock to load the latest changes."),
+      );
+    } else {
+      void loadLockedOrSetup();
+    }
   }
 });
 

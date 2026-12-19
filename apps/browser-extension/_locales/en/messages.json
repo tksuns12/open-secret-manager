@@ -407,5 +407,7 @@
   "vaultAttachmentsDesktopOnlyNote": { "message": "Files stay encrypted on your desktop and mobile apps. Open Desktop or Mobile to save or copy." },
   "vaultSshKeyLabel": { "message": "SSH key" },
   "vaultCopySshPublicKeyBtn": { "message": "Copy public key" },
-  "vaultSshPublicKeyCopied": { "message": "SSH public key copied." }
+  "vaultSshPublicKeyCopied": { "message": "SSH public key copied." },
+  "vaultWipedElsewhereNotice": { "message": "The local standalone vault was wiped in another page. Keys have been cleared from memory." },
+  "vaultChangedElsewhereNotice": { "message": "The standalone vault was updated in another window. Re-unlock to load the latest changes." }
 }

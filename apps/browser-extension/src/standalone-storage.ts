@@ -13,6 +13,7 @@
 
 export const STANDALONE_CONFIG_KEY = "osmStandaloneConfig";
 export const STANDALONE_VAULT_KEY = "osmStandaloneVault";
+export const STANDALONE_STORAGE_LOCK = "osm-standalone-vault-storage";
 
 export const DEFAULT_IDLE_LOCK_MINUTES = 5;
 export const ALLOWED_IDLE_LOCK_MINUTES = [1, 5, 15] as const;
@@ -31,7 +32,81 @@ export type StoredStandaloneSnapshot = {
   version: 1;
   snapshotB64: string;
   updatedAtMs: number;
+  /** Monotonic generation counter incremented on every save (0 for legacy snapshots). */
+  generation?: number;
+  /** Opaque per-page identifier of the context that wrote this snapshot. */
+  writerId?: string;
 };
+
+export type StoredSnapshotMeta = {
+  hasVault: boolean;
+  updatedAtMs: number | null;
+  generation: number | null;
+  writerId: string | null;
+};
+
+export type LoadedStandaloneSnapshot = {
+  bytes: Uint8Array;
+  generation: number;
+  updatedAtMs: number | null;
+  writerId: string | null;
+};
+
+export type SaveStandaloneSnapshotOptions = {
+  /**
+   * Optimistic concurrency guard:
+   * - `number`: require storage to currently hold this exact generation; throw
+   *   `StandaloneSnapshotConflictError("wiped" | "stale")` otherwise.
+   * - `null`: require storage to currently hold NO snapshot; throw
+   *   `StandaloneSnapshotConflictError("stale")` if another context created one.
+   * - `undefined`: unconditional write (advances generation monotonically).
+   */
+  expectedGeneration?: number | null;
+  writerId?: string;
+  /** Web Locks API lock name (`null` disables locking; defaults to `STANDALONE_STORAGE_LOCK`). */
+  lockName?: string | null;
+};
+
+export class StandaloneSnapshotConflictError extends Error {
+  readonly reason: "wiped" | "stale";
+  readonly expectedGeneration: number | null;
+  readonly actualGeneration: number | null;
+
+  constructor(
+    reason: "wiped" | "stale",
+    expectedGeneration: number | null,
+    actualGeneration: number | null,
+  ) {
+    super(
+      reason === "wiped"
+        ? "Standalone vault was wiped before this write could commit."
+        : "Standalone vault was modified in another extension window.",
+    );
+    this.name = "StandaloneSnapshotConflictError";
+    this.reason = reason;
+    this.expectedGeneration = expectedGeneration;
+    this.actualGeneration = actualGeneration;
+  }
+}
+
+export function createStandaloneWriterId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `writer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function withStandaloneStorageLock<T>(
+  lockName: string | null | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (lockName === null) return fn();
+  const locks = (globalThis as { navigator?: { locks?: { request?: <R>(name: string, cb: () => Promise<R>) => Promise<R> } } }).navigator?.locks;
+  if (locks && typeof locks.request === "function") {
+    return locks.request(lockName ?? STANDALONE_STORAGE_LOCK, fn);
+  }
+  return fn();
+}
 
 export type StandaloneStatusSnapshot = {
   wasmVaultAvailable: boolean;
@@ -112,18 +187,24 @@ export function decodeBytesBase64(b64: string): Uint8Array | null {
   }
 }
 
-export function parseStoredSnapshotMeta(raw: unknown): { hasVault: boolean; updatedAtMs: number | null } {
+export function parseStoredSnapshotMeta(raw: unknown): StoredSnapshotMeta {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { hasVault: false, updatedAtMs: null };
+    return { hasVault: false, updatedAtMs: null, generation: null, writerId: null };
   }
   const rec = raw as Record<string, unknown>;
   if (rec.version !== 1 || typeof rec.snapshotB64 !== "string" || rec.snapshotB64.length === 0) {
-    return { hasVault: false, updatedAtMs: null };
+    return { hasVault: false, updatedAtMs: null, generation: null, writerId: null };
   }
   const updatedAtMs = typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs)
     ? rec.updatedAtMs
     : null;
-  return { hasVault: true, updatedAtMs };
+  const generation = typeof rec.generation === "number" && Number.isSafeInteger(rec.generation) && rec.generation >= 0
+    ? rec.generation
+    : 0;
+  const writerId = typeof rec.writerId === "string" && rec.writerId.length > 0
+    ? rec.writerId
+    : null;
+  return { hasVault: true, updatedAtMs, generation, writerId };
 }
 
 export function toStandaloneStatusSnapshot(
@@ -166,43 +247,80 @@ export async function saveStandaloneConfig(
 
 export async function loadStandaloneSnapshotMeta(
   storage: LocalStorageArea = defaultLocalArea(),
-): Promise<{ hasVault: boolean; updatedAtMs: number | null }> {
+): Promise<StoredSnapshotMeta> {
   try {
     const stored = await storage.get(STANDALONE_VAULT_KEY);
     return parseStoredSnapshotMeta(stored?.[STANDALONE_VAULT_KEY]);
   } catch {
-    return { hasVault: false, updatedAtMs: null };
+    return { hasVault: false, updatedAtMs: null, generation: null, writerId: null };
+  }
+}
+
+export async function loadStandaloneSnapshot(
+  storage: LocalStorageArea = defaultLocalArea(),
+): Promise<LoadedStandaloneSnapshot | null> {
+  try {
+    const stored = await storage.get(STANDALONE_VAULT_KEY);
+    const raw = stored?.[STANDALONE_VAULT_KEY];
+    const meta = parseStoredSnapshotMeta(raw);
+    if (!meta.hasVault || meta.generation === null) return null;
+    const rec = raw as StoredStandaloneSnapshot;
+    const bytes = decodeBytesBase64(rec.snapshotB64);
+    if (!bytes) return null;
+    return {
+      bytes,
+      generation: meta.generation,
+      updatedAtMs: meta.updatedAtMs,
+      writerId: meta.writerId,
+    };
+  } catch {
+    return null;
   }
 }
 
 export async function loadStandaloneSnapshotBytes(
   storage: LocalStorageArea = defaultLocalArea(),
 ): Promise<Uint8Array | null> {
-  try {
-    const stored = await storage.get(STANDALONE_VAULT_KEY);
-    const rec = stored?.[STANDALONE_VAULT_KEY] as StoredStandaloneSnapshot | undefined;
-    if (!rec || rec.version !== 1 || typeof rec.snapshotB64 !== "string") return null;
-    return decodeBytesBase64(rec.snapshotB64);
-  } catch {
-    return null;
-  }
+  const loaded = await loadStandaloneSnapshot(storage);
+  return loaded ? loaded.bytes : null;
 }
 
 export async function saveStandaloneSnapshotBytes(
   bytes: Uint8Array,
   storage: LocalStorageArea = defaultLocalArea(),
   nowMs: () => number = () => Date.now(),
-): Promise<void> {
-  const payload: StoredStandaloneSnapshot = {
-    version: 1,
-    snapshotB64: encodeBytesBase64(bytes),
-    updatedAtMs: nowMs(),
-  };
-  await storage.set({ [STANDALONE_VAULT_KEY]: payload });
+  options?: SaveStandaloneSnapshotOptions,
+): Promise<number> {
+  return withStandaloneStorageLock(options?.lockName, async () => {
+    const stored = await storage.get(STANDALONE_VAULT_KEY);
+    const current = parseStoredSnapshotMeta(stored?.[STANDALONE_VAULT_KEY]);
+    const currentGen = current.hasVault ? current.generation : null;
+    if (options?.expectedGeneration !== undefined) {
+      if (options.expectedGeneration !== null && currentGen === null) {
+        throw new StandaloneSnapshotConflictError("wiped", options.expectedGeneration, null);
+      }
+      if (currentGen !== options.expectedGeneration) {
+        throw new StandaloneSnapshotConflictError("stale", options.expectedGeneration, currentGen);
+      }
+    }
+    const nextGeneration = currentGen === null ? 1 : currentGen + 1;
+    const payload: StoredStandaloneSnapshot = {
+      version: 1,
+      snapshotB64: encodeBytesBase64(bytes),
+      updatedAtMs: nowMs(),
+      generation: nextGeneration,
+      ...(options?.writerId ? { writerId: options.writerId } : {}),
+    };
+    await storage.set({ [STANDALONE_VAULT_KEY]: payload });
+    return nextGeneration;
+  });
 }
 
 export async function wipeStandaloneVault(
   storage: LocalStorageArea = defaultLocalArea(),
+  lockName?: string | null,
 ): Promise<void> {
-  await storage.remove(STANDALONE_VAULT_KEY);
+  await withStandaloneStorageLock(lockName, async () => {
+    await storage.remove(STANDALONE_VAULT_KEY);
+  });
 }
