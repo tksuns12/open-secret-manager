@@ -14,6 +14,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use futures_util::{Sink, Stream};
@@ -47,6 +48,11 @@ const MAX_WS_PAYLOAD: usize = 64 * 1024;
 
 /// Maximum bytes emitted per outgoing WebSocket Binary frame.
 const MAX_WS_WRITE_CHUNK: usize = 32 * 1024;
+
+/// Tighter deadline for reading HTTP upgrade request headers on `--ws-listen`
+/// so stalled pre-header TCP connections cannot linger for the full TLS
+/// `HANDSHAKE_TIMEOUT`.
+pub(crate) const WS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Header trusted for client IP rate-limiting when `osm-relay`'s WebSocket
 /// listener sits behind a local/private reverse proxy.
@@ -92,6 +98,20 @@ fn is_private_v6(v6: Ipv6Addr) -> bool {
         // ULA fc00::/7 (includes Fly.io 6PN fdaa::/16) and link-local fe80::/10.
         || (seg0 & 0xfe00) == 0xfc00
         || (seg0 & 0xffc0) == 0xfe80
+}
+
+/// Returns whether pre-header WebSocket upgrades from `socket_peer` must be
+/// capped by per-socket-IP permits immediately on `TcpListener::accept`.
+///
+/// Enforced whenever proxy IP headers are disabled, and also for untrusted
+/// non-private peers even when proxy headers are enabled (whose headers are
+/// ignored by [`resolve_client_ip`]). Trusted loopback/private reverse proxies
+/// multiplexing many clients are exempt from pre-header per-socket-IP caps.
+pub(crate) fn should_limit_ws_upgrade_socket_ip(
+    socket_peer: IpAddr,
+    config: &RelayWsConfig,
+) -> bool {
+    config.trust_proxy_header.is_none() || !is_private_proxy_ip(socket_peer)
 }
 
 /// Resolves the client IP used for `MAX_UNAUTH_PER_IP` accounting.

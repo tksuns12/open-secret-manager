@@ -818,3 +818,85 @@ async fn malicious_ws_proxy_presenting_wrong_cert_fails_closed_at_inner_tls() {
 
     mitm_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn stalled_pre_header_ws_tcp_flood_from_one_ip_is_capped_and_cannot_starve_other_ip() {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let relay_id = PeerStore::open_in_memory()
+        .unwrap()
+        .transport_identity()
+        .unwrap();
+    let token = [0x7Cu8; 32];
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Dual-stack listener lets IPv4 `127.0.0.1` and IPv6 `::1` act as two
+    // distinct canonical client IPs on localhost.
+    let ws_listener = osm_vault_peer::listen(0).unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+    let dual_stack = ws_listener.local_addr().unwrap().is_ipv6();
+    let relay_task = tokio::spawn(async move {
+        let _ = serve_relay_with_ws(
+            tcp_listener,
+            Some(ws_listener),
+            RelayWsConfig::default(),
+            relay_id,
+            token,
+        )
+        .await;
+    });
+
+    let v4_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ws_port));
+    // Hold 16 (`MAX_UNAUTH_PER_IP`) stalled TCP connections without sending `\r\n\r\n`.
+    let mut stalled = Vec::with_capacity(16);
+    for _ in 0..16 {
+        stalled.push(TcpStream::connect(v4_addr).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Attempting 48 more connections from the same IP (64 total = `MAX_UNAUTH`)
+    // must be rejected immediately upon TCP accept rather than holding global
+    // `ws_upgrades` permits.
+    for _ in 0..48 {
+        let mut excess = TcpStream::connect(v4_addr).await.unwrap();
+        let mut byte = [0u8; 1];
+        let closed = tokio::time::timeout(Duration::from_millis(500), excess.read(&mut byte))
+            .await
+            .expect("excess pre-header socket from saturated IP must close immediately");
+        assert!(
+            matches!(closed, Ok(0) | Err(_)),
+            "expected immediate close on saturated IP, got {closed:?}"
+        );
+    }
+
+    // A legitimate client from another IP (`::1`) must upgrade immediately
+    // while `127.0.0.1` is saturated.
+    if dual_stack {
+        let v6_addr = SocketAddr::from((Ipv6Addr::LOCALHOST, ws_port));
+        let mut req = format!("ws://[::1]:{ws_port}{WS_PATH}")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Origin", OSM_CHROME_EXTENSION_ORIGIN.parse().unwrap());
+        let tcp = TcpStream::connect(v6_addr).await.unwrap();
+        let (mut ws, _resp) = tokio::time::timeout(Duration::from_secs(2), client_async(req, tcp))
+            .await
+            .expect("other IP must not be starved by stalled pre-header flood")
+            .expect("other IP WebSocket upgrade must succeed");
+        let _ = ws.close(None).await;
+    }
+
+    // Dropping the 16 stalled connections releases `127.0.0.1`'s permits so it
+    // can complete a valid WebSocket upgrade immediately afterwards.
+    drop(stalled);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut ws = connect_ws(
+        &format!("127.0.0.1:{ws_port}"),
+        WS_PATH,
+        Some(OSM_CHROME_EXTENSION_ORIGIN),
+    )
+    .await
+    .expect("original IP should upgrade again after stalled sockets close");
+    let _ = ws.close(None).await;
+
+    relay_task.abort();
+}

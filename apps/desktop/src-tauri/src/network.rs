@@ -1157,9 +1157,20 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>, control
     {
         let mut vault = slot.vault.lock().await;
         if let Some(vault) = vault.as_mut() {
+            let mut reconciled_rows = false;
             match control::reconcile(vault, &state) {
-                Ok(reconciled) => removed |= reconciled.removed,
+                Ok(reconciled) => {
+                    removed |= reconciled.removed;
+                    reconciled_rows = reconciled.authorized > 0
+                        || reconciled.revoked > 0
+                        || !reconciled.installed.is_empty()
+                        || reconciled.released > 0
+                        || reconciled.endorsed > 0;
+                }
                 Err(error) => failure = Some(error.to_string()),
+            }
+            if reconciled_rows && vault.is_unlocked() {
+                slot.rows_seen.keep_up(vault);
             }
             // A control state with no genesis says nothing of who may
             // write, nor does one the device does not take for the vault's.
@@ -1328,6 +1339,7 @@ pub async fn set_relay<R: Runtime>(
             .filter(|vault| vault.is_unlocked())
             .ok_or_else(locked)?;
         vault.set_relay(code.as_deref().map(String::as_str))?;
+        slot.rows_seen.keep_up(vault);
     }
     if let Some(control) = slot.network.control().await {
         refresh_relay(&slot, &control).await;
@@ -3228,6 +3240,7 @@ async fn finish_join(
         joiner
             .finish_in_place(&grant, true, &committed, vault)
             .map_err(network_error)?;
+        slot.rows_seen.keep_up(vault);
         slot.network
             .peers
             .lock()

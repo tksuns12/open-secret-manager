@@ -391,6 +391,23 @@ async fn serve_relay_inner(
     }
 }
 
+#[cfg(feature = "relay-ws")]
+fn try_acquire_ws_upgrade_permits(
+    peer_ip: IpAddr,
+    ws_config: &crate::relay_ws::RelayWsConfig,
+    ws_upgrades: &Arc<Semaphore>,
+    ws_upgrades_per_ip: &KeyLimiter<IpAddr>,
+) -> Option<(OwnedSemaphorePermit, Option<KeyGuard<IpAddr>>)> {
+    let canonical = peer_ip.to_canonical();
+    let ip_guard = if crate::relay_ws::should_limit_ws_upgrade_socket_ip(canonical, ws_config) {
+        Some(ws_upgrades_per_ip.try_acquire(canonical, MAX_UNAUTH_PER_IP)?)
+    } else {
+        None
+    };
+    let global_permit = ws_upgrades.clone().try_acquire_owned().ok()?;
+    Some((global_permit, ip_guard))
+}
+
 /// Runs `osm-relay` on `tcp_listener` and an optional WebSocket listener
 /// `ws_listener`, sharing registration state and bridge budgets so WebSocket
 /// browser clients and unmodified native TCP devices bridge transparently.
@@ -402,6 +419,26 @@ pub async fn serve_relay_with_ws(
     identity: TransportIdentity,
     token: [u8; 32],
 ) -> Result<()> {
+    serve_relay_with_ws_timeout(
+        tcp_listener,
+        ws_listener,
+        ws_config,
+        identity,
+        token,
+        crate::relay_ws::WS_UPGRADE_TIMEOUT,
+    )
+    .await
+}
+
+#[cfg(feature = "relay-ws")]
+async fn serve_relay_with_ws_timeout(
+    tcp_listener: TcpListener,
+    ws_listener: Option<TcpListener>,
+    ws_config: crate::relay_ws::RelayWsConfig,
+    identity: TransportIdentity,
+    token: [u8; 32],
+    ws_upgrade_timeout: Duration,
+) -> Result<()> {
     let Some(ws_listener) = ws_listener else {
         return serve_relay_inner(tcp_listener, identity, token).await;
     };
@@ -411,6 +448,7 @@ pub async fn serve_relay_with_ws(
     let unauth = Arc::new(Semaphore::new(MAX_UNAUTH));
     let unauth_per_ip: KeyLimiter<IpAddr> = KeyLimiter::default();
     let ws_upgrades = Arc::new(Semaphore::new(MAX_UNAUTH));
+    let ws_upgrades_per_ip: KeyLimiter<IpAddr> = KeyLimiter::default();
     let ws_config = Arc::new(ws_config);
     let budgets = RelayBudgets {
         bridges: Arc::new(Semaphore::new(MAX_BRIDGES)),
@@ -465,7 +503,12 @@ pub async fn serve_relay_with_ws(
                     continue;
                 };
                 while connections.try_join_next().is_some() {}
-                let Ok(upgrade_permit) = ws_upgrades.clone().try_acquire_owned() else {
+                let Some((upgrade_permit, upgrade_ip_guard)) = try_acquire_ws_upgrade_permits(
+                    peer.ip(),
+                    &ws_config,
+                    &ws_upgrades,
+                    &ws_upgrades_per_ip,
+                ) else {
                     continue;
                 };
                 let (acceptor, state, token, budgets, unauth, unauth_per_ip, ws_config) = (
@@ -479,7 +522,7 @@ pub async fn serve_relay_with_ws(
                 );
                 connections.spawn(async move {
                     let upgraded = with_timeout(
-                        HANDSHAKE_TIMEOUT,
+                        ws_upgrade_timeout,
                         crate::relay_ws::accept_ws_stream(
                             tcp,
                             peer.ip(),
@@ -490,6 +533,7 @@ pub async fn serve_relay_with_ws(
                         ),
                     )
                     .await;
+                    drop(upgrade_ip_guard);
                     drop(upgrade_permit);
                     let Ok(Some(accepted)) = upgraded else {
                         return;
@@ -1050,5 +1094,180 @@ mod tests {
         ));
         assert!(RelayCode::new("", [7; 32], [9; 32]).is_err());
         assert!(RelayCode::new(&"x".repeat(129), [7; 32], [9; 32]).is_err());
+    }
+
+    #[cfg(feature = "relay-ws")]
+    #[test]
+    fn ws_upgrade_permits_cap_one_ip_without_starving_other_ips_and_exempt_trusted_proxy() {
+        use crate::relay_ws::{ProxyIpHeader, RelayWsConfig};
+
+        let direct = RelayWsConfig::default();
+        let ws_upgrades = Arc::new(Semaphore::new(MAX_UNAUTH));
+        let ws_upgrades_per_ip: KeyLimiter<IpAddr> = KeyLimiter::default();
+        let attacker: IpAddr = "198.51.100.7".parse().unwrap();
+        let victim: IpAddr = "203.0.113.8".parse().unwrap();
+
+        let mut held = Vec::new();
+        for _ in 0..MAX_UNAUTH_PER_IP {
+            let permit = try_acquire_ws_upgrade_permits(
+                attacker,
+                &direct,
+                &ws_upgrades,
+                &ws_upgrades_per_ip,
+            )
+            .expect("within per-IP cap");
+            assert!(permit.1.is_some());
+            held.push(permit);
+        }
+        // Further pre-header connections from the same IP are rejected immediately.
+        assert!(try_acquire_ws_upgrade_permits(
+            attacker,
+            &direct,
+            &ws_upgrades,
+            &ws_upgrades_per_ip
+        )
+        .is_none());
+        // IPv4-mapped IPv6 for the same attacker IP shares the same canonical bucket.
+        let attacker_v6_mapped: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
+        assert!(try_acquire_ws_upgrade_permits(
+            attacker_v6_mapped,
+            &direct,
+            &ws_upgrades,
+            &ws_upgrades_per_ip
+        )
+        .is_none());
+
+        // Another IP is completely unaffected because attacker only took MAX_UNAUTH_PER_IP of MAX_UNAUTH.
+        assert_eq!(
+            ws_upgrades.available_permits(),
+            MAX_UNAUTH - MAX_UNAUTH_PER_IP
+        );
+        let victim_permit =
+            try_acquire_ws_upgrade_permits(victim, &direct, &ws_upgrades, &ws_upgrades_per_ip)
+                .expect("other IP must not be starved");
+        drop(victim_permit);
+
+        // Dropping one held permit immediately frees a slot for the attacker IP.
+        held.pop();
+        assert!(try_acquire_ws_upgrade_permits(
+            attacker,
+            &direct,
+            &ws_upgrades,
+            &ws_upgrades_per_ip
+        )
+        .is_some());
+        drop(held);
+        assert_eq!(ws_upgrades.available_permits(), MAX_UNAUTH);
+
+        // Behind a trusted reverse proxy: loopback/private proxy IP is NOT
+        // throttled per-socket-IP so it can multiplex up to MAX_UNAUTH clients,
+        // while an untrusted public socket IP still hits MAX_UNAUTH_PER_IP.
+        let proxied = RelayWsConfig {
+            allow_origins: Vec::new(),
+            trust_proxy_header: Some(ProxyIpHeader::XForwardedFor),
+        };
+        let proxy_ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut proxy_held = Vec::new();
+        for _ in 0..(MAX_UNAUTH_PER_IP + 4) {
+            let permit = try_acquire_ws_upgrade_permits(
+                proxy_ip,
+                &proxied,
+                &ws_upgrades,
+                &ws_upgrades_per_ip,
+            )
+            .expect("trusted private proxy should not be capped at MAX_UNAUTH_PER_IP");
+            assert!(permit.1.is_none());
+            proxy_held.push(permit);
+        }
+        drop(proxy_held);
+
+        let mut public_held = Vec::new();
+        for _ in 0..MAX_UNAUTH_PER_IP {
+            let permit = try_acquire_ws_upgrade_permits(
+                attacker,
+                &proxied,
+                &ws_upgrades,
+                &ws_upgrades_per_ip,
+            )
+            .expect("untrusted public IP within cap");
+            assert!(permit.1.is_some());
+            public_held.push(permit);
+        }
+        assert!(try_acquire_ws_upgrade_permits(
+            attacker,
+            &proxied,
+            &ws_upgrades,
+            &ws_upgrades_per_ip
+        )
+        .is_none());
+        drop(public_held);
+    }
+
+    #[cfg(feature = "relay-ws")]
+    #[tokio::test]
+    async fn stalled_ws_upgrade_hits_tight_timeout_and_releases_per_ip_permits() {
+        use crate::{relay_ws::RelayWsConfig, PeerStore};
+
+        let relay_id = PeerStore::open_in_memory()
+            .unwrap()
+            .transport_identity()
+            .unwrap();
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_addr = ws_listener.local_addr().unwrap();
+        let upgrade_timeout = Duration::from_millis(200);
+
+        let task = tokio::spawn(async move {
+            let _ = serve_relay_with_ws_timeout(
+                tcp_listener,
+                Some(ws_listener),
+                RelayWsConfig::default(),
+                relay_id,
+                [0x5Au8; 32],
+                upgrade_timeout,
+            )
+            .await;
+        });
+
+        // Open MAX_UNAUTH_PER_IP stalled sockets without sending HTTP headers.
+        let mut stalled = Vec::with_capacity(MAX_UNAUTH_PER_IP);
+        for _ in 0..MAX_UNAUTH_PER_IP {
+            stalled.push(TcpStream::connect(ws_addr).await.unwrap());
+        }
+        // Let the accept loop process all 16 sockets.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // The 17th connection from the same IP is dropped immediately upon accept
+        // (well before upgrade_timeout elapses).
+        let mut excess = TcpStream::connect(ws_addr).await.unwrap();
+        let mut buf = [0u8; 1];
+        let closed = tokio::time::timeout(Duration::from_millis(80), excess.read(&mut buf))
+            .await
+            .expect("17th stalled connection must be dropped immediately, not wait for timeout");
+        assert!(
+            matches!(closed, Ok(0) | Err(_)),
+            "expected immediate EOF/reset on 17th connection, got {closed:?}"
+        );
+
+        // Once upgrade_timeout elapses, the relay closes the 16 stalled sockets
+        // and releases their per-IP permits.
+        for sock in &mut stalled {
+            let res = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf))
+                .await
+                .expect("stalled socket should time out and close");
+            assert!(matches!(res, Ok(0) | Err(_)));
+        }
+        drop(stalled);
+
+        // New connections from the same IP are accepted again.
+        let mut fresh = TcpStream::connect(ws_addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), fresh.read(&mut buf))
+                .await
+                .is_err(),
+            "fresh connection should stay open awaiting HTTP upgrade headers"
+        );
+        task.abort();
     }
 }

@@ -14,7 +14,7 @@
 //! - Zeroizes decoded text payloads in [`XmlNode::Drop`] so decrypted KDBX
 //!   secrets do not linger in freed heap memory.
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Error, Result};
 
@@ -25,11 +25,11 @@ pub(crate) const MAX_XML_ELEMENTS: usize = 500_000;
 /// Maximum attributes permitted on a single XML element.
 const MAX_XML_ATTRS: usize = 32;
 
-/// Parsed XML element tree with zeroizing text storage.
+/// Parsed XML element tree with zeroizing text and attribute storage.
 #[derive(Debug)]
 pub(crate) struct XmlNode {
     pub(crate) name: String,
-    pub(crate) attrs: Vec<(String, String)>,
+    pub(crate) attrs: Vec<(String, Zeroizing<String>)>,
     pub(crate) text: String,
     pub(crate) children: Vec<XmlNode>,
 }
@@ -166,7 +166,7 @@ impl<'a> XmlParser<'a> {
         Ok(name.to_owned())
     }
 
-    fn parse_attr_value(&mut self) -> Result<String> {
+    fn parse_attr_value(&mut self) -> Result<Zeroizing<String>> {
         if self.pos >= self.src.len() {
             return Err(self.err("unterminated XML attribute"));
         }
@@ -240,7 +240,7 @@ impl<'a> XmlParser<'a> {
             });
         }
 
-        let mut text = String::new();
+        let mut text = Zeroizing::new(String::new());
         let mut children = Vec::new();
 
         loop {
@@ -268,7 +268,7 @@ impl<'a> XmlParser<'a> {
                 };
                 let cdata = std::str::from_utf8(&self.rest()[..end])
                     .map_err(|_| self.err("invalid UTF-8 in XML CDATA"))?;
-                text.push_str(cdata);
+                append_zeroizing(&mut text, cdata);
                 self.pos += end + 3;
             } else if self.starts_with(b"<?") {
                 self.skip_processing_instruction()?;
@@ -285,14 +285,18 @@ impl<'a> XmlParser<'a> {
                 let raw = std::str::from_utf8(&self.src[start..self.pos])
                     .map_err(|_| self.err("invalid UTF-8 in XML text"))?;
                 let decoded = unescape_xml(raw)?;
-                text.push_str(&decoded);
+                if text.is_empty() {
+                    text = decoded;
+                } else {
+                    append_zeroizing(&mut text, &decoded);
+                }
             }
         }
 
         Ok(XmlNode {
             name,
             attrs,
-            text,
+            text: std::mem::take(&mut *text),
             children,
         })
     }
@@ -314,11 +318,40 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn unescape_xml(raw: &str) -> Result<String> {
-    if !raw.contains('&') {
-        return Ok(raw.to_owned());
+/// Appends `src` onto `dst` without letting `String::push_str` reallocate and
+/// free an unzeroized heap copy of the prior buffer.
+fn append_zeroizing(dst: &mut Zeroizing<String>, src: &str) {
+    if src.is_empty() {
+        return;
     }
-    let mut out = String::with_capacity(raw.len());
+    if dst.is_empty() {
+        let mut next = Zeroizing::new(String::with_capacity(src.len()));
+        next.push_str(src);
+        *dst = next;
+        return;
+    }
+    let needed = dst.len().saturating_add(src.len());
+    if needed <= dst.capacity() {
+        dst.push_str(src);
+        return;
+    }
+    let new_cap = needed.max(dst.capacity().saturating_mul(2));
+    let mut next = Zeroizing::new(String::with_capacity(new_cap));
+    next.push_str(dst);
+    next.push_str(src);
+    // Dropping the old `Zeroizing<String>` zeroizes its heap buffer before free.
+    *dst = next;
+}
+
+fn unescape_xml(raw: &str) -> Result<Zeroizing<String>> {
+    if !raw.contains('&') {
+        let mut out = Zeroizing::new(String::with_capacity(raw.len()));
+        out.push_str(raw);
+        return Ok(out);
+    }
+    // Every XML entity decodes to a UTF-8 sequence no longer than the entity
+    // itself, so pre-sizing to `raw.len()` guarantees zero reallocations.
+    let mut out = Zeroizing::new(String::with_capacity(raw.len()));
     let mut rest = raw;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
@@ -370,4 +403,47 @@ fn unescape_xml(raw: &str) -> Result<String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_xml_returns_zeroizing_and_never_reallocates() {
+        let plain = "plain-secret-value";
+        let decoded_plain: Zeroizing<String> = unescape_xml(plain).unwrap();
+        assert_eq!(decoded_plain.as_str(), plain);
+        assert_eq!(decoded_plain.capacity(), plain.len());
+
+        let raw = "a&amp;b&lt;c&gt;d&quot;e&apos;f&#65;&#x1F511;";
+        let decoded: Zeroizing<String> = unescape_xml(raw).unwrap();
+        assert_eq!(decoded.as_str(), "a&b<c>d\"e'fA\u{1F511}");
+        assert!(decoded.capacity() <= raw.len());
+
+        assert!(unescape_xml("prefix&unknown;").is_err());
+        assert!(unescape_xml("prefix&amp").is_err());
+    }
+
+    #[test]
+    fn append_zeroizing_grows_across_multiple_chunks() {
+        let mut buf = Zeroizing::new(String::new());
+        append_zeroizing(&mut buf, "part1-");
+        assert_eq!(buf.as_str(), "part1-");
+        append_zeroizing(&mut buf, "part2-longer-secret-chunk-");
+        append_zeroizing(&mut buf, "part3-final");
+        assert_eq!(buf.as_str(), "part1-part2-longer-secret-chunk-part3-final");
+    }
+
+    #[test]
+    fn parse_xml_combines_entities_cdata_comments_and_attributes() {
+        let xml = r#"<Entry Protected="True&amp;1"><Value Protected="True">sec&amp;ret<![CDATA[<raw>]]><!--ignored-->&#33;</Value></Entry>"#;
+        let root = parse_xml(xml).unwrap();
+        assert_eq!(root.attr("Protected"), Some("True&1"));
+        let value = root.child("Value").unwrap();
+        assert_eq!(value.attr("protected"), Some("True"));
+        assert_eq!(value.text, "sec&ret<raw>!");
+
+        assert!(parse_xml("<!DOCTYPE foo><Root/>").is_err());
+    }
 }

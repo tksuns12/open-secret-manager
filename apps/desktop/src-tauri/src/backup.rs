@@ -266,6 +266,7 @@ pub(crate) async fn write_slot(slot: &VaultSlot, path: &Path) -> Result<Saved, C
     // not be noted only brings the reminder sooner.
     let _ = note_backup(&slot.path, &vault.vault_id(), now());
     let _ = vault.note_backup();
+    slot.rows_seen.keep_up(vault);
     Ok(Saved {
         path: path.to_string_lossy().into_owned(),
         items: check.items,
