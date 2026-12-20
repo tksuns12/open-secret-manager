@@ -608,6 +608,7 @@ final class VaultModel: ObservableObject {
 
     /// Locks only `slotId`, leaving any other simultaneously unlocked vaults open.
     func lockSlot(_ slotId: String) {
+        SecretPasteboard.clearIfOwned()
         askAtOnce = false
         guard let target = slotDevices[slotId] else { return }
         if slotId == activeSlotId {
@@ -837,6 +838,7 @@ final class VaultModel: ObservableObject {
 
     /// Locks ALL unlocked vaults on this phone simultaneously (ADR-0005 lock-all invariant).
     func lock() {
+        SecretPasteboard.clearIfOwned()
         askAtOnce = false
         postUnlockTask?.cancel()
         postUnlockTask = nil
@@ -2040,6 +2042,9 @@ final class VaultModel: ObservableObject {
 
     /// The app left the screen: lock ALL vaults, stop taking part, end any join,
     /// and release every Device handle so no file in the App Group stays open.
+    /// Intentionally keeps `SecretPasteboard`'s 30-second `.expirationDate`
+    /// intact so the owner can switch to another app and paste a copied secret;
+    /// explicit `lock()` / `lockSlot(_:)` and device lock clear it immediately.
     func wentToBackground() {
         askAtOnce = true
         refresher?.cancel()

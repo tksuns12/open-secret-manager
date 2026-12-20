@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
+import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import OpenSecretManager
 
@@ -244,5 +246,115 @@ final class UpdateCheckerTests: XCTestCase {
                 return XCTFail("expected MobileError.UpdateVerificationFailed, got \(error)")
             }
         }
+    }
+}
+
+private final class FakePasteboardBackend: PasteboardBackend {
+    private(set) var changeCount: Int = 10
+    private(set) var items: [[String: Any]] = []
+    private(set) var lastOptions: [UIPasteboard.OptionsKey: Any] = [:]
+    private(set) var clearCalls: Int = 0
+
+    func setItems(_ items: [[String: Any]], options: [UIPasteboard.OptionsKey: Any]) {
+        self.items = items
+        self.lastOptions = options
+        changeCount += 1
+    }
+
+    func clearItems() {
+        items = []
+        lastOptions = [:]
+        changeCount += 1
+        clearCalls += 1
+    }
+
+    func simulateExternalCopy(_ value: String) {
+        items = [[UTType.utf8PlainText.identifier: value]]
+        lastOptions = [:]
+        changeCount += 1
+    }
+}
+
+final class SecretPasteboardTests: XCTestCase {
+    func testSecretCopyTracksChangeCountAndClearIfOwnedClearsOnce() {
+        let backend = FakePasteboardBackend()
+        let controller = SecretPasteboardController(backend: backend, secretLifetime: 30)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        controller.copy("top-secret-password", secret: true, now: t0)
+        XCTAssertEqual(backend.items.count, 1)
+        XCTAssertEqual(
+            backend.items.first?[UTType.utf8PlainText.identifier] as? String,
+            "top-secret-password"
+        )
+        XCTAssertEqual(backend.lastOptions[.localOnly] as? Bool, true)
+        XCTAssertEqual(backend.lastOptions[.expirationDate] as? Date, t0.addingTimeInterval(30))
+
+        XCTAssertTrue(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 1)
+        XCTAssertTrue(backend.items.isEmpty)
+
+        // Second clear after ownership was reset must be a no-op.
+        XCTAssertFalse(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 1)
+    }
+
+    func testClearIfOwnedDoesNotClobberExternalCopy() {
+        let backend = FakePasteboardBackend()
+        let controller = SecretPasteboardController(backend: backend)
+
+        controller.copy("vault-secret", secret: true)
+        backend.simulateExternalCopy("copied-from-notes")
+
+        XCTAssertFalse(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 0)
+        XCTAssertEqual(
+            backend.items.first?[UTType.utf8PlainText.identifier] as? String,
+            "copied-from-notes"
+        )
+        // Ownership tracking is cleared even after external overwrite.
+        XCTAssertFalse(controller.clearIfOwned())
+    }
+
+    func testNonSecretCopyClearsTrackedSecretAndIsNotClearedOnLock() {
+        let backend = FakePasteboardBackend()
+        let controller = SecretPasteboardController(backend: backend)
+
+        controller.copy("vault-secret", secret: true)
+        controller.copy("alice@example.com", secret: false)
+        XCTAssertEqual(backend.lastOptions[.localOnly] as? Bool, true)
+        XCTAssertNil(backend.lastOptions[.expirationDate])
+
+        XCTAssertFalse(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 0)
+        XCTAssertEqual(
+            backend.items.first?[UTType.utf8PlainText.identifier] as? String,
+            "alice@example.com"
+        )
+    }
+
+    func testConsecutiveSecretCopiesTrackLatestChangeCount() {
+        let backend = FakePasteboardBackend()
+        let controller = SecretPasteboardController(backend: backend)
+
+        controller.copy("first-secret", secret: true)
+        controller.copy("second-secret", secret: true)
+
+        XCTAssertTrue(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 1)
+        XCTAssertTrue(backend.items.isEmpty)
+    }
+
+    func testClearIfOwnedWithNoPriorSecretIsNoOp() {
+        let backend = FakePasteboardBackend()
+        backend.simulateExternalCopy("unrelated-text")
+        let controller = SecretPasteboardController(backend: backend)
+
+        XCTAssertFalse(controller.clearIfOwned())
+        XCTAssertEqual(backend.clearCalls, 0)
+        XCTAssertEqual(
+            backend.items.first?[UTType.utf8PlainText.identifier] as? String,
+            "unrelated-text"
+        )
     }
 }

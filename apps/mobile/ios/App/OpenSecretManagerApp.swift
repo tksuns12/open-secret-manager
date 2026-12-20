@@ -30,6 +30,13 @@ struct OpenSecretManagerApp: App {
                 // Nothing of the vault in the app switcher's picture of it.
                 .overlay { if scenePhase != .active { PrivacyCover() } }
                 .preferredColorScheme(themeSettings.colorScheme)
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: UIApplication.protectedDataWillBecomeUnavailableNotification
+                    )
+                ) { _ in
+                    SecretPasteboard.clearIfOwned()
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
