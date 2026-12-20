@@ -1481,7 +1481,9 @@ const previewBridge: DesktopBridge = {
       installCommand: null,
     };
   },
-  async openVerifiedUpdate() {},
+  async openVerifiedUpdate() {
+    await this.lock();
+  },
   async copyReleaseUrl(url) {
     await navigator.clipboard?.writeText(url);
   },
