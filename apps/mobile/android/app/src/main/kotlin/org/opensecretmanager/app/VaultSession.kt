@@ -335,9 +335,14 @@ class VaultSession(private val context: Context, private val folder: File) {
     private val opened = CompletableDeferred<Unit>()
 
     init {
-        cleanupStaleCxfTemps()
         scope.launch {
             for (work in calls) runCatching { work() }
+        }
+        enqueueCall {
+            val stale = listStaleTempFiles(context.cacheDir)
+            if (stale.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) { stale.forEach(::wipeAndDeleteFile) }
+            }
         }
         openDevice()
         scope.launch {
@@ -1291,7 +1296,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             it.copy(pendingEditorAttachments = it.pendingEditorAttachments.filterNot { row -> row.id == id })
         }
-        if (file != null) scope.launch { wipeAndDelete(file) }
+        if (file != null) scope.launch(Dispatchers.IO) { wipeAndDelete(file) }
     }
 
     private fun clearPendingEditorAttachments() {
@@ -1303,7 +1308,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
         }
-        if (files.isNotEmpty()) scope.launch { files.forEach(::wipeAndDelete) }
+        if (files.isNotEmpty()) scope.launch(Dispatchers.IO) { files.forEach(::wipeAndDelete) }
     }
 
     /** Saves the editor's draft: a new item, or an edit of the item as it was read,
@@ -1434,17 +1439,33 @@ class VaultSession(private val context: Context, private val folder: File) {
         val dev = device ?: throw MobileException.NoVault()
         clearPendingExport()
         val temp = File(context.cacheDir, "att-export-${UUID.randomUUID()}.bin")
+        var staged = false
         try {
             dev.exportAttachmentToFile(detail.id, attachment.id, temp.path)
             synchronized(pendingExportLock) {
                 pendingAttachmentExportFile = temp
                 pendingAttachmentExportName = attachment.filename
             }
+            staged = true
             awaitingFilePicker = true
             withContext(Dispatchers.Main) { onReady(attachment.filename) }
-        } catch (error: Exception) {
-            wipeAndDelete(temp)
+        } catch (error: Throwable) {
+            if (staged) {
+                val detached = synchronized(pendingExportLock) {
+                    if (pendingAttachmentExportFile == temp) {
+                        pendingAttachmentExportFile = null
+                        pendingAttachmentExportName = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                awaitingFilePicker = false
+                if (detached) staged = false
+            }
             throw error
+        } finally {
+            if (!staged) wipeAndDelete(temp)
         }
     }
 
@@ -1462,7 +1483,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         if (staged == null) return
         val (temp, filename) = staged
         if (uri == null) {
-            scope.launch { wipeAndDelete(temp) }
+            scope.launch(Dispatchers.IO) { wipeAndDelete(temp) }
             return
         }
         run(trText("Saving file…")) {
@@ -1692,21 +1713,36 @@ class VaultSession(private val context: Context, private val folder: File) {
         val dev = device ?: throw MobileException.NoVault()
         clearPendingExport()
         val temp = File(context.cacheDir, "cxf-export-${UUID.randomUUID()}.json")
+        var staged = false
         try {
             val summary = dev.exportFidoCxfToFile(currentPassword, temp.path, includePasskeys)
             synchronized(pendingExportLock) {
                 pendingExportFile = temp
                 pendingExportSummary = summary
             }
+            staged = true
             awaitingFilePicker = true
             val suggestedName = "Open Secret Manager ${todayUtc()}.cxf.json"
             withContext(Dispatchers.Main) { onReady(suggestedName) }
         } catch (error: MobileException.InvalidCredentials) {
-            wipeAndDelete(temp)
             _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was exported")) }
-        } catch (error: Exception) {
-            wipeAndDelete(temp)
+        } catch (error: Throwable) {
+            if (staged) {
+                val detached = synchronized(pendingExportLock) {
+                    if (pendingExportFile == temp) {
+                        pendingExportFile = null
+                        pendingExportSummary = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                awaitingFilePicker = false
+                if (detached) staged = false
+            }
             throw error
+        } finally {
+            if (!staged) wipeAndDelete(temp)
         }
     }
 
@@ -1724,7 +1760,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         if (staged == null) return
         val (temp, summary) = staged
         if (uri == null) {
-            scope.launch { wipeAndDelete(temp) }
+            scope.launch(Dispatchers.IO) { wipeAndDelete(temp) }
             return
         }
         run(trText("Writing export…")) {
@@ -1790,18 +1826,34 @@ class VaultSession(private val context: Context, private val folder: File) {
         val dev = device ?: throw MobileException.NoVault()
         clearPendingExport()
         val temp = File(context.cacheDir, "osm-backup-${UUID.randomUUID()}.osmbackup")
+        var staged = false
         try {
             val summary = dev.exportBackupToFile(temp.path)
             synchronized(pendingExportLock) {
                 pendingBackupFile = temp
                 pendingBackupSummary = summary
             }
+            staged = true
             awaitingFilePicker = true
             val suggestedName = "Open Secret Manager backup ${todayUtc()}.osmbackup"
             withContext(Dispatchers.Main) { onReady(suggestedName) }
-        } catch (error: Exception) {
-            wipeAndDelete(temp)
+        } catch (error: Throwable) {
+            if (staged) {
+                val detached = synchronized(pendingExportLock) {
+                    if (pendingBackupFile == temp) {
+                        pendingBackupFile = null
+                        pendingBackupSummary = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                awaitingFilePicker = false
+                if (detached) staged = false
+            }
             throw error
+        } finally {
+            if (!staged) wipeAndDelete(temp)
         }
     }
 
@@ -1819,7 +1871,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         if (staged == null) return
         val (temp, summary) = staged
         if (uri == null) {
-            scope.launch { wipeAndDelete(temp) }
+            scope.launch(Dispatchers.IO) { wipeAndDelete(temp) }
             return
         }
         run(trText("Saving backup…")) {
@@ -1931,44 +1983,12 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
         }
-        files.forEach(::wipeAndDelete)
-    }
-
-    private fun cleanupStaleCxfTemps() {
-        runCatching {
-            context.cacheDir.listFiles()?.forEach { file ->
-                if (file.isFile && (
-                    file.name.startsWith("cxf-export-") ||
-                        file.name.startsWith("cxf-import-") ||
-                        file.name.startsWith("att-attach-") ||
-                        file.name.startsWith("att-stage-") ||
-                        file.name.startsWith("att-export-")
-                    )
-                ) {
-                    wipeAndDelete(file)
-                }
-            }
+        if (files.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) { files.forEach(::wipeAndDelete) }
         }
     }
 
-    private fun wipeAndDelete(file: File) {
-        runCatching {
-            if (file.exists() && file.isFile) {
-                val zeros = ByteArray(8192)
-                RandomAccessFile(file, "rw").use { raf ->
-                    var remaining = raf.length()
-                    raf.seek(0)
-                    while (remaining > 0) {
-                        val chunk = minOf(remaining, zeros.size.toLong()).toInt()
-                        raf.write(zeros, 0, chunk)
-                        remaining -= chunk
-                    }
-                    raf.fd.sync()
-                }
-            }
-        }
-        runCatching { file.delete() }
-    }
+    private fun wipeAndDelete(file: File) = wipeAndDeleteFile(file)
 
     private fun todayUtc(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -2634,12 +2654,12 @@ class VaultSession(private val context: Context, private val folder: File) {
 
     fun onScreenOff() {
         OtherFieldService.cancel()
+        PendingSave.clear()
+        SecretClipboard.clearNow(context)
         awaitingFilePicker = false
         clearPendingExport()
         askAtOnce.set(true)
         if (StayUnlocked.throughScreenOff(context)) return
-        PendingSave.clear()
-        SecretClipboard.clearNow(context)
         locksAsked.incrementAndGet()
         lockLater?.cancel()
         lockLater = null
@@ -2675,24 +2695,65 @@ class VaultSession(private val context: Context, private val folder: File) {
         runCatching { dev.syncInBackground() }
     }
 
-    private companion object {
+    internal companion object {
         /** How long the system's list waits for [offer]: the system gives an answer some 5 seconds. */
-        const val OFFER_MILLIS = 3_000L
+        private const val OFFER_MILLIS = 3_000L
 
         /** The most often the passwords are checked again with nothing the owner did and no change of the list. */
-        const val HEALTH_EVERY_MS = 60_000L
+        private const val HEALTH_EVERY_MS = 60_000L
 
         /** Bounded grace period while Android's system SAF file picker covers MainActivity. */
-        const val FILE_PICKER_GRACE_MS = 60_000L
+        private const val FILE_PICKER_GRACE_MS = 60_000L
 
         /** Maximum size of an imported FIDO CXF JSON file (128 MiB), matching desktop. */
-        const val MAX_IMPORT_BYTES = 128L * 1024L * 1024L
+        private const val MAX_IMPORT_BYTES = 128L * 1024L * 1024L
 
         /** Maximum size of an encrypted file attachment (10 MiB, ADR-0004). */
-        const val MAX_ATTACHMENT_BYTES = 10L * 1024L * 1024L
+        private const val MAX_ATTACHMENT_BYTES = 10L * 1024L * 1024L
 
         /** Maximum size of a verified `.osmbackup` archive (512 MiB), matching vault-core. */
-        const val MAX_BACKUP_BYTES = 512L * 1024L * 1024L
+        private const val MAX_BACKUP_BYTES = 512L * 1024L * 1024L
+
+        /** Private cache-file prefixes swept on startup after a crash or process kill. */
+        internal val STALE_TEMP_PREFIXES = listOf(
+            "cxf-export-",
+            "cxf-import-",
+            "att-attach-",
+            "att-stage-",
+            "att-export-",
+            "osm-backup-",
+            "osm-verify-",
+        )
+
+        internal fun isStaleTempFile(file: File): Boolean =
+            file.isFile && STALE_TEMP_PREFIXES.any { file.name.startsWith(it) }
+
+        internal fun listStaleTempFiles(cacheDir: File): List<File> =
+            runCatching { cacheDir.listFiles()?.filter(::isStaleTempFile).orEmpty() }
+                .getOrDefault(emptyList())
+
+        internal fun cleanupStaleTempFiles(cacheDir: File) {
+            listStaleTempFiles(cacheDir).forEach(::wipeAndDeleteFile)
+        }
+
+        internal fun wipeAndDeleteFile(file: File) {
+            runCatching {
+                if (file.exists() && file.isFile) {
+                    val zeros = ByteArray(8192)
+                    RandomAccessFile(file, "rw").use { raf ->
+                        var remaining = raf.length()
+                        raf.seek(0)
+                        while (remaining > 0) {
+                            val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                            raf.write(zeros, 0, chunk)
+                            remaining -= chunk
+                        }
+                        raf.fd.sync()
+                    }
+                }
+            }
+            runCatching { file.delete() }
+        }
     }
 
     private fun describe(error: MobileException): String = when (error) {
