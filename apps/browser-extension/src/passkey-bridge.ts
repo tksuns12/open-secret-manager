@@ -11,6 +11,7 @@
 
 import { CHANNEL, isAsk, isOutcome, isWithdraw, toBrowser, type Outcome } from "./passkey.ts";
 import { MAX_PASSKEY_OPTIONS, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME } from "./protocol.ts";
+import { CaptureDeduper, findSubmitControl } from "./capture-guard.ts";
 
 (() => {
   if (window.top !== window || location.protocol !== "https:" || self.origin !== location.origin) return;
@@ -98,15 +99,16 @@ import { MAX_PASSKEY_OPTIONS, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME } from "./pro
   const docQuerySelectorAll = Document.prototype.querySelectorAll;
   const getFormElements = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")?.get;
   const getInputForm = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "form")?.get;
+  const getButtonForm = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "form")?.get;
   const trustedPasswords = new WeakSet<HTMLInputElement>();
-  let lastCaptureSig = "";
-  let lastCaptureAt = 0;
+  const captureDeduper = new CaptureDeduper();
 
   const markTypedPassword = (event: Event) => {
     if (!event.isTrusted) return;
     const target = event.target;
     if (target instanceof HTMLInputElement && target.type === "password" && target.inputMode.toLowerCase() !== "numeric") {
       trustedPasswords.add(target);
+      captureDeduper.warmUp();
     }
   };
   for (const kind of ["input", "paste", "keydown"] as const) {
@@ -157,15 +159,12 @@ import { MAX_PASSKEY_OPTIONS, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME } from "./pro
     const rawUser = nameCandidates[nameCandidates.length - 1]?.value.trim() ?? "";
     const username = rawUser.length <= MAX_SAVE_USERNAME && !rawUser.includes("\0") ? rawUser : "";
 
-    const sig = `${username.length}:${password.length}:${username}:${password}`;
-    const now = Date.now();
-    if (sig === lastCaptureSig && now - lastCaptureAt < 2_500) return;
-    lastCaptureSig = sig;
-    lastCaptureAt = now;
-
-    try {
-      void chrome.runtime.sendMessage({ type: "capture_login", username, password }).catch(() => {});
-    } catch { /* extension context invalidated */ }
+    void captureDeduper.shouldCapture(username, password).then((allowed) => {
+      if (!allowed) return;
+      try {
+        void chrome.runtime.sendMessage({ type: "capture_login", username, password }).catch(() => {});
+      } catch { /* extension context invalidated */ }
+    }).catch(() => {});
   };
 
   document.addEventListener("submit", (event) => {
@@ -183,15 +182,24 @@ import { MAX_PASSKEY_OPTIONS, MAX_SAVE_PASSWORD, MAX_SAVE_USERNAME } from "./pro
 
   document.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    const target = event.target instanceof Element ? event.target.closest("button, input[type='submit'], input[type='button']") : null;
+    const target = findSubmitControl(event.target);
     if (!target) return;
-    const form = target instanceof HTMLButtonElement || target instanceof HTMLInputElement ? target.form : null;
+    const form = target instanceof HTMLButtonElement
+      ? ((getButtonForm ? getButtonForm.call(target) : target.form) as HTMLFormElement | null)
+      : target instanceof HTMLInputElement
+        ? ((getInputForm ? getInputForm.call(target) : target.form) as HTMLFormElement | null)
+        : null;
     tryCaptureFromScope(form);
+  }, { capture: true, passive: true });
+
+  window.addEventListener("beforeunload", () => {
+    captureDeduper.clear();
   }, { capture: true, passive: true });
 
   // Registered before the page's own scripts run, so a page cannot keep it
   // from hearing that the document goes.
   window.addEventListener("pagehide", () => {
+    captureDeduper.clear();
     for (const entry of asking.values()) {
       entry.bg.disconnect();
       try { entry.reply.close(); } catch { /* already closed */ }
