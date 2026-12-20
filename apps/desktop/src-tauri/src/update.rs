@@ -30,6 +30,7 @@ use osm_update_verify::version::{DesktopTarget, Version};
 use osm_update_verify::{verify_desktop_update, VerifiedDesktopUpdate, VerifyError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tauri::Emitter as _;
 use tokio::sync::Mutex;
 
 use crate::{AppState, CommandError};
@@ -831,21 +832,30 @@ fn stage_and_verify_installer(
     })
 }
 
+/// Wraps `value` in POSIX single quotes, escaping any embedded `'` as `'\''`.
+fn shell_single_quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for ch in value.chars() {
+        if ch == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 fn handoff_details(target: DesktopTarget, file_path: &Path) -> (&'static str, Option<String>) {
+    let quoted = shell_single_quote(&file_path.display().to_string());
     match target {
         DesktopTarget::MacosArm64 => ("open_dmg", None),
         DesktopTarget::WindowsX64 => ("run_installer", None),
-        DesktopTarget::LinuxAmd64 => (
-            "reveal_deb",
-            Some(format!("sudo apt install '{}'", file_path.display())),
-        ),
+        DesktopTarget::LinuxAmd64 => ("reveal_deb", Some(format!("sudo apt install {quoted}"))),
         DesktopTarget::LinuxAmd64AppImage => (
             "reveal_appimage",
-            Some(format!(
-                "chmod +x '{}' && '{}'",
-                file_path.display(),
-                file_path.display()
-            )),
+            Some(format!("chmod +x {quoted} && {quoted}")),
         ),
     }
 }
@@ -1024,6 +1034,52 @@ pub async fn download_and_verify_update(
     Ok(response_dto)
 }
 
+async fn lock_before_update_handoff<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    crate::lock_everything_with_app(app).await;
+    crate::workspaces::emit_workspaces_changed(app);
+    let _ = app.emit("vault-locked", ());
+}
+
+fn set_clipboard_text(text: String) -> Result<(), CommandError> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| CommandError {
+        code: "clipboard_unavailable",
+        message: "clipboard is unavailable".into(),
+    })?;
+    clipboard.set_text(text).map_err(|_| CommandError {
+        code: "clipboard_unavailable",
+        message: "clipboard is unavailable".into(),
+    })
+}
+
+async fn copy_plain_text<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    text: String,
+) -> Result<(), CommandError> {
+    #[cfg(target_os = "macos")]
+    {
+        if osm_desktop_session::is_main_thread() {
+            return set_clipboard_text(text);
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(set_clipboard_text(text));
+        })
+        .map_err(|_| CommandError {
+            code: "clipboard_unavailable",
+            message: "clipboard is unavailable".into(),
+        })?;
+        rx.await.map_err(|_| CommandError {
+            code: "clipboard_unavailable",
+            message: "clipboard is unavailable".into(),
+        })?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        set_clipboard_text(text)
+    }
+}
+
 /// Re-verifies the staged installer's SHA-256 on disk, locks the vault and
 /// wipes in-memory secrets, and hands the verified installer off to the OS.
 #[tauri::command]
@@ -1049,8 +1105,10 @@ pub async fn lock_and_open_verified_update<R: tauri::Runtime>(
         ));
     }
 
-    // Lock the vault and clear sensitive state before handing off to any external installer.
-    crate::lock_everything(&state).await;
+    // Lock the vault, clear sensitive state, and notify the UI before handing
+    // off to any external installer.
+    let _ = state;
+    lock_before_update_handoff(&app).await;
 
     match staged.target {
         DesktopTarget::MacosArm64 => {
@@ -1084,41 +1142,31 @@ pub async fn lock_and_open_verified_update<R: tauri::Runtime>(
 /// string that is not a canonical `desktop-vX.Y.Z` release page of this
 /// repository.
 #[tauri::command]
-pub fn copy_release_url(url: String) -> Result<(), CommandError> {
+pub async fn copy_release_url<R: tauri::Runtime>(
+    url: String,
+    app: tauri::AppHandle<R>,
+) -> Result<(), CommandError> {
     if !is_release_url(&url) {
         return Err(CommandError {
             code: "invalid_item",
             message: "not a release link for this app".into(),
         });
     }
-    let mut clipboard = arboard::Clipboard::new().map_err(|_| CommandError {
-        code: "clipboard_unavailable",
-        message: "clipboard is unavailable".into(),
-    })?;
-    clipboard.set_text(url).map_err(|_| CommandError {
-        code: "clipboard_unavailable",
-        message: "clipboard is unavailable".into(),
-    })
+    copy_plain_text(&app, url).await
 }
 
 /// Copies a Rust-derived package-manager upgrade command or staged terminal
 /// install command to the clipboard. Never accepts arbitrary command strings
 /// from WebView JavaScript.
 #[tauri::command]
-pub async fn copy_update_command(
+pub async fn copy_update_command<R: tauri::Runtime>(
     kind: UpdateCommandKind,
     staged_state: tauri::State<'_, StagedUpdateState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
     let staged = staged_state.0.lock().await.clone();
     let command = resolve_update_command(kind, current_install_source(), staged.as_ref())?;
-    let mut clipboard = arboard::Clipboard::new().map_err(|_| CommandError {
-        code: "clipboard_unavailable",
-        message: "clipboard is unavailable".into(),
-    })?;
-    clipboard.set_text(command).map_err(|_| CommandError {
-        code: "clipboard_unavailable",
-        message: "clipboard is unavailable".into(),
-    })
+    copy_plain_text(&app, command).await
 }
 
 #[cfg(test)]
@@ -1204,8 +1252,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn version_and_release_url_validators_reject_non_canonical_inputs() {
+    #[tokio::test]
+    async fn version_and_release_url_validators_reject_non_canonical_inputs() {
         assert_eq!(parse_desktop_tag("desktop-v0.1.4"), Some(Version(0, 1, 4)));
         assert_eq!(parse_desktop_tag("desktop-v0.01.4"), None);
         assert_eq!(parse_desktop_tag("desktop-v0.1.4-beta"), None);
@@ -1221,8 +1269,12 @@ mod tests {
         assert!(!is_release_url(
             "https://evil.example/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.4"
         ));
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
         assert_eq!(
-            copy_release_url("https://evil.example".into())
+            copy_release_url("https://evil.example".into(), app.handle().clone())
+                .await
                 .unwrap_err()
                 .code,
             "invalid_item"
@@ -1430,6 +1482,86 @@ mod tests {
             let mode = fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755);
         }
+    }
+
+    #[test]
+    fn handoff_details_escapes_embedded_single_quotes_in_linux_paths() {
+        assert_eq!(shell_single_quote("plain/path"), "'plain/path'");
+        assert_eq!(shell_single_quote("o'brien"), "'o'\\''brien'");
+        assert_eq!(shell_single_quote("a';id;'b"), "'a'\\'';id;'\\''b'");
+
+        let deb_path =
+            Path::new("/home/o'brien/verified-updates/Open-Secret-Manager-0.7.0-linux-amd64.deb");
+        assert_eq!(
+            handoff_details(DesktopTarget::LinuxAmd64, deb_path),
+            (
+                "reveal_deb",
+                Some(
+                    "sudo apt install '/home/o'\\''brien/verified-updates/Open-Secret-Manager-0.7.0-linux-amd64.deb'"
+                        .into()
+                )
+            )
+        );
+
+        let appimage_path = Path::new(
+            "/home/a';id;'/verified-updates/Open-Secret-Manager-0.7.0-linux-amd64.AppImage",
+        );
+        let expected_quoted =
+            "'/home/a'\\'';id;'\\''/verified-updates/Open-Secret-Manager-0.7.0-linux-amd64.AppImage'";
+        assert_eq!(
+            handoff_details(DesktopTarget::LinuxAmd64AppImage, appimage_path),
+            (
+                "reveal_appimage",
+                Some(format!("chmod +x {expected_quoted} && {expected_quoted}"))
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn lock_before_update_handoff_locks_vault_and_emits_workspace_and_lock_events() {
+        use tauri::Manager as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::network_tests::shell(dir.path());
+        let handle = app.handle().clone();
+        let locked_events = crate::network_tests::record(&app, "vault-locked");
+        let workspace_events = crate::network_tests::record(&app, "workspaces-changed");
+
+        crate::create_vault(
+            crate::network_tests::PASSWORD.into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let ws_before = workspace_events.lock().unwrap().len();
+        assert!(handle
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
+
+        lock_before_update_handoff(&handle).await;
+
+        assert!(!handle
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
+        assert_eq!(locked_events.lock().unwrap().as_slice(), &["null"]);
+        assert!(
+            workspace_events.lock().unwrap().len() > ws_before,
+            "expected workspaces-changed event on verified update lock"
+        );
+        crate::network::close_all(&handle).await;
     }
 
     #[test]
