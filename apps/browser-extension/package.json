@@ -12,12 +12,12 @@
     "test:e2e:firefox": "OSM_BROWSER=firefox node --test --test-concurrency=1 \"e2e/*.test.mjs\""
   },
   "devDependencies": {
-    "@simplewebauthn/server": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
     "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "playwright": "^1.66.0",
+    "playwright": "^1.66.1",
     "selenium-webdriver": "^4.55.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
