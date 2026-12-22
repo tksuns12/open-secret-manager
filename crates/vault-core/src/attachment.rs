@@ -720,8 +720,7 @@ pub fn derive_chunk_nonce(
     mac.update(attachment_id);
     mac.update(&chunk_index.to_be_bytes());
     let digest = mac.finalize().into_bytes();
-    let mut nonce = [0_u8; NONCE_LEN];
-    nonce.copy_from_slice(&digest[..NONCE_LEN]);
+    let nonce: [u8; NONCE_LEN] = digest[..NONCE_LEN].try_into().map_err(|_| Error::Crypto)?;
     Ok(nonce)
 }
 
