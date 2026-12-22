@@ -1,0 +1,19 @@
+name: "Open Secret Manager CodeQL Config"
+
+# Exclude test suites, fuzz targets/corpora, E2E harnesses, and example tools
+# whose fixed test passwords and fixture keys generate hundreds of false-positive
+# critical alerts that obscure real production findings. Production source files
+# (including files that contain inline #[cfg(test)] modules) remain fully scanned.
+paths-ignore:
+  - "**/tests/**"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+  - "**/examples/**"
+  - "fuzz/**"
+  - "**/*.test.ts"
+  - "**/*.test.mjs"
+  - "**/e2e/**"
+  - "apps/desktop/window/**"
+  - "crates/vault-peer/src/pairing/fixtures.rs"
+  - "crates/vault-peer/src/properties.rs"
+  - "crates/vault-browser/src/bin/osm-fill/**"
