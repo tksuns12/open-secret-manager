@@ -608,6 +608,7 @@ final class VaultModel: ObservableObject {
 
     /// Locks only `slotId`, leaving any other simultaneously unlocked vaults open.
     func lockSlot(_ slotId: String) {
+        SecretPasteboard.clearIfOwned()
         askAtOnce = false
         guard let target = slotDevices[slotId] else { return }
         if slotId == activeSlotId {
@@ -837,6 +838,7 @@ final class VaultModel: ObservableObject {
 
     /// Locks ALL unlocked vaults on this phone simultaneously (ADR-0005 lock-all invariant).
     func lock() {
+        SecretPasteboard.clearIfOwned()
         askAtOnce = false
         postUnlockTask?.cancel()
         postUnlockTask = nil
@@ -1819,17 +1821,18 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// Re-verifies this phone's vault password while unlocked (fail-closed) for
-    /// remote passkey requests that require user verification.
-    func verifyVaultPassword(_ password: String) async -> Bool {
-        guard let device else { return false }
+    /// Re-verifies the target slot's vault password while unlocked (fail-closed)
+    /// for remote passkey requests that require user verification.
+    func verifyVaultPassword(_ password: String, slotId: String? = nil) async -> Bool {
+        let resolvedSlotId = slotId ?? activeSlotId
+        guard let target = slotDevices[resolvedSlotId] else { return false }
         busy = L("Verifying…")
         notice = nil
         defer { busy = nil }
         do {
             try await onQueue {
-                if device.state() == .unlocked { device.lock() }
-                try device.unlock(password: password)
+                if target.state() == .unlocked { target.lock() }
+                try target.unlock(password: password)
             }
             await refresh()
             return true
@@ -1841,7 +1844,7 @@ final class VaultModel: ObservableObject {
     }
 
     private var remoteTargetDevice: Device? {
-        slotDevices[remoteRequestSlotId ?? activeSlotId] ?? device
+        slotDevices[remoteRequestSlotId ?? activeSlotId]
     }
 
     private func clearRemoteRequest() {
@@ -2039,6 +2042,9 @@ final class VaultModel: ObservableObject {
 
     /// The app left the screen: lock ALL vaults, stop taking part, end any join,
     /// and release every Device handle so no file in the App Group stays open.
+    /// Intentionally keeps `SecretPasteboard`'s 30-second `.expirationDate`
+    /// intact so the owner can switch to another app and paste a copied secret;
+    /// explicit `lock()` / `lockSlot(_:)` and device lock clear it immediately.
     func wentToBackground() {
         askAtOnce = true
         refresher?.cancel()

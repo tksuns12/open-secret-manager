@@ -49,42 +49,45 @@ surface. The project explicitly does **not** intend to:
    `access_continuity` the sole remaining solo-maintainer Silver `MUST` — and
    **70% Gold**; PR DCO enforcement, CI-enforced per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
-   across 433 source files, SSH-signed git release tags `version_tags_signed`
+   across 450 source files, SSH-signed git release tags `version_tags_signed`
    since `desktop-v0.6.0` / `android-v0.7.0`, 2-of-2 hybrid PQ + Sigstore
    SLSA v1 release signing, byte-for-byte reproducible Android CI attestation,
    and 15-target `libFuzzer` with PR/push 3-shard ASan corpus regression replay
    and twice-weekly 120s/target sharded fuzzing in `.github/workflows/fuzz.yml`
    are all live), keep dependencies current (`cargo audit --deny warnings`,
    Dependabot, workspace-wide RustCrypto/`rusqlite` upgrades shipped in #62,
-   and PR template & dependency-policy tests shipped in #65/#66),
-   and expand remaining script tests (#50).
+   PR template & dependency-policy tests shipped in #65/#66/#70, production
+   native-only bundles stripping preview mocks in #68/#77, and desktop/extension
+   E2E reliability fixes in #89/#90), expand remaining script tests (#50), and
+   add an independent cross-implementation verifier for `vectors.json` (#99).
 4. **Physical-device verification & iOS parity (#61):** Verify live interactive
    Windows Hello, session sleep/lock, and Named Pipe SSH Agent on a physical
    Windows desktop, live Touch ID on a packaged macOS `.app`, physical Linux
    desktop session locking/clipboard hints (Wayland + X11), external RFC 10024
    `X25519MLKEM768` TLS interop, and live Safari/app WebAuthn passkeys on a
-   physical iPhone (iOS codebase is at `0.7.0` feature parity with Android
-   `0.7.0`, including multi-vault workspaces, encrypted attachments, opt-in
-   HIBP k-Anonymity check, SSH public key display, and opt-in 2-of-2 verified
-   update checks).
+   physical iPhone (iOS codebase is at `0.8.0` feature parity with Android
+   `0.8.0`, including multi-vault workspaces, encrypted attachments, encrypted
+   `.osmbackup` export and offline verification, opt-in HIBP k-Anonymity check,
+   SSH public key display, and opt-in 2-of-2 verified update checks).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
    initial publication (`#493509`, all 10 validation checks + CLA passed,
-   awaiting moderator merge) and submit the `0.6.0` update manifests
-   (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.6.0/`); reopen
+   awaiting moderator merge) and submit updated release manifests; reopen
    F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
    paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.7.0+`; and expand Linux packaging alongside the shipped `.deb`,
-   `.AppImage`, and minimal-permission Flatpak manifest/AppStream package (#54)
-   with community AUR & NixOS templates (#60). Package-manager-aware Desktop
-   update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and WinGet; #87),
-   Homebrew Cask (`0.6.0`), and Browser Extension (`0.3.1` on Chrome Web Store
-   and Firefox Add-ons) are implemented / live.
+   with `0.8.0+`; publish signed cross-platform `osm-cli` release binaries and
+   a Homebrew formula (#91); and expand Linux packaging alongside the shipped
+   `.deb`, `.AppImage`, and minimal-permission Flatpak manifest/AppStream
+   package (#54) with community AUR & NixOS templates (#60). Package-manager-aware
+   Desktop update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and
+   WinGet; #87), Homebrew Cask, and Browser Extension (`0.3.1` on Chrome Web
+   Store and Firefox Add-ons) are implemented / live.
 6. **UI/UX design system overhaul (#80):** Rework visual hierarchy, typography,
    spacing, iconography, and sidebar layout across Desktop, Mobile (Android &
-   iOS), and Browser Extension (#80) to move beyond generic card-heavy styling
-   while strictly preserving the zero-plaintext UI boundary (backed by the
-   shipped Playwright WebKit overflow and multi-vault/theme/locale regression
-   checks in #86).
+   iOS), and Browser Extension (#80; full cross-platform visual previews open
+   for contributor review in Draft PR #88) to move beyond generic card-heavy
+   styling while strictly preserving the zero-plaintext UI boundary (backed by
+   the shipped Playwright WebKit overflow and multi-vault/theme/locale
+   regression checks in #86).
 
 ## Medium to long term (6–12+ months)
 
@@ -100,7 +103,7 @@ surface. The project explicitly does **not** intend to:
    and automated WCAG 2.1 AA contrast checks with live manual screen-reader
    sessions (VoiceOver, TalkBack, NVDA, Orca; #64).
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
-   independent co-maintainer/reviewer via open contributor issues (`#50`–`#87`)
+   independent co-maintainer/reviewer via open contributor issues (`#50`–`#99`)
    and GitHub Discussions so pull requests have two-person review
    (`bus_factor >= 2`, `two_person_review >= 50%`); per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
@@ -114,16 +117,23 @@ surface. The project explicitly does **not** intend to:
    ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md)), opt-in HIBP
    k-Anonymity breached password checks, opt-in Native SSH Agent
    ([ADR-0006](docs/adr/0006-native-ssh-agent.md), including Desktop SSH keys
-   filter #49 and passphrase-protected OpenSSH `bcrypt-pbkdf` key import #55),
+   filter #49/#67 and passphrase-protected OpenSSH `bcrypt-pbkdf` key import #55),
    direct encrypted KeePass `.kdbx` import (#57), `.osmbackup` (v4/v5) export
    and offline integrity verification across Desktop, Android, and iOS (#58),
+   Unicode/RTL/BOM import-export edge tests & CSV fixes (#52/#78), read-only
+   `osm-cli` (`verify-backup`, `list`, `totp`, `ssh-pubkey`; #59/#79),
    and bounded batched ingress processing with opt-in 512 MiB backup/ingress
    stress tests (#63) are implemented while preserving zero-plaintext UI,
    write-only secrets, vault-agnostic browser messaging, and Raft membership
    invariants in [`docs/threat-model.md`](docs/threat-model.md). Scoped next
    tracks live in GitHub Issues: multiple URLs / origins per login item (#81),
-   optional local keyfile 2FA for vault unlock (#82), encrypted KeePass
-   `.kdbx` v4 export (#83), P2P / `osm-relay` connection diagnostics and
-   field-level conflict diff UI (#84), opt-in Desktop system tray mode and
-   global quick-access shortcut (#85), Unicode/RTL/BOM import-export edge
-   tests (#52), and read-only `osm-cli` (#59).
+   optional local keyfile 2FA (#82) and FIDO2 `hmac-secret` hardware key 2FA
+   (#98) for vault unlock, encrypted KeePass `.kdbx` v4 export (#83), P2P /
+   `osm-relay` connection diagnostics and field-level conflict diff UI (#84),
+   opt-in Desktop system tray mode and global quick-access shortcut (#85),
+   signed `osm-cli` release binaries (#91) and `osm-cli run` secret-env
+   injection + shell completions (#92), Git SSH commit signing integration
+   (#93), Apple Passwords / LastPass / 1Password `.1pux` importers (#94),
+   opt-in automatic local encrypted backup rotation (#95), mobile backup
+   reminder & conflict resolution UI (#96), printable offline Emergency Recovery
+   Kit (#97), and an independent `vectors.json` reference verifier (#99).

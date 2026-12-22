@@ -144,6 +144,49 @@ Start only `osm-relay` (`docker compose up -d --build osm-relay`) and proxy
   }
   ```
 
+### When the WebSocket does not connect
+
+The extension and `apps/browser-extension/vault.html` reach the relay over
+`wss://<host>/osm-relay`, which your proxy forwards to `--ws-listen`. Each
+failure below is the relay or the proxy saying something specific.
+
+- **`404 not found`** — the relay accepts the exact path `/osm-relay` with no
+  query string and nothing else. Check the proxy is not stripping, adding or
+  rewriting the path (a trailing slash is enough to miss), and that the request
+  reaches the `--ws-listen` port rather than the native TCP one.
+- **`403 forbidden origin`** — the browser's `Origin` header is not one the
+  relay allows. By default that is the published Chrome Web Store extension
+  origin and `moz-extension://<uuid>` origins only. For a locally loaded
+  unpacked extension, add its origin with `--ws-allow-origin <origin>`
+  (`RELAY_WS_ALLOW_ORIGINS` in `compose.yml`), and check the proxy is not
+  sending a second `Origin` header, which is rejected the same way.
+- **The handshake never finishes, or the socket closes as soon as it opens** —
+  the proxy is not upgrading the request, or is buffering the relay's binary
+  frames. The request has to reach the relay as HTTP/1.1 with
+  `Upgrade: websocket` and `Connection: Upgrade`, and the response has to stream
+  back unbuffered: `flush_interval -1` in Caddy, `proxy_buffering off` with a
+  long `proxy_read_timeout` in Nginx (both snippets above do this).
+- **`503 busy` or `429 busy`** — the relay's pre-auth connection budgets are
+  full, usually because the proxy does not pass the client address and every
+  browser looks like one client. Start the relay with
+  `--ws-trust-proxy-header x-forwarded-for` (`fly-client-ip` on Fly.io) and make
+  sure the proxy sets that header. `compose.yml` already passes
+  `x-forwarded-for` by default.
+- **To read the code while the relay is running**, without restarting it or
+  binding anything:
+  ```sh
+  osm-relay --show-code /var/lib/osm-relay '[::]:47830' relay.example.org:47830
+  ```
+  It prints the existing `RELAY-CODE OSM-RELAY1-...` and exits. In the
+  container, use `entrypoint.sh --show-code` as shown under day-2 operations.
+
+None of this changes what the relay can see: it forwards bytes between devices
+that authenticate each other with pinned certificates, and it reads none of
+them (see [docs/threat-model.md](../../docs/threat-model.md)). Running it
+directly on a Linux server instead of in a container, with a hardened systemd
+unit, is described in
+[docs/reaching-devices.md](../../docs/reaching-devices.md#setting-up-a-relay-once-there-is-a-machine-for-it).
+
 ---
 
 ## Option B: Fly.io

@@ -1505,6 +1505,7 @@ fn extract_items_from_xml(
             }
         }
         if let Some(bins) = meta.child("Binaries") {
+            let pool_budget = MAX_KDBX_TOTAL_ATTACHMENT_BYTES + MAX_INNER_BINARY_FIELD_BYTES;
             for bin in &bins.children {
                 if bin.name != "Binary" {
                     continue;
@@ -1512,23 +1513,33 @@ fn extract_items_from_xml(
                 let Some(id) = bin.attr("ID") else {
                     continue;
                 };
-                let cleaned = strip_ascii_ws(&bin.text);
+                let compressed = bin
+                    .attr("Compressed")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+                let remaining = pool_budget.saturating_sub(total_kdbx3_bin_bytes);
+                let non_ws_len = bin
+                    .text
+                    .bytes()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .count();
+                if !compressed && ((non_ws_len / 4) * 3).saturating_sub(2) > remaining {
+                    return Err(Error::InvalidImport(
+                        "KDBX binary attachment pool exceeds maximum import size".into(),
+                    ));
+                }
+                let cleaned = Zeroizing::new(strip_ascii_ws(&bin.text));
                 let Ok(raw) = Base64::decode_vec(&cleaned) else {
                     continue;
                 };
                 let raw = Zeroizing::new(raw);
-                let compressed = bin
-                    .attr("Compressed")
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
                 let decoded = if compressed {
-                    gunzip_bounded(&raw, max_decompressed_bytes)?
+                    let cap = max_decompressed_bytes.min(remaining.saturating_add(1));
+                    gunzip_bounded(&raw, cap)?
                 } else {
                     raw
                 };
                 total_kdbx3_bin_bytes = total_kdbx3_bin_bytes.saturating_add(decoded.len());
-                if total_kdbx3_bin_bytes
-                    > MAX_KDBX_TOTAL_ATTACHMENT_BYTES + MAX_INNER_BINARY_FIELD_BYTES
-                {
+                if total_kdbx3_bin_bytes > pool_budget {
                     return Err(Error::InvalidImport(
                         "KDBX binary attachment pool exceeds maximum import size".into(),
                     ));
@@ -1640,6 +1651,12 @@ fn walk_entry(
     let mut custom_fields: BTreeMap<String, String> = BTreeMap::new();
     let mut raw_tags = Vec::new();
     let mut entry_binaries: Vec<(String, Zeroizing<Vec<u8>>)> = Vec::new();
+    let mut entry_binary_bytes = 0usize;
+    let mut had_any_binary = false;
+    let mut warned_too_many_binaries = false;
+    let mut warned_oversized_binary = false;
+    let mut warned_total_binary_cap = false;
+    let mut entry_binary_warnings: Vec<String> = Vec::new();
 
     for child in &entry.children {
         match child.name.as_str() {
@@ -1699,14 +1716,111 @@ fn walk_entry(
                 if let Some(val_node) = child.child("Value") {
                     if let Some(ref_id) = val_node.attr("Ref") {
                         if let Some(bytes) = ctx.binaries.get(ref_id.trim()) {
-                            entry_binaries
-                                .push((filename.to_owned(), Zeroizing::new(bytes.to_vec())));
+                            had_any_binary = true;
+                            if entry_binaries.len() >= MAX_ATTACHMENTS_PER_ITEM {
+                                if !warned_too_many_binaries {
+                                    entry_binary_warnings.push(format!(
+                                        "entry has more than {MAX_ATTACHMENTS_PER_ITEM} attachments; extra attachments skipped"
+                                    ));
+                                    warned_too_many_binaries = true;
+                                }
+                            } else if (bytes.len() as u64) > MAX_ATTACHMENT_BYTES {
+                                if !warned_oversized_binary {
+                                    entry_binary_warnings.push(
+                                        "attachment exceeds the 10 MiB limit and was skipped"
+                                            .into(),
+                                    );
+                                    warned_oversized_binary = true;
+                                }
+                            } else if ctx
+                                .total_attachment_bytes
+                                .saturating_add(entry_binary_bytes)
+                                .saturating_add(bytes.len())
+                                > MAX_KDBX_TOTAL_ATTACHMENT_BYTES
+                            {
+                                if !warned_total_binary_cap {
+                                    entry_binary_warnings.push(
+                                        "total imported attachment size exceeded the 128 MiB limit; attachment skipped"
+                                            .into(),
+                                    );
+                                    warned_total_binary_cap = true;
+                                }
+                            } else {
+                                entry_binary_bytes += bytes.len();
+                                entry_binaries
+                                    .push((filename.to_owned(), Zeroizing::new(bytes.to_vec())));
+                            }
                         }
                     } else {
-                        let cleaned = strip_ascii_ws(&val_node.text);
-                        if !cleaned.is_empty() {
-                            if let Ok(raw) = Base64::decode_vec(&cleaned) {
-                                entry_binaries.push((filename.to_owned(), Zeroizing::new(raw)));
+                        let non_ws_len = val_node
+                            .text
+                            .bytes()
+                            .filter(|b| !b.is_ascii_whitespace())
+                            .count();
+                        if non_ws_len > 0 {
+                            let min_decoded = ((non_ws_len / 4) * 3).saturating_sub(2);
+                            if entry_binaries.len() >= MAX_ATTACHMENTS_PER_ITEM {
+                                had_any_binary = true;
+                                if !warned_too_many_binaries {
+                                    entry_binary_warnings.push(format!(
+                                        "entry has more than {MAX_ATTACHMENTS_PER_ITEM} attachments; extra attachments skipped"
+                                    ));
+                                    warned_too_many_binaries = true;
+                                }
+                            } else if (min_decoded as u64) > MAX_ATTACHMENT_BYTES {
+                                had_any_binary = true;
+                                if !warned_oversized_binary {
+                                    entry_binary_warnings.push(
+                                        "attachment exceeds the 10 MiB limit and was skipped"
+                                            .into(),
+                                    );
+                                    warned_oversized_binary = true;
+                                }
+                            } else if ctx
+                                .total_attachment_bytes
+                                .saturating_add(entry_binary_bytes)
+                                .saturating_add(min_decoded)
+                                > MAX_KDBX_TOTAL_ATTACHMENT_BYTES
+                            {
+                                had_any_binary = true;
+                                if !warned_total_binary_cap {
+                                    entry_binary_warnings.push(
+                                        "total imported attachment size exceeded the 128 MiB limit; attachment skipped"
+                                            .into(),
+                                    );
+                                    warned_total_binary_cap = true;
+                                }
+                            } else {
+                                let cleaned = Zeroizing::new(strip_ascii_ws(&val_node.text));
+                                if let Ok(raw) = Base64::decode_vec(&cleaned) {
+                                    let raw = Zeroizing::new(raw);
+                                    had_any_binary = true;
+                                    if (raw.len() as u64) > MAX_ATTACHMENT_BYTES {
+                                        if !warned_oversized_binary {
+                                            entry_binary_warnings.push(
+                                                "attachment exceeds the 10 MiB limit and was skipped"
+                                                    .into(),
+                                            );
+                                            warned_oversized_binary = true;
+                                        }
+                                    } else if ctx
+                                        .total_attachment_bytes
+                                        .saturating_add(entry_binary_bytes)
+                                        .saturating_add(raw.len())
+                                        > MAX_KDBX_TOTAL_ATTACHMENT_BYTES
+                                    {
+                                        if !warned_total_binary_cap {
+                                            entry_binary_warnings.push(
+                                                "total imported attachment size exceeded the 128 MiB limit; attachment skipped"
+                                                    .into(),
+                                            );
+                                            warned_total_binary_cap = true;
+                                        }
+                                    } else {
+                                        entry_binary_bytes += raw.len();
+                                        entry_binaries.push((filename.to_owned(), raw));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1765,7 +1879,7 @@ fn walk_entry(
         || !title.trim().is_empty()
         || !notes.trim().is_empty()
         || !custom_fields.is_empty()
-        || !entry_binaries.is_empty();
+        || had_any_binary;
 
     if !has_any_content {
         ctx.warnings.push(ImportWarning {
@@ -1799,33 +1913,10 @@ fn walk_entry(
     };
 
     let item_index = ctx.items.len();
-    let mut staged_for_item = 0usize;
-    for (raw_name, data) in entry_binaries {
-        if staged_for_item >= MAX_ATTACHMENTS_PER_ITEM {
-            ctx.warnings.push(ImportWarning {
-                row,
-                message: format!(
-                    "entry has more than {MAX_ATTACHMENTS_PER_ITEM} attachments; extra attachments skipped"
-                ),
-            });
-            break;
-        }
-        if (data.len() as u64) > MAX_ATTACHMENT_BYTES {
-            ctx.warnings.push(ImportWarning {
-                row,
-                message: "attachment exceeds the 10 MiB limit and was skipped".into(),
-            });
-            continue;
-        }
-        if ctx.total_attachment_bytes.saturating_add(data.len()) > MAX_KDBX_TOTAL_ATTACHMENT_BYTES {
-            ctx.warnings.push(ImportWarning {
-                row,
-                message:
-                    "total imported attachment size exceeded the 128 MiB limit; attachment skipped"
-                        .into(),
-            });
-            continue;
-        }
+    for message in entry_binary_warnings {
+        ctx.warnings.push(ImportWarning { row, message });
+    }
+    for (staged_for_item, (raw_name, data)) in entry_binaries.into_iter().enumerate() {
         let filename = sanitize_filename(&raw_name)
             .unwrap_or_else(|_| format!("attachment-{}.bin", staged_for_item + 1));
         ctx.total_attachment_bytes += data.len();
@@ -1834,7 +1925,6 @@ fn walk_entry(
             filename,
             data,
         });
-        staged_for_item += 1;
     }
 
     let item = Item {

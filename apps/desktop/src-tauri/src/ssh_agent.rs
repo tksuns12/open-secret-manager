@@ -98,12 +98,22 @@ struct PendingSshImport {
     pem: Zeroizing<String>,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SocketIdentity {
+    dev: u64,
+    ino: u64,
+}
+
 #[derive(Default)]
 struct AgentInner {
     running: bool,
+    generation: u64,
     last_error: Option<String>,
     stop_tx: Option<watch::Sender<bool>>,
     listener_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    #[cfg(unix)]
+    socket_identity: Option<SocketIdentity>,
     pending: Option<PendingSign>,
     pending_import: Option<PendingSshImport>,
     grants: HashMap<GraceKey, Instant>,
@@ -111,9 +121,13 @@ struct AgentInner {
 }
 
 /// Device-wide SSH Agent state owned by [`AppState`].
+///
+/// Lock order: `toggle_lock` (async) -> `lifecycle` (std) -> `inner` (std).
 pub struct SshAgent {
     socket_path: PathBuf,
-    inner: StdMutex<AgentInner>,
+    toggle_lock: tokio::sync::Mutex<()>,
+    lifecycle: StdMutex<()>,
+    inner: Arc<StdMutex<AgentInner>>,
 }
 
 /// Non-secret status returned to Settings.
@@ -185,7 +199,9 @@ impl SshAgent {
         };
         Self {
             socket_path,
-            inner: StdMutex::new(AgentInner::default()),
+            toggle_lock: tokio::sync::Mutex::new(()),
+            lifecycle: StdMutex::new(()),
+            inner: Arc::new(StdMutex::new(AgentInner::default())),
         }
     }
 
@@ -288,10 +304,36 @@ impl SshAgent {
     }
 
     /// Stops the listener task, clears all grants/pending requests, and removes
-    /// the Unix socket if present.
+    /// the Unix socket if owned by the active listener.
     pub fn stop(&self) {
+        let _ = self.stop_returning_task();
+    }
+
+    fn stop_returning_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+        let _lifecycle = lock(&self.lifecycle);
+        #[cfg(unix)]
+        let (stop_tx, task, socket_identity) = {
+            let mut inner = lock(&self.inner);
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.running = false;
+            inner.last_error = None;
+            inner.grants.clear();
+            inner.pending_import = None;
+            if let Some(mut pending) = inner.pending.take() {
+                if let Some(tx) = pending.responder.take() {
+                    let _ = tx.send(SignDecision::Deny);
+                }
+            }
+            (
+                inner.stop_tx.take(),
+                inner.listener_task.take(),
+                inner.socket_identity.take(),
+            )
+        };
+        #[cfg(not(unix))]
         let (stop_tx, task) = {
             let mut inner = lock(&self.inner);
+            inner.generation = inner.generation.wrapping_add(1);
             inner.running = false;
             inner.last_error = None;
             inner.grants.clear();
@@ -306,11 +348,14 @@ impl SshAgent {
         if let Some(tx) = stop_tx {
             let _ = tx.send(true);
         }
-        if let Some(handle) = task {
+        if let Some(handle) = task.as_ref() {
             handle.abort();
         }
         #[cfg(unix)]
-        remove_own_socket(&self.socket_path);
+        if let Some(identity) = socket_identity {
+            remove_matching_socket(&self.socket_path, identity);
+        }
+        task
     }
 
     pub fn current_asked(&self) -> Option<SshSignAsked> {
@@ -441,59 +486,148 @@ pub fn start_if_enabled<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Starts the background SSH Agent socket/pipe listener if not already running.
-pub fn start_listener<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
-    let state = app.state::<AppState>();
-    {
-        let inner = lock(&state.ssh_agent.inner);
-        if inner.running {
-            return Ok(());
+struct ListenerGuard {
+    inner: Arc<StdMutex<AgentInner>>,
+    generation: u64,
+    #[cfg(unix)]
+    socket_path: PathBuf,
+    #[cfg(unix)]
+    socket_identity: SocketIdentity,
+    completed: bool,
+}
+
+impl ListenerGuard {
+    fn cleanup(&mut self, error: Option<String>) {
+        let mut inner = lock(&self.inner);
+        if inner.generation != self.generation {
+            return;
+        }
+        #[cfg(unix)]
+        remove_matching_socket(&self.socket_path, self.socket_identity);
+        inner.running = false;
+        inner.stop_tx = None;
+        inner.listener_task = None;
+        #[cfg(unix)]
+        {
+            inner.socket_identity = None;
+        }
+        if let Some(err) = error {
+            inner.last_error = Some(err);
         }
     }
 
-    #[cfg(unix)]
-    let bound = bind_unix_socket(state.ssh_agent.socket_path()).map_err(|error| {
-        let mut inner = lock(&state.ssh_agent.inner);
-        inner.running = false;
-        inner.last_error = Some(error.to_string());
-        CommandError {
-            code: "ssh_agent",
-            message: format!("SSH agent could not bind socket: {error}"),
+    fn finish(mut self, result: io::Result<()>) {
+        self.completed = true;
+        self.cleanup(result.err().map(|err| err.to_string()));
+    }
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.cleanup(None);
         }
-    })?;
+    }
+}
+
+/// Starts the background SSH Agent socket/pipe listener if not already running.
+pub fn start_listener<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
+    let state = app.state::<AppState>();
+    let _lifecycle = lock(&state.ssh_agent.lifecycle);
+    let generation = {
+        let mut inner = lock(&state.ssh_agent.inner);
+        if inner.running {
+            return Ok(());
+        }
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.generation
+    };
+
+    #[cfg(unix)]
+    let bound = match bind_unix_socket(state.ssh_agent.socket_path()) {
+        Ok(bound) => bound,
+        Err(error) => {
+            let mut inner = lock(&state.ssh_agent.inner);
+            if inner.generation == generation {
+                inner.running = false;
+                inner.last_error = Some(error.to_string());
+            }
+            return Err(CommandError {
+                code: "ssh_agent",
+                message: format!("SSH agent could not bind socket: {error}"),
+            });
+        }
+    };
 
     #[cfg(windows)]
-    let first_pipe =
-        osm_win_pipe_acl::create_owner_only_pipe(AGENT_PIPE_NAME, true).map_err(|error| {
+    let first_pipe = match osm_win_pipe_acl::create_owner_only_pipe(AGENT_PIPE_NAME, true) {
+        Ok(pipe) => pipe,
+        Err(error) => {
             let mut inner = lock(&state.ssh_agent.inner);
-            inner.running = false;
-            inner.last_error = Some(error.to_string());
-            CommandError {
+            if inner.generation == generation {
+                inner.running = false;
+                inner.last_error = Some(error.to_string());
+            }
+            return Err(CommandError {
                 code: "ssh_agent",
                 message: format!("SSH agent could not open named pipe: {error}"),
-            }
-        })?;
+            });
+        }
+    };
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let app_for_task = app.clone();
+    #[cfg(unix)]
+    let socket_identity = bound.identity;
+    let guard = ListenerGuard {
+        inner: Arc::clone(&state.ssh_agent.inner),
+        generation,
+        #[cfg(unix)]
+        socket_path: state.ssh_agent.socket_path().to_owned(),
+        #[cfg(unix)]
+        socket_identity,
+        completed: false,
+    };
+
+    {
+        let mut inner = lock(&state.ssh_agent.inner);
+        inner.running = true;
+        inner.last_error = None;
+        inner.stop_tx = Some(stop_tx);
+        #[cfg(unix)]
+        {
+            inner.socket_identity = Some(socket_identity);
+        }
+    }
+
     let task = tauri::async_runtime::spawn(async move {
         #[cfg(unix)]
-        let result = serve_unix(bound, app_for_task.clone(), stop_rx).await;
+        {
+            let tokio_listener = match tokio::net::UnixListener::from_std(bound.listener) {
+                Ok(listener) => listener,
+                Err(err) => {
+                    guard.finish(Err(err));
+                    return;
+                }
+            };
+            // Bind `guard` after `tokio_listener` so on abort/unwind `guard`
+            // drops first while the bound socket fd is still open.
+            let guard = guard;
+            let result = serve_unix(&tokio_listener, app_for_task.clone(), stop_rx).await;
+            guard.finish(result);
+            drop(tokio_listener);
+        }
         #[cfg(windows)]
-        let result = serve_windows(first_pipe, app_for_task.clone(), stop_rx).await;
-        let state = app_for_task.state::<AppState>();
-        let mut inner = lock(&state.ssh_agent.inner);
-        inner.running = false;
-        if let Err(err) = result {
-            inner.last_error = Some(err.to_string());
+        {
+            let result = serve_windows(first_pipe, app_for_task.clone(), stop_rx).await;
+            guard.finish(result);
         }
     });
 
     let mut inner = lock(&state.ssh_agent.inner);
-    inner.running = true;
-    inner.last_error = None;
-    inner.stop_tx = Some(stop_tx);
-    inner.listener_task = Some(task);
+    if inner.generation == generation && inner.running {
+        inner.listener_task = Some(task);
+    }
     Ok(())
 }
 
@@ -505,22 +639,26 @@ pub fn stop_listener<R: Runtime>(app: &AppHandle<R>) {
     stop_asking_for_attention(app);
 }
 
-#[cfg(unix)]
-struct UnlinkOnDrop(PathBuf);
-
-#[cfg(unix)]
-impl Drop for UnlinkOnDrop {
-    fn drop(&mut self) {
-        remove_own_socket(&self.0);
+async fn stop_listener_and_wait<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let task = state.ssh_agent.stop_returning_task();
+    if let Some(task) = task {
+        let _ = timeout(Duration::from_secs(1), task).await;
     }
+    let _ = app.emit("ssh-sign-request", Option::<SshSignAsked>::None);
+    stop_asking_for_attention(app);
 }
 
 #[cfg(unix)]
-fn remove_own_socket(path: &Path) {
+fn remove_matching_socket(path: &Path, expected: SocketIdentity) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let own = osm_browser_link::endpoint::own_user();
     if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_socket() && meta.uid() == own {
+        if meta.file_type().is_socket()
+            && meta.uid() == own
+            && meta.dev() == expected.dev
+            && meta.ino() == expected.ino
+        {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -529,7 +667,7 @@ fn remove_own_socket(path: &Path) {
 #[cfg(unix)]
 struct BoundUnix {
     listener: std::os::unix::net::UnixListener,
-    unlink: UnlinkOnDrop,
+    identity: SocketIdentity,
 }
 
 #[cfg(unix)]
@@ -585,28 +723,32 @@ fn bind_unix_socket(path: &Path) -> io::Result<BoundUnix> {
         suffix[0], suffix[1], suffix[2], suffix[3]
     ));
     let listener = std::os::unix::net::UnixListener::bind(&tmp)?;
-    if let Err(error) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-        .and_then(|()| std::fs::rename(&tmp, path))
-    {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    listener.set_nonblocking(true)?;
-    Ok(BoundUnix {
-        listener,
-        unlink: UnlinkOnDrop(path.to_owned()),
-    })
+    let identity = match std::fs::symlink_metadata(&tmp)
+        .map(|meta| SocketIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+        .and_then(|identity| {
+            listener.set_nonblocking(true)?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::rename(&tmp, path)?;
+            Ok(identity)
+        }) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    };
+    Ok(BoundUnix { listener, identity })
 }
 
 #[cfg(unix)]
 async fn serve_unix<R: Runtime>(
-    bound: BoundUnix,
+    listener: &tokio::net::UnixListener,
     app: AppHandle<R>,
     mut stop_rx: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let BoundUnix { listener, unlink } = bound;
-    let _unlink = unlink;
-    let listener = tokio::net::UnixListener::from_std(listener)?;
     let mut conns = JoinSet::new();
     let own = osm_browser_link::endpoint::own_user();
 
@@ -1041,11 +1183,14 @@ pub async fn set_ssh_agent_enabled<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<SshAgentStatus, CommandError> {
     settings::require_unlocked(&state).await?;
-    settings::set_ssh_agent_enabled_at(&state.settings_anchor(), enabled)?;
-    if enabled {
-        start_listener(&app)?;
-    } else {
-        stop_listener(&app);
+    {
+        let _toggle = state.ssh_agent.toggle_lock.lock().await;
+        settings::set_ssh_agent_enabled_at(&state.settings_anchor(), enabled)?;
+        if enabled {
+            start_listener(&app)?;
+        } else {
+            stop_listener_and_wait(&app).await;
+        }
     }
     Ok(build_status(&state).await)
 }
@@ -1235,6 +1380,78 @@ pub fn cancel_ssh_key_import(state: tauri::State<'_, AppState>) {
     state.ssh_agent.clear_pending_import();
 }
 
+fn read_bounded_from_reader(
+    reader: impl std::io::Read,
+    max_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, CommandError> {
+    use std::io::Read as _;
+
+    let max_u64 = max_bytes as u64;
+    let mut bytes = Zeroizing::new(Vec::new());
+    reader
+        .take(max_u64.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| CommandError {
+            code: "invalid_item",
+            message: "could not read that key file".into(),
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(CommandError {
+            code: "invalid_item",
+            message: "SSH private key file exceeds the 64 KiB limit".into(),
+        });
+    }
+    Ok(bytes)
+}
+
+fn read_ssh_key_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, CommandError> {
+    let max_u64 = max_bytes as u64;
+    let lmeta = std::fs::symlink_metadata(path).map_err(|_| CommandError {
+        code: "invalid_item",
+        message: "could not read that key file".into(),
+    })?;
+    if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+        return Err(CommandError {
+            code: "invalid_item",
+            message: "only regular files can be imported as SSH keys".into(),
+        });
+    }
+    let file = std::fs::File::open(path).map_err(|_| CommandError {
+        code: "invalid_item",
+        message: "could not read that key file".into(),
+    })?;
+    let fmeta = file.metadata().map_err(|_| CommandError {
+        code: "invalid_item",
+        message: "could not read that key file".into(),
+    })?;
+    if !fmeta.is_file() {
+        return Err(CommandError {
+            code: "invalid_item",
+            message: "only regular files can be imported as SSH keys".into(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (lmeta.dev(), lmeta.ino()) != (fmeta.dev(), fmeta.ino()) {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "key file changed while being opened".into(),
+            });
+        }
+    }
+    if fmeta.len() > max_u64 {
+        return Err(CommandError {
+            code: "invalid_item",
+            message: "SSH private key file exceeds the 64 KiB limit".into(),
+        });
+    }
+    read_bounded_from_reader(file, max_bytes)
+}
+
 async fn import_ssh_key_from_path<R: Runtime>(
     state: &AppState,
     app: &AppHandle<R>,
@@ -1243,26 +1460,7 @@ async fn import_ssh_key_from_path<R: Runtime>(
     path: &Path,
     comment_override: Option<&str>,
 ) -> Result<SshKeyImportResult, CommandError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|_| CommandError {
-        code: "invalid_item",
-        message: "could not read that key file".into(),
-    })?;
-    if !meta.file_type().is_file() {
-        return Err(CommandError {
-            code: "invalid_item",
-            message: "only regular files can be imported as SSH keys".into(),
-        });
-    }
-    if meta.len() > MAX_SSH_KEY_PEM_BYTES as u64 {
-        return Err(CommandError {
-            code: "invalid_item",
-            message: "SSH private key file exceeds the 64 KiB limit".into(),
-        });
-    }
-    let raw = Zeroizing::new(std::fs::read(path).map_err(|_| CommandError {
-        code: "invalid_item",
-        message: "could not read that key file".into(),
-    })?);
+    let raw = read_ssh_key_file_bounded(path, MAX_SSH_KEY_PEM_BYTES)?;
     let pem = Zeroizing::new(
         std::str::from_utf8(&raw)
             .map_err(|_| CommandError {
@@ -1608,5 +1806,312 @@ lL+6AiSve2pp4ki2dhsp6EsC7tGGhgwtb90=\n\
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn start_stop_restart_cycles_and_stale_guards_never_unlink_or_clobber_active_listener() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::Builder::new()
+            .prefix("osm-ssh-race")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let vault_path = dir.path().join("vault.sqlite3");
+        let (vault, _) = Vault::create(&vault_path, "ssh-race-test-pass").unwrap();
+
+        let state = AppState::for_single_slot_test(
+            Some(vault),
+            vault_path.clone(),
+            network::Network::open(&vault_path, Arc::new(osm_vault_peer::NoKeystore)).unwrap(),
+            crate::browser::Browser::open(&vault_path),
+            crate::rows_seen::Checkpoint::new(
+                Arc::new(crate::rows_seen::MemoryRowsSeen::default()),
+            ),
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        );
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle().clone();
+        let sock_path = handle
+            .state::<AppState>()
+            .ssh_agent
+            .socket_path()
+            .to_owned();
+
+        // 1) Concurrent `start_listener` calls serialize cleanly without double-binding.
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            let b = barrier.clone();
+            let h = handle.clone();
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                start_listener(&h)
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap().unwrap();
+        }
+        assert_eq!(
+            handle.state::<AppState>().ssh_agent.snapshot_running(),
+            (true, None)
+        );
+        let first_meta = std::fs::symlink_metadata(&sock_path).unwrap();
+        let first_id = SocketIdentity {
+            dev: first_meta.dev(),
+            ino: first_meta.ino(),
+        };
+        let first_gen = lock(&handle.state::<AppState>().ssh_agent.inner).generation;
+
+        // 2) Rapid stop + immediate restart cycles (without awaiting aborted old tasks):
+        // old listener aborts/exits must never reset `running = false` or unlink the new socket.
+        for _ in 0..25 {
+            stop_listener(&handle);
+            start_listener(&handle).unwrap();
+        }
+
+        // Let every aborted predecessor task unwind and drop completely.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        assert_eq!(
+            handle.state::<AppState>().ssh_agent.snapshot_running(),
+            (true, None)
+        );
+        let active_meta = std::fs::symlink_metadata(&sock_path).unwrap();
+        let active_id = SocketIdentity {
+            dev: active_meta.dev(),
+            ino: active_meta.ino(),
+        };
+        let active_gen = lock(&handle.state::<AppState>().ssh_agent.inner).generation;
+        assert!(active_gen > first_gen);
+
+        // 3) Deterministic stale-generation guard simulation:
+        //    - stale `finish(Err(...))` from an older generation must NOT clobber `running` or `last_error`
+        //    - stale `Drop` from an older generation (even if OS inode matched!) must NOT unlink the active socket
+        let stale_finish_guard = ListenerGuard {
+            inner: Arc::clone(&handle.state::<AppState>().ssh_agent.inner),
+            generation: first_gen,
+            socket_path: sock_path.clone(),
+            socket_identity: first_id,
+            completed: false,
+        };
+        stale_finish_guard.finish(Err(io::Error::other("stale listener exited")));
+
+        let stale_drop_guard = ListenerGuard {
+            inner: Arc::clone(&handle.state::<AppState>().ssh_agent.inner),
+            generation: first_gen,
+            socket_path: sock_path.clone(),
+            socket_identity: active_id,
+            completed: false,
+        };
+        drop(stale_drop_guard);
+
+        assert_eq!(
+            handle.state::<AppState>().ssh_agent.snapshot_running(),
+            (true, None)
+        );
+        let still_meta = std::fs::symlink_metadata(&sock_path).unwrap();
+        assert_eq!(
+            (still_meta.dev(), still_meta.ino()),
+            (active_id.dev, active_id.ino)
+        );
+
+        // Active listener must still accept live SSH agent requests.
+        let mut client = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
+        let reply = send_agent_frame(&mut client, &[SSH_AGENTC_REQUEST_IDENTITIES]).await;
+        assert_eq!(reply[0], SSH_AGENT_IDENTITIES_ANSWER);
+
+        // 4) Concurrent start/stop calls converge cleanly and never leave a live socket after stop.
+        let stop_barrier = Arc::new(std::sync::Barrier::new(2));
+        let sb1 = stop_barrier.clone();
+        let h1 = handle.clone();
+        let t_start = std::thread::spawn(move || {
+            sb1.wait();
+            for _ in 0..10 {
+                let _ = start_listener(&h1);
+            }
+        });
+        let sb2 = stop_barrier.clone();
+        let h2 = handle.clone();
+        let t_stop = std::thread::spawn(move || {
+            sb2.wait();
+            for _ in 0..10 {
+                stop_listener(&h2);
+            }
+        });
+        t_start.join().unwrap();
+        t_stop.join().unwrap();
+
+        // Final stop cleanly tears down and unlinks the socket.
+        stop_listener(&handle);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(
+            handle.state::<AppState>().ssh_agent.snapshot_running(),
+            (false, None)
+        );
+        assert!(!sock_path.exists());
+
+        // 5) Concurrent `set_ssh_agent_enabled` toggles serialize settings + listener state.
+        let toggle_barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let tb1 = toggle_barrier.clone();
+        let h_on = handle.clone();
+        let t_on = tokio::spawn(async move {
+            tb1.wait().await;
+            set_ssh_agent_enabled(true, h_on.state(), h_on.clone()).await
+        });
+        let tb2 = toggle_barrier.clone();
+        let h_off = handle.clone();
+        let t_off = tokio::spawn(async move {
+            tb2.wait().await;
+            set_ssh_agent_enabled(false, h_off.state(), h_off.clone()).await
+        });
+        let (r_on, r_off) = tokio::join!(t_on, t_off);
+        r_on.unwrap().unwrap();
+        r_off.unwrap().unwrap();
+        let final_status = ssh_agent_status(handle.state()).await.unwrap();
+        assert_eq!(final_status.enabled, final_status.running);
+        assert_eq!(sock_path.exists(), final_status.running);
+        if final_status.running {
+            stop_listener(&handle);
+            assert!(!sock_path.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn import_ssh_key_from_path_rejects_symlinks_non_regular_files_and_oversized_reads() {
+        const TEST_UNENCRYPTED_ED25519_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
+MC4CAQAwBQYDK2VwBCIEIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC\n\
+-----END PRIVATE KEY-----\n";
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.sqlite3");
+        let (mut vault, _) = Vault::create(&vault_path, "ssh-import-toctou-pass").unwrap();
+        let mut item = Item::new("SSH Host");
+        item.kind = ItemKind::SecureNote;
+        let saved_item = vault.put(item).unwrap();
+
+        let state = AppState::for_single_slot_test(
+            Some(vault),
+            vault_path.clone(),
+            network::Network::open(&vault_path, Arc::new(osm_vault_peer::NoKeystore)).unwrap(),
+            crate::browser::Browser::open(&vault_path),
+            crate::rows_seen::Checkpoint::new(
+                Arc::new(crate::rows_seen::MemoryRowsSeen::default()),
+            ),
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        );
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle().clone();
+        let app_state = handle.state::<AppState>();
+
+        // Write a real valid unencrypted PKCS#8 Ed25519 private key PEM file.
+        let expected = SshKey::import_private_key_pem(
+            TEST_UNENCRYPTED_ED25519_PEM,
+            Some("regular@host"),
+            1_765_000_000,
+        )
+        .unwrap();
+        let regular_path = dir.path().join("id_ed25519");
+        std::fs::write(&regular_path, TEST_UNENCRYPTED_ED25519_PEM).unwrap();
+
+        // 1) Symlink pointing to a valid key file must be rejected.
+        let symlink_path = dir.path().join("id_ed25519_link");
+        std::os::unix::fs::symlink(&regular_path, &symlink_path).unwrap();
+        let symlink_err = import_ssh_key_from_path(
+            &app_state,
+            &handle,
+            &saved_item.item_id,
+            &saved_item.revision,
+            &symlink_path,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(symlink_err.code, "invalid_item");
+        assert!(symlink_err.message.contains("regular files"));
+
+        // 2) Directory path must be rejected.
+        let dir_err = import_ssh_key_from_path(
+            &app_state,
+            &handle,
+            &saved_item.item_id,
+            &saved_item.revision,
+            dir.path(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dir_err.code, "invalid_item");
+        assert!(dir_err.message.contains("regular files"));
+
+        // 3) Regular file exceeding MAX_SSH_KEY_PEM_BYTES by 1 byte must be rejected.
+        let oversized_path = dir.path().join("oversized.pem");
+        std::fs::write(&oversized_path, vec![b'A'; MAX_SSH_KEY_PEM_BYTES + 1]).unwrap();
+        let size_err = import_ssh_key_from_path(
+            &app_state,
+            &handle,
+            &saved_item.item_id,
+            &saved_item.revision,
+            &oversized_path,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(size_err.code, "invalid_item");
+        assert!(size_err.message.contains("64 KiB"));
+
+        // None of the rejected imports should have mutated the vault item.
+        {
+            let slot = app_state.active_slot();
+            let guard = slot.vault.lock().await;
+            let stored = guard
+                .as_ref()
+                .unwrap()
+                .get(&saved_item.item_id)
+                .unwrap()
+                .item;
+            assert!(stored.ssh_key.is_none());
+        }
+
+        // 4) Open-fd bounded reader (`take(MAX + 1)`) rejects infinite/growing streams
+        //    without unbounded allocation and accepts the exact limit boundary.
+        let infinite_err =
+            read_bounded_from_reader(std::io::repeat(b'X'), MAX_SSH_KEY_PEM_BYTES).unwrap_err();
+        assert_eq!(infinite_err.code, "invalid_item");
+        assert!(infinite_err.message.contains("64 KiB"));
+
+        let exact_buf = vec![b'Y'; MAX_SSH_KEY_PEM_BYTES];
+        let exact_ok =
+            read_bounded_from_reader(exact_buf.as_slice(), MAX_SSH_KEY_PEM_BYTES).unwrap();
+        assert_eq!(exact_ok.len(), MAX_SSH_KEY_PEM_BYTES);
+
+        let over_by_one = vec![b'Y'; MAX_SSH_KEY_PEM_BYTES + 1];
+        assert!(read_bounded_from_reader(over_by_one.as_slice(), MAX_SSH_KEY_PEM_BYTES).is_err());
+
+        // 5) Genuine regular key file still imports cleanly.
+        let imported = import_ssh_key_from_path(
+            &app_state,
+            &handle,
+            &saved_item.item_id,
+            &saved_item.revision,
+            &regular_path,
+            Some("regular@host"),
+        )
+        .await
+        .unwrap();
+        match imported {
+            SshKeyImportResult::Imported { ssh_key, .. } => {
+                assert_eq!(ssh_key.fingerprint, expected.summary().fingerprint);
+            }
+            SshKeyImportResult::NeedsPassphrase { .. } => panic!("expected direct import"),
+        }
     }
 }

@@ -374,54 +374,86 @@ pub async fn remove_vault_slot<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Vec<VaultSlotSummary>, CommandError> {
-    let (slot, was_active) = {
-        let ws = state.workspaces.read().unwrap_or_else(|e| e.into_inner());
-        if ws.registry.slots().len() <= 1 {
+    let (slot, was_active, new_active) = {
+        let mut ws = state.workspaces.write().unwrap_or_else(|e| e.into_inner());
+        if ws.registry.slots().len() <= 1 || ws.slots.len() <= 1 {
             return Err(CommandError {
                 code: "invalid_item",
                 message: "cannot remove the last remaining vault".into(),
             });
         }
-        (ws.get(&slot_id)?, ws.active_slot_id == slot_id)
+        // Validate slot presence before mutating `vaults.json`.
+        let _ = ws.get(&slot_id)?;
+        let was_active = ws.active_slot_id == slot_id;
+        // Persist `vaults.json` first; `VaultRegistry::remove_slot` rolls back
+        // its own in-memory list if saving fails, leaving `ws.slots` and
+        // `ws.active_slot_id` untouched on error.
+        ws.registry.remove_slot(&slot_id)?;
+        let slot = ws.slots.remove(&slot_id).ok_or_else(|| CommandError {
+            code: "not_found",
+            message: "vault slot not found".into(),
+        })?;
+        if was_active {
+            ws.active_slot_id = ws.registry.default_or_first_slot_id().to_owned();
+        }
+        let new_active = ws.active();
+        (slot, was_active, new_active)
     };
 
-    // Shut down networking and close all handles before touching disk.
+    // The slot is now atomically detached from `Workspaces`; tear down all
+    // runtime handles and close the SQLite vault before archiving or deleting
+    // its on-disk files.
     state.ssh_agent.clear_slot(&slot_id);
     slot.lock_state().await;
     slot.network.shutdown().await;
-    *slot.vault.lock().await = None;
-    slot.biometric.disable(&slot.path);
-
-    let new_active = {
-        let mut ws = state.workspaces.write().unwrap_or_else(|e| e.into_inner());
-        ws.registry.remove_slot(&slot_id)?;
-        ws.slots.remove(&slot_id);
-        if ws.active_slot_id == slot_id {
-            ws.active_slot_id = ws.registry.default_or_first_slot_id().to_owned();
-        }
-        ws.active()
+    let archive_parent = if keep_archive {
+        let archive_slot = state
+            .slot(&new_active.slot_id)
+            .unwrap_or_else(|_| state.active_slot());
+        Some(
+            archive_slot
+                .path
+                .parent()
+                .unwrap_or(state.data_dir())
+                .to_path_buf(),
+        )
+    } else {
+        None
     };
+    {
+        let mut vault = slot.vault.lock().await;
+        if let Some(inner) = vault.as_mut() {
+            inner.lock();
+        }
+        *vault = None;
+        slot.biometric.disable(&slot.path);
 
-    if keep_archive && slot.path.symlink_metadata().is_ok() {
-        let archive_parent = new_active.path.parent().unwrap_or(state.data_dir());
-        let _ = network::archive_slot_into(&slot.path, archive_parent);
-    }
-    if slot_id == DEFAULT_SLOT_ID {
-        // Never remove `<data_dir>` itself: it owns `vaults.json`, `settings.json`,
-        // `browser-link`, `archives`, and `vaults/`.
-        let _ = network::remove_slot_files(&slot.path);
-    } else if let Some(slot_dir) = slot.path.parent() {
-        if std::fs::symlink_metadata(slot_dir)
-            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
-        {
-            let _ = std::fs::remove_dir_all(slot_dir);
+        if let Some(archive_parent) = archive_parent.as_deref() {
+            if slot.path.symlink_metadata().is_ok() {
+                let _ = network::archive_slot_into(&slot.path, archive_parent);
+            }
+        }
+        if slot_id == DEFAULT_SLOT_ID {
+            // Never remove `<data_dir>` itself: it owns `vaults.json`, `settings.json`,
+            // `browser-link`, `archives`, and `vaults/`.
+            let _ = network::remove_slot_files(&slot.path);
+        } else if let Some(slot_dir) = slot.path.parent() {
+            if std::fs::symlink_metadata(slot_dir)
+                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+            {
+                let _ = std::fs::remove_dir_all(slot_dir);
+            }
         }
     }
+    state.ssh_agent.clear_slot(&slot_id);
 
     emit_workspaces_changed(&app);
     if was_active {
+        let current_active = state
+            .slot(&new_active.slot_id)
+            .unwrap_or_else(|_| state.active_slot());
         let _ = app.emit("vault-changed", ());
-        let _ = app.emit("sync-status", new_active.network.status_snapshot());
+        let _ = app.emit("sync-status", current_active.network.status_snapshot());
     }
     Ok(slot_summaries(&state).await)
 }
@@ -563,11 +595,13 @@ mod tests {
     use super::*;
     use tauri::Manager as _;
 
-    fn multi_slot_app(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
+    fn multi_slot_app_with_biometric(
+        dir: &Path,
+        biometric: biometric::BiometricUnlock,
+    ) -> tauri::App<tauri::test::MockRuntime> {
         let keystore: Arc<dyn Keystore> = Arc::new(osm_vault_peer::NoKeystore);
         let rows_seen_store: Arc<dyn rows_seen::RowsSeen> =
             Arc::new(rows_seen::MemoryRowsSeen::default());
-        let biometric = biometric::BiometricUnlock::disabled_for_tests();
         let workspaces =
             Workspaces::load(dir, keystore.clone(), rows_seen_store.clone(), &biometric).unwrap();
         let anchor = dir.join(osm_vault_core::VAULT_FILE_NAME);
@@ -584,6 +618,10 @@ mod tests {
             })
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap()
+    }
+
+    fn multi_slot_app(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
+        multi_slot_app_with_biometric(dir, biometric::BiometricUnlock::disabled_for_tests())
     }
 
     #[tokio::test]
@@ -791,6 +829,235 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(last_err.code, "invalid_item");
+
+        network::close_all(&handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_remove_vault_slot_on_last_two_slots_preserves_surviving_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let bio_store = Arc::new(biometric::tests::MemoryBiometricStore::default());
+        let bio_auth = Arc::new(biometric::tests::FakeBiometricAuth::new(
+            osm_desktop_session::BiometricKind::TouchId,
+            osm_desktop_session::BiometricOutcome::Verified {
+                domain_state: Some(b"touch-id-v1".to_vec()),
+            },
+        ));
+        let biometric = biometric::BiometricUnlock::with_backends(bio_store.clone(), bio_auth);
+        let app = multi_slot_app_with_biometric(dir.path(), biometric);
+        let handle = app.handle().clone();
+        let state = app.state::<AppState>();
+
+        // Configure Personal (default) slot with a secret item and biometric unlock.
+        crate::create_vault("personal-pass-1234".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        let personal_item_id = {
+            let slot = state.slot(DEFAULT_SLOT_ID).unwrap();
+            let mut guard = slot.vault.lock().await;
+            let mut item = osm_vault_core::Item::new("Personal Secret");
+            item.password = "personal-only-secret".into();
+            guard.as_mut().unwrap().put(item).unwrap().item_id
+        };
+        let personal_bio =
+            biometric::enable_biometric_unlock("personal-pass-1234".into(), state.clone())
+                .await
+                .unwrap();
+        assert!(personal_bio.enabled);
+
+        // Create and configure Work slot with a secret item and biometric unlock.
+        let work = create_vault_slot(
+            "Work".into(),
+            Some("emerald".into()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        crate::create_vault("work-pass-5678".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        let work_item_id = {
+            let slot = state.slot(&work.slot_id).unwrap();
+            let mut guard = slot.vault.lock().await;
+            let mut item = osm_vault_core::Item::new("Work Secret");
+            item.password = "work-only-secret".into();
+            guard.as_mut().unwrap().put(item).unwrap().item_id
+        };
+        let work_bio = biometric::enable_biometric_unlock("work-pass-5678".into(), state.clone())
+            .await
+            .unwrap();
+        assert!(work_bio.enabled);
+        assert_eq!(bio_store.len(), 2);
+
+        // Fire two concurrent `remove_vault_slot` calls targeting the last two slots.
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let b1 = barrier.clone();
+        let h1 = handle.clone();
+        let task_default = tokio::spawn(async move {
+            b1.wait().await;
+            let s = h1.state::<AppState>();
+            remove_vault_slot(DEFAULT_SLOT_ID.into(), false, s, h1.clone()).await
+        });
+        let b2 = barrier.clone();
+        let h2 = handle.clone();
+        let work_id_for_task = work.slot_id.clone();
+        let task_work = tokio::spawn(async move {
+            b2.wait().await;
+            let s = h2.state::<AppState>();
+            remove_vault_slot(work_id_for_task, false, s, h2.clone()).await
+        });
+
+        let (res_default, res_work) = tokio::join!(task_default, task_work);
+        let res_default = res_default.unwrap();
+        let res_work = res_work.unwrap();
+
+        let (survivor_id, expected_item_id, expected_password) = match (res_default, res_work) {
+            (Ok(remaining), Err(err)) => {
+                assert_eq!(err.code, "invalid_item");
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(remaining[0].slot_id, work.slot_id);
+                (work.slot_id.clone(), work_item_id, "work-only-secret")
+            }
+            (Err(err), Ok(remaining)) => {
+                assert_eq!(err.code, "invalid_item");
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(remaining[0].slot_id, DEFAULT_SLOT_ID);
+                (
+                    DEFAULT_SLOT_ID.to_owned(),
+                    personal_item_id,
+                    "personal-only-secret",
+                )
+            }
+            (Ok(_), Ok(_)) => panic!("both concurrent removals of the last two slots succeeded"),
+            (Err(e1), Err(e2)) => {
+                panic!("both concurrent removals failed unexpectedly: {e1:?}, {e2:?}")
+            }
+        };
+
+        // The surviving slot must remain registered on disk, unlocked, readable, and active.
+        let summaries = list_vault_slots(state.clone()).await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].slot_id, survivor_id);
+        assert_eq!(summaries[0].status, "unlocked");
+        assert_eq!(summaries[0].item_count, Some(1));
+        assert!(summaries[0].active);
+
+        let persisted = VaultRegistry::load(dir.path()).unwrap();
+        assert_eq!(persisted.slots().len(), 1);
+        assert_eq!(persisted.slots()[0].slot_id, survivor_id);
+
+        let survivor_slot = state.slot(&survivor_id).unwrap();
+        {
+            let guard = survivor_slot.vault.lock().await;
+            let vault = guard
+                .as_ref()
+                .expect("surviving slot vault handle must remain intact");
+            assert!(vault.is_unlocked());
+            let stored = vault.get(&expected_item_id).unwrap().item;
+            assert_eq!(stored.password, expected_password);
+        }
+        assert!(
+            Vault::open(&survivor_slot.path).is_ok(),
+            "surviving slot vault file must remain openable on disk"
+        );
+
+        // The removed slot's biometric entry is gone, while the surviving slot's
+        // biometric registration remains completely intact and functional.
+        assert_eq!(bio_store.len(), 1);
+        let bio_status = biometric::biometric_unlock_status(state.clone())
+            .await
+            .unwrap();
+        assert!(bio_status.enabled);
+        lock_vault_slot(survivor_id.clone(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        biometric::unlock_with_biometrics(state.clone(), handle.clone())
+            .await
+            .unwrap();
+        {
+            let guard = survivor_slot.vault.lock().await;
+            assert!(guard.as_ref().is_some_and(Vault::is_unlocked));
+        }
+
+        network::close_all(&handle).await;
+    }
+
+    #[tokio::test]
+    async fn remove_vault_slot_detaches_atomically_before_teardown_and_rejects_in_flight_races() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = multi_slot_app(dir.path());
+        let handle = app.handle().clone();
+        let state = app.state::<AppState>();
+
+        crate::create_vault("personal-pass-1234".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        let work = create_vault_slot(
+            "Work".into(),
+            Some("amber".into()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        crate::create_vault("work-pass-5678".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+
+        // Hold the Work slot's vault mutex so `remove_vault_slot(work)` pauses inside
+        // async teardown right after atomically detaching the slot from `Workspaces`.
+        let work_slot = state.slot(&work.slot_id).unwrap();
+        let held_vault_guard = work_slot.vault.lock().await;
+
+        let h_remove = handle.clone();
+        let work_id = work.slot_id.clone();
+        let remove_task = tokio::spawn(async move {
+            let s = h_remove.state::<AppState>();
+            remove_vault_slot(work_id, false, s, h_remove.clone()).await
+        });
+
+        // Wait until `remove_vault_slot` has detached `work` and is waiting on `work_slot.vault`.
+        for _ in 0..100 {
+            if state.slot(&work.slot_id).is_err() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(state.slot(&work.slot_id).is_err());
+
+        // While teardown of `work` is still in flight, concurrent operations targeting
+        // `work` must fail with `not_found`, and removing the last surviving slot must
+        // fail immediately without touching `DEFAULT_SLOT_ID`.
+        let sel_err = select_vault_slot(work.slot_id.clone(), state.clone(), handle.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(sel_err.code, "not_found");
+
+        let ren_err = rename_vault_slot(
+            work.slot_id.clone(),
+            "Renamed".into(),
+            None,
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(ren_err.code, "not_found");
+
+        let last_err =
+            remove_vault_slot(DEFAULT_SLOT_ID.into(), false, state.clone(), handle.clone())
+                .await
+                .unwrap_err();
+        assert_eq!(last_err.code, "invalid_item");
+
+        // Release the vault lock so `remove_vault_slot(work)` finishes teardown cleanly.
+        drop(held_vault_guard);
+        let remaining = remove_task.await.unwrap().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].slot_id, DEFAULT_SLOT_ID);
+        assert_eq!(remaining[0].status, "unlocked");
+        assert!(!dir.path().join("vaults").join(&work.slot_id).exists());
 
         network::close_all(&handle).await;
     }

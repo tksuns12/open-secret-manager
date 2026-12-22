@@ -21,7 +21,7 @@ use osm_vault_core::{
     VaultSshKey, VAULT_FILE_NAME,
 };
 use serde::Serialize;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Upper bound on bytes read for a single password or recovery key line.
 const MAX_SECRET_LINE_BYTES: u64 = 4096;
@@ -88,10 +88,86 @@ impl Drop for LockedOnDrop {
     }
 }
 
-/// Restores terminal echo on drop when prompting interactively on Unix.
+/// Signal-immune Unix watchdog process that restores TTY echo if `osm-cli`
+/// terminates abruptly (e.g. `SIGINT`/Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGKILL`)
+/// before [`EchoGuard::drop`] can run. No secret bytes ever pass through this
+/// process: it only waits for `"ok\n"` (normal disarm) or EOF (abrupt exit).
+#[cfg(unix)]
+struct EchoWatchdog {
+    child: std::process::Child,
+}
+
+#[cfg(unix)]
+impl EchoWatchdog {
+    const SCRIPT: &'static str = "\
+trap '' INT TERM HUP QUIT TTOU
+have_fd3=0
+if ( : <\"$3\" ) 2>/dev/null; then
+  exec 3<\"$3\"
+  have_fd3=1
+fi
+printf 'r\\n'
+IFS= read -r done_flag
+if [ \"$done_flag\" != \"ok\" ]; then
+  if [ \"$have_fd3\" = \"1\" ]; then
+    \"$1\" \"$2\" <&3 2>/dev/null || \"$1\" echo <&3 2>/dev/null
+  else
+    \"$1\" \"$2\" <\"$3\" 2>/dev/null || \"$1\" echo <\"$3\" 2>/dev/null
+  fi
+fi
+";
+
+    fn spawn(stty_path: &Path, restore_mode: &str, tty_path: &Path) -> Option<Self> {
+        let sh_path = Path::new("/bin/sh");
+        if !sh_path.is_file() {
+            return None;
+        }
+        let mut child = std::process::Command::new(sh_path)
+            .arg("-c")
+            .arg(Self::SCRIPT)
+            .arg("osm-cli-tty-guard")
+            .arg(stty_path)
+            .arg(restore_mode)
+            .arg(tty_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+
+        // Wait until the watchdog has installed `trap '' INT TERM HUP QUIT TTOU`
+        // and opened the controlling terminal before we disable echo.
+        let ready = if let Some(mut stdout) = child.stdout.take() {
+            let mut marker = [0u8; 2];
+            stdout.read_exact(&mut marker).is_ok() && marker == *b"r\n"
+        } else {
+            false
+        };
+        if !ready {
+            drop(child.stdin.take());
+            let _ = child.wait();
+            return None;
+        }
+        Some(Self { child })
+    }
+
+    /// Tells the watchdog that [`EchoGuard`] restored echo normally and reaps it.
+    fn disarm(mut self) {
+        if let Some(mut stdin) = self.child.stdin.take() {
+            let _ = stdin.write_all(b"ok\n");
+            let _ = stdin.flush();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// Restores terminal echo on drop (and via [`EchoWatchdog`] on `SIGINT`,
+/// `SIGTERM`, `SIGHUP`, `SIGQUIT`, or crash) when prompting interactively on Unix.
 #[cfg(unix)]
 struct EchoGuard {
     stty_path: &'static Path,
+    saved_mode: Option<String>,
+    watchdog: Option<EchoWatchdog>,
     active: bool,
 }
 
@@ -109,24 +185,47 @@ impl EchoGuard {
         ))
     }
 
+    fn save_mode(stty_path: &Path) -> Option<String> {
+        let output = std::process::Command::new(stty_path)
+            .arg("-g")
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let mode = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        if mode.is_empty() || mode.starts_with('-') || mode.contains('\0') {
+            return None;
+        }
+        Some(mode)
+    }
+
     fn disable() -> Result<Self, CliError> {
         let stty_path = Self::find_stty()?;
+        let saved_mode = Self::save_mode(stty_path);
+        let restore_arg = saved_mode.as_deref().unwrap_or("echo");
+        let watchdog = EchoWatchdog::spawn(stty_path, restore_arg, Path::new("/dev/tty"));
+
         let status = std::process::Command::new(stty_path)
             .arg("-echo")
             .stdin(std::process::Stdio::inherit())
-            .status()
-            .map_err(|_| {
-                CliError::failure(
-                    "failed to disable terminal echo; pass --password-stdin or --recovery-key-stdin instead",
-                )
-            })?;
-        if !status.success() {
+            .status();
+        let ok = status.is_ok_and(|s| s.success());
+        if !ok {
+            if let Some(watchdog) = watchdog {
+                watchdog.disarm();
+            }
             return Err(CliError::failure(
                 "could not disable terminal echo; pass --password-stdin or --recovery-key-stdin instead",
             ));
         }
         Ok(Self {
             stty_path,
+            saved_mode,
+            watchdog,
             active: true,
         })
     }
@@ -136,20 +235,37 @@ impl EchoGuard {
 impl Drop for EchoGuard {
     fn drop(&mut self) {
         if self.active {
-            let _ = std::process::Command::new(self.stty_path)
-                .arg("echo")
+            let restore_arg = self.saved_mode.as_deref().unwrap_or("echo");
+            let restored = std::process::Command::new(self.stty_path)
+                .arg(restore_arg)
                 .stdin(std::process::Stdio::inherit())
-                .status();
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !restored && restore_arg != "echo" {
+                let _ = std::process::Command::new(self.stty_path)
+                    .arg("echo")
+                    .stdin(std::process::Stdio::inherit())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.disarm();
         }
     }
 }
 
 fn read_bounded_line(reader: &mut dyn Read) -> Result<Zeroizing<String>, CliError> {
     let mut limited = reader.take(MAX_SECRET_LINE_BYTES + 1);
-    let mut buf = Zeroizing::new(Vec::new());
-    let mut byte = [0u8; 1];
+    // Pre-allocate full capacity so `buf.push` never reallocates and frees
+    // unzeroized prefixes of the password or recovery key.
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_SECRET_LINE_BYTES as usize));
+    let mut byte = Zeroizing::new([0u8; 1]);
     loop {
-        match limited.read(&mut byte) {
+        match limited.read(&mut *byte) {
             Ok(0) => break,
             Ok(_) => {
                 if buf.len() as u64 >= MAX_SECRET_LINE_BYTES {
@@ -174,8 +290,11 @@ fn read_bounded_line(reader: &mut dyn Read) -> Result<Zeroizing<String>, CliErro
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    let text = String::from_utf8(std::mem::take(&mut *buf))
-        .map_err(|_| CliError::usage("secret input must be valid UTF-8"))?;
+    let text = String::from_utf8(std::mem::take(&mut *buf)).map_err(|err| {
+        let mut bytes = err.into_bytes();
+        bytes.zeroize();
+        CliError::usage("secret input must be valid UTF-8")
+    })?;
     let secret = Zeroizing::new(text);
     if secret.trim().is_empty() {
         return Err(CliError::usage("secret input cannot be empty"));
@@ -1024,10 +1143,61 @@ mod tests {
         let mut input: &[u8] = b"my-strong-password\r\nsecond-line\n";
         let secret = read_bounded_line(&mut input).unwrap();
         assert_eq!(secret.as_str(), "my-strong-password");
+        assert_eq!(secret.capacity(), MAX_SECRET_LINE_BYTES as usize);
+
+        // Exact max-length input succeeds without reallocating beyond the bound.
+        let exact = vec![b'x'; MAX_SECRET_LINE_BYTES as usize];
+        let mut exact_slice = exact.as_slice();
+        let exact_secret = read_bounded_line(&mut exact_slice).unwrap();
+        assert_eq!(exact_secret.len(), MAX_SECRET_LINE_BYTES as usize);
+        assert_eq!(exact_secret.capacity(), MAX_SECRET_LINE_BYTES as usize);
 
         let huge = vec![b'a'; (MAX_SECRET_LINE_BYTES + 10) as usize];
         let mut slice = huge.as_slice();
         let err = read_bounded_line(&mut slice).unwrap_err();
         assert_eq!(err.code, ExitCode::Usage);
+
+        // Invalid UTF-8 is rejected (zeroizing the raw secret bytes on error).
+        let mut bad_utf8: &[u8] = &[b'p', b'w', 0xff, 0xfe, b'\n'];
+        let err = read_bounded_line(&mut bad_utf8).unwrap_err();
+        assert_eq!(err.code, ExitCode::Usage);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn echo_watchdog_restores_on_unclean_eof_and_skips_on_normal_disarm() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("restored.log");
+        let fake_stty = dir.path().join("fake-stty");
+        std::fs::write(
+            &fake_stty,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n",
+                log_path.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_stty, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Normal disarm writes "ok\n" and exits without invoking stty restore.
+        let normal = EchoWatchdog::spawn(&fake_stty, "saved-mode-1", Path::new("/dev/null"))
+            .expect("watchdog should spawn on Unix");
+        normal.disarm();
+        assert!(
+            !log_path.exists(),
+            "disarmed watchdog must not run duplicate stty restore"
+        );
+
+        // Dropping stdin without "ok\n" mirrors kernel fd teardown on SIGINT/SIGTERM/SIGKILL.
+        let mut interrupted =
+            EchoWatchdog::spawn(&fake_stty, "saved-mode-2", Path::new("/dev/null"))
+                .expect("watchdog should spawn on Unix");
+        drop(interrupted.child.stdin.take());
+        let status = interrupted.child.wait().unwrap();
+        assert!(status.success());
+        let logged = std::fs::read_to_string(&log_path).unwrap();
+        assert_eq!(logged.trim(), "saved-mode-2");
     }
 }

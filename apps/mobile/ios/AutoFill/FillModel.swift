@@ -15,6 +15,7 @@ struct Saving {
 /// or declined.
 struct PendingPasswordVerification {
     let title: String
+    let slotId: String
     let onVerified: () async -> Void
 }
 
@@ -130,8 +131,11 @@ final class FillModel: ObservableObject {
     private var askedAtOnce = false
     /// A face or a finger is being asked for: a second ask would cancel it.
     private var asking = false
-    /// Monotonic uptime when the owner explicitly unlocked inside this request.
+    /// Monotonic uptime and vault slot ID when the owner explicitly unlocked
+    /// inside this request. Scoped to that exact slot so unlocking Vault A can
+    /// never satisfy UV=1 for Vault B.
     private var unlockedInRequestAt: TimeInterval?
+    private var unlockedInRequestSlotId: String?
     private let onFill: (FillCredentials) -> Void
     private let onCode: (String) -> Void
     private let onSaved: () -> Void
@@ -308,21 +312,24 @@ final class FillModel: ObservableObject {
     }
 
     func unlock(password: String, keepForBiometrics: Bool) {
+        let unlockingSlotId = activeSlotId
         Task {
             if keepForBiometrics {
-                guard var wrappingKey = await call(L("Unlocking…"), { device -> Data in
+                guard var wrappingKey = await call(L("Unlocking…"), slotId: unlockingSlotId, { device -> Data in
                     let key = try device.unlockForBiometric(password: password)
                     EarlierAppLogins.move(into: device)
                     return key
                 }) else { return }
                 unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
-                _ = biometric.keepWrappingKey(&wrappingKey)
+                unlockedInRequestSlotId = unlockingSlotId
+                _ = BiometricUnlock(slotId: unlockingSlotId).keepWrappingKey(&wrappingKey)
             } else {
-                guard await call(L("Unlocking…"), { device -> Void in
+                guard await call(L("Unlocking…"), slotId: unlockingSlotId, { device -> Void in
                     try device.unlock(password: password)
                     EarlierAppLogins.move(into: device)
                 }) != nil else { return }
                 unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                unlockedInRequestSlotId = unlockingSlotId
             }
             await listOffered()
         }
@@ -339,8 +346,9 @@ final class FillModel: ObservableObject {
     func unlockWithBiometrics() {
         guard !asking else { return }
         asking = true
+        let unlockingSlotId = activeSlotId
         Task {
-            let biometric = biometric
+            let biometric = BiometricUnlock(slotId: unlockingSlotId)
             let reason: String
             if let create = passkeyCreate {
                 reason = L("Unlock the vault to save a passkey for %@", create.rpId)
@@ -378,7 +386,7 @@ final class FillModel: ObservableObject {
                 busy = L("Unlocking…")
                 var unlocked = false
                 do {
-                    try await runRaw { device in
+                    try await runRaw(slotId: unlockingSlotId) { device in
                         var key = keyBox.take()
                         defer { BiometricUnlock.zero(&key) }
                         try device.unlockWithKey(wrappingKey: key)
@@ -396,14 +404,16 @@ final class FillModel: ObservableObject {
                 busy = nil
                 guard unlocked else { return }
                 unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                unlockedInRequestSlotId = unlockingSlotId
                 await listOffered()
             } else if let kept = legacyPassword {
-                guard var upgradedKey = await call(L("Unlocking…"), { device -> Data in
+                guard var upgradedKey = await call(L("Unlocking…"), slotId: unlockingSlotId, { device -> Data in
                     let key = try device.unlockForBiometric(password: kept)
                     EarlierAppLogins.move(into: device)
                     return key
                 }) else { return }
                 unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                unlockedInRequestSlotId = unlockingSlotId
                 _ = biometric.keepWrappingKey(&upgradedKey)
                 await listOffered()
             }
@@ -537,25 +547,29 @@ final class FillModel: ObservableObject {
     }
 
     /// Consumes a fresh unlock completed inside this request once for passkey
-    /// user verification.
-    private func consumeFreshUnlock() -> Bool {
+    /// user verification on `slotId`.
+    private func consumeFreshUnlock(for slotId: String) -> Bool {
         guard let at = unlockedInRequestAt else { return false }
+        let unlockedSlot = unlockedInRequestSlotId
         unlockedInRequestAt = nil
+        unlockedInRequestSlotId = nil
+        guard unlockedSlot == slotId else { return false }
         return ProcessInfo.processInfo.systemUptime - at <= Self.freshUnlockTTL
     }
 
-    /// Verifies the owner for a passkey ceremony:
-    /// - A fresh explicit unlock in this exact request (<=60s) satisfies UV once.
+    /// Verifies the owner for a passkey ceremony targeting `slotId`:
+    /// - A fresh explicit unlock of `slotId` in this exact request (<=60s) satisfies UV once.
     /// - Otherwise `.discouraged` proceeds with `verified = false`.
     /// - Otherwise Face ID / Touch ID (biometrics only, never device passcode)
-    ///   is asked, falling back to explicit vault-password re-verification when
-    ///   required or requested.
+    ///   is asked, falling back to explicit vault-password re-verification for
+    ///   `slotId` when required or requested.
     private func verifyOwner(
         for verification: PasskeyVerification,
         title: String,
+        slotId: String,
         onReady: @escaping (Bool) async -> Void
     ) {
-        if consumeFreshUnlock() {
+        if consumeFreshUnlock(for: slotId) {
             Task { await onReady(true) }
             return
         }
@@ -566,7 +580,7 @@ final class FillModel: ObservableObject {
         guard !asking else { return }
         asking = true
         Task {
-            let biometric = biometric
+            let biometric = BiometricUnlock(slotId: slotId)
             let outcome = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async { continuation.resume(returning: biometric.verify(reason: title)) }
             }
@@ -577,12 +591,12 @@ final class FillModel: ObservableObject {
             case .cancelled:
                 return
             case .fallback:
-                verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                verifyPasswordPrompt = PendingPasswordVerification(title: title, slotId: slotId) {
                     await onReady(true)
                 }
             case .unavailable:
                 if verification == .required {
-                    verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                    verifyPasswordPrompt = PendingPasswordVerification(title: title, slotId: slotId) {
                         await onReady(true)
                     }
                 } else {
@@ -591,7 +605,7 @@ final class FillModel: ObservableObject {
             case let .failed(reason):
                 notice = reason
                 if verification == .required {
-                    verifyPasswordPrompt = PendingPasswordVerification(title: title) {
+                    verifyPasswordPrompt = PendingPasswordVerification(title: title, slotId: slotId) {
                         await onReady(true)
                     }
                 }
@@ -599,15 +613,15 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Re-verifies this phone's vault password for passkey UV by locking and
-    /// immediately re-unlocking the device; a wrong password fails closed and
-    /// returns the screen to `.locked`.
+    /// Re-verifies the target slot's vault password for passkey UV by locking
+    /// and immediately re-unlocking that exact slot; a wrong password fails
+    /// closed, leaves that slot locked, and returns the screen to `.locked`.
     func submitPasswordVerification(_ password: String) {
         guard let pending = verifyPasswordPrompt else { return }
         Task {
             busy = L("Verifying…")
             do {
-                try await runRaw { device -> Void in
+                try await runRaw(slotId: pending.slotId) { device -> Void in
                     if device.state() == .unlocked { device.lock() }
                     try device.unlock(password: password)
                 }
@@ -618,6 +632,9 @@ final class FillModel: ObservableObject {
                 busy = nil
                 verifyPasswordPrompt = nil
                 unlockedInRequestAt = nil
+                unlockedInRequestSlotId = nil
+                activeSlotId = pending.slotId
+                await refreshSlotSummaries()
                 stage = .locked
                 notice = describe(MobileError.InvalidCredentials)
             } catch {
@@ -635,7 +652,7 @@ final class FillModel: ObservableObject {
     func createPasskey(into loginId: String?) {
         guard let request = passkeyCreate, let creation = passkeyCreation else { return }
         let destSlot = targetSlotId
-        verifyOwner(for: creation.verification, title: L("Save a passkey for %@", creation.rpId)) { [weak self] verified in
+        verifyOwner(for: creation.verification, title: L("Save a passkey for %@", creation.rpId), slotId: destSlot) { [weak self] verified in
             guard let self else { return }
             guard let created: IosPasskeyRegistration = await self.call(L("Saving passkey…"), slotId: destSlot, { device -> IosPasskeyRegistration in
                 try device.iosCreatePasskey(request: request, verified: verified, into: loginId)
@@ -648,7 +665,7 @@ final class FillModel: ObservableObject {
     /// Signs in with the chosen attributed passkey after verifying the owner as the site asked.
     func signInWithPasskey(_ entry: AttributedFillPasskeyChoice) {
         guard let request = passkeySignIn else { return }
-        verifyOwner(for: entry.verification, title: L("Sign in to %@", entry.rpId)) { [weak self] verified in
+        verifyOwner(for: entry.verification, title: L("Sign in to %@", entry.rpId), slotId: entry.slotId) { [weak self] verified in
             guard let self else { return }
             guard let assertion: IosPasskeyAssertion = await self.call(L("Signing in…"), slotId: entry.slotId, { device -> IosPasskeyAssertion in
                 try device.iosSignInWithPasskey(

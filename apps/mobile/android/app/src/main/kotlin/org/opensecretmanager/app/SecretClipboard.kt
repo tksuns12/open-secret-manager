@@ -83,6 +83,10 @@ object SecretClipboard {
         clearInternal(context.applicationContext, copiedAt)
     }
 
+    /** Whether a secret clipboard entry is currently tracked for expiry/clear: for tests. */
+    @Synchronized
+    internal fun hasTrackedSecretForTests(): Boolean = clearAtElapsed != 0L
+
     private fun clearInternal(appContext: Context, expectedAt: Long?) {
         clearTask = null
         clearAtElapsed = 0L

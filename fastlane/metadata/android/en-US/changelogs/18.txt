@@ -1,0 +1,1 @@
+Adds encrypted .osmbackup (v4/v5) export and offline backup integrity verification in Settings (#58); bounded batched sync ingress processing (#63); CSV UTF-8 BOM, blank-row, and tag normalization fixes (#78); hardened single-DSSE update signature verification; and rusqlite 0.44 / libcrux 0.0.13 / rustls 0.23.49 / openraft 0.9.26 dependency updates.

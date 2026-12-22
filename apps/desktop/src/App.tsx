@@ -230,8 +230,16 @@ function App() {
   const [manageSlot, setManageSlot] = useState<VaultSlotSummary | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const autoLockRef = useRef(autoLockMinutes);
-  const unlocking = useRef(false);
   const unlockInputRef = useRef<HTMLInputElement>(null);
+  const workspaceEpochRef = useRef(0);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const pendingSlotIdRef = useRef<string | null>(null);
+  const workspacesSeqRef = useRef(0);
+  const vaultChangedSeqRef = useRef(0);
+  const fillSeqRef = useRef(0);
+  const sshSignSeqRef = useRef(0);
+  const unlockingEpochRef = useRef<number | null>(null);
   // When the vault locks for want of activity. Tracks both monotonic
   // `performance.now()` (blocks backward wall-clock jumps) and `Date.now()`
   // (catches sleep/throttle jumps), taking whichever elapsed more.
@@ -261,16 +269,31 @@ function App() {
   const exportBtnRef = useRef<HTMLButtonElement>(null);
   const pendingFocusRef = useRef<"import" | "export" | null>(null);
 
-  const loadWorkspaces = () => { void bridge.listVaultSlots().then(setVaultSlots).catch(() => {}); };
+  const loadWorkspaces = () => {
+    const seq = ++workspacesSeqRef.current;
+    void bridge.listVaultSlots()
+      .then((slots) => { if (workspacesSeqRef.current === seq) setVaultSlots(slots); })
+      .catch(() => {});
+  };
 
   async function reloadActiveWorkspace() {
+    const epoch = ++workspaceEpochRef.current;
+    pendingSlotIdRef.current = null;
+    switchView(null);
+    setEntries([]);
     setEditor(null);
     setReview(null);
+    setHeld([]);
     setHistory(null);
     setDeleted(null);
     setHeldOpen(false);
     setTransferOpen(false);
     setPaletteOpen(false);
+    setShortcutsOpen(false);
+    setGeneratorOpen(false);
+    setAddVaultOpen(false);
+    setManageSlot(null);
+    setSshKeyModalOpen(false);
     setJoining(false);
     setRestoring(false);
     setResetting(false);
@@ -281,25 +304,53 @@ function App() {
     setRecoveryKey(null);
     setHealth(null);
     setBreachReport(null);
+    setBreachChecking(false);
     setBreachConfirmOpen(false);
+    setBiometricWorking(false);
+    setUnlockingVisual(false);
+    setRowsChanged(false);
+    setRowsUnchecked(false);
+    setBackupAge(null);
     setSelected("");
-    void bridge.vaultProblem().then(setVaultProblem).catch(() => setVaultProblem(null));
-    void bridge.syncStatus().then(setSync).catch(() => {});
-    void bridge.devices().then(setDevices).catch(() => {});
-    void bridge.biometricUnlockStatus().then(setBiometric).catch(() => {});
+    endPairing();
+    setInvite(null);
+    setRejoining(false);
+    void bridge.cancelSshKeyImport().catch(() => {});
+    void bridge.vaultProblem()
+      .then((problem) => { if (workspaceEpochRef.current === epoch) setVaultProblem(problem); })
+      .catch(() => { if (workspaceEpochRef.current === epoch) setVaultProblem(null); });
+    void bridge.syncStatus()
+      .then((next) => { if (workspaceEpochRef.current === epoch) setSync(next); })
+      .catch(() => {});
+    void bridge.devices()
+      .then((next) => { if (workspaceEpochRef.current === epoch) setDevices(next); })
+      .catch(() => {});
+    void bridge.biometricUnlockStatus()
+      .then((next) => { if (workspaceEpochRef.current === epoch) setBiometric(next); })
+      .catch(() => {});
     try {
       const status = await bridge.status();
+      if (workspaceEpochRef.current !== epoch) return;
       setVaultStatus(status);
       const isLocked = status !== "unlocked";
+      lockedRef.current = isLocked;
       setLocked(isLocked);
       if (!isLocked) {
         const listed = await bridge.listEntries();
+        if (workspaceEpochRef.current !== epoch) return;
         setEntries(listed);
         setSelected(listed[0]?.id ?? "");
-        void bridge.backupAge().then(setBackupAge).catch(() => {});
-        void bridge.rowsChanged().then(setRowsChanged).catch(() => {});
-        void bridge.rowsUnchecked().then(setRowsUnchecked).catch(() => {});
+        void bridge.backupAge()
+          .then((age) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setBackupAge(age); })
+          .catch(() => {});
+        void bridge.rowsChanged()
+          .then((changed) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setRowsChanged(changed); })
+          .catch(() => {});
+        void bridge.rowsUnchecked()
+          .then((unchecked) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setRowsUnchecked(unchecked); })
+          .catch(() => {});
         const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
+        if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
         if (unconfirmed) setRecoveryKey(unconfirmed);
       } else {
         setEntries([]);
@@ -308,31 +359,100 @@ function App() {
         setRowsUnchecked(false);
       }
     } catch {
+      if (workspaceEpochRef.current !== epoch) return;
       setVaultStatus("missing");
+      lockedRef.current = true;
       setLocked(true);
       setEntries([]);
     }
+    if (workspaceEpochRef.current !== epoch) return;
     loadFill();
+    loadSshSign();
+  }
+
+  /**
+   * Reconciles UI state if a verified-update handoff fails after we pre-wiped
+   * unlocked React state: stays locked if the backend already locked vaults,
+   * or restores the unlocked workspace while keeping Settings open to show the error.
+   */
+  async function syncWorkspaceAfterFailedUpdateLock() {
+    const epoch = workspaceEpochRef.current;
+    loadWorkspaces();
+    try {
+      const status = await bridge.status();
+      if (workspaceEpochRef.current !== epoch) return;
+      setVaultStatus(status);
+      const isLocked = status !== "unlocked";
+      lockedRef.current = isLocked;
+      setLocked(isLocked);
+      if (!isLocked) {
+        const listed = await bridge.listEntries();
+        if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+        setEntries(listed);
+        setSelected(listed[0]?.id ?? "");
+        const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
+        if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+        if (unconfirmed) setRecoveryKey(unconfirmed);
+      } else {
+        endPairing();
+        loadFill();
+      }
+    } catch {
+      if (workspaceEpochRef.current !== epoch) return;
+      endPairing();
+    }
   }
 
   useEffect(() => {
+    const epoch = workspaceEpochRef.current;
     loadWorkspaces();
-    void bridge.vaultProblem().then(setVaultProblem).catch(() => {});
+    void bridge.vaultProblem()
+      .then((problem) => { if (workspaceEpochRef.current === epoch) setVaultProblem(problem); })
+      .catch(() => {});
     void bridge.status().then(async (status) => {
+      if (workspaceEpochRef.current !== epoch) return;
       setVaultStatus(status);
-      setLocked(status !== "unlocked");
-      if (status === "unlocked") setEntries(await bridge.listEntries());
-    }).catch(() => { setVaultStatus("missing"); setLocked(true); });
+      const isLocked = status !== "unlocked";
+      lockedRef.current = isLocked;
+      setLocked(isLocked);
+      if (!isLocked) {
+        const listed = await bridge.listEntries();
+        if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+        setEntries(listed);
+      }
+    }).catch(() => {
+      if (workspaceEpochRef.current !== epoch) return;
+      setVaultStatus("missing");
+      lockedRef.current = true;
+      setLocked(true);
+    });
   }, []);
   // Each unlock checks the vault's file; what it found is said here, however it was unlocked.
   useEffect(() => {
     if (locked) { setRowsChanged(false); setRowsUnchecked(false); return; }
-    void bridge.rowsChanged().then(setRowsChanged).catch(() => {});
-    void bridge.rowsUnchecked().then(setRowsUnchecked).catch(() => {});
+    let active = true;
+    const epoch = workspaceEpochRef.current;
+    void bridge.rowsChanged()
+      .then((changed) => { if (active && workspaceEpochRef.current === epoch && !lockedRef.current) setRowsChanged(changed); })
+      .catch(() => {});
+    void bridge.rowsUnchecked()
+      .then((unchecked) => { if (active && workspaceEpochRef.current === epoch && !lockedRef.current) setRowsUnchecked(unchecked); })
+      .catch(() => {});
+    return () => { active = false; };
   }, [locked]);
   // How long since this computer last saved a backup: read at each unlock and after each backup.
-  const loadBackupAge = () => { void bridge.backupAge().then(setBackupAge).catch(() => {}); };
-  const loadBiometric = () => { void bridge.biometricUnlockStatus().then(setBiometric).catch(() => {}); };
+  const loadBackupAge = () => {
+    const epoch = workspaceEpochRef.current;
+    void bridge.backupAge()
+      .then((age) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setBackupAge(age); })
+      .catch(() => {});
+  };
+  const loadBiometric = () => {
+    const epoch = workspaceEpochRef.current;
+    void bridge.biometricUnlockStatus()
+      .then((status) => { if (workspaceEpochRef.current === epoch) setBiometric(status); })
+      .catch(() => {});
+  };
   useEffect(() => {
     if (locked) { setBackupAge(null); return; }
     loadBackupAge();
@@ -341,8 +461,16 @@ function App() {
     loadBiometric();
   }, [locked, vaultStatus]);
   useEffect(() => {
-    void bridge.syncStatus().then(setSync).catch(() => {});
-    const loadDevices = () => { void bridge.devices().then(setDevices).catch(() => {}); };
+    const initialEpoch = workspaceEpochRef.current;
+    void bridge.syncStatus()
+      .then((next) => { if (workspaceEpochRef.current === initialEpoch) setSync(next); })
+      .catch(() => {});
+    const loadDevices = () => {
+      const epoch = workspaceEpochRef.current;
+      void bridge.devices()
+        .then((info) => { if (workspaceEpochRef.current === epoch) setDevices(info); })
+        .catch(() => {});
+    };
     loadDevices();
     loadFill();
     const subscriptions = [
@@ -353,6 +481,7 @@ function App() {
       }),
       bridge.listen<SshSignAsked | null>("ssh-sign-request", (asked) => {
         const locking = lockIfDue();
+        sshSignSeqRef.current += 1;
         if (locking) void locking.then(() => setSshSign(null), () => setSshSign(null));
         else setSshSign(asked);
       }),
@@ -364,9 +493,12 @@ function App() {
       // device without a vault again.
       bridge.listen<string>("device-reset", () => {
         showLocked();
+        const epoch = workspaceEpochRef.current;
         setVaultStatus("missing");
+        endPairing();
         setInvite(null); setRejoining(false); setJoining(false);
         void bridge.devices().then((info) => {
+          if (workspaceEpochRef.current !== epoch) return;
           setDevices(info);
           setNotice(info.resetReason === "left"
             ? tStatic("This device's copy was moved to an archive folder · join the new vault with an invitation")
@@ -375,7 +507,15 @@ function App() {
       }),
       // A sync merged revisions: reload the list if the vault is readable.
       bridge.listen("vault-changed", () => {
-        void bridge.status().then(async (status) => { if (status === "unlocked") setEntries(await bridge.listEntries()); });
+        if (lockedRef.current) return;
+        const epoch = workspaceEpochRef.current;
+        const seq = ++vaultChangedSeqRef.current;
+        void bridge.status().then(async (status) => {
+          if (workspaceEpochRef.current !== epoch || vaultChangedSeqRef.current !== seq || lockedRef.current || status !== "unlocked") return;
+          const listed = await bridge.listEntries();
+          if (workspaceEpochRef.current !== epoch || vaultChangedSeqRef.current !== seq || lockedRef.current) return;
+          setEntries(listed);
+        }).catch(() => {});
       }),
       // The system said the owner's session went away, and the app locked.
       // A pairing needs the owner here, so it ends too.
@@ -383,8 +523,8 @@ function App() {
         loadWorkspaces();
         if (reason === "idle") { showIdleLocked(); return; }
         showLocked();
-        if (!reason) return;
         const cancelled = endPairing();
+        if (!reason) return;
         const why = tStatic(AWAY[reason] ?? "the session went away");
         setNotice(cancelled
           ? tStatic("Vault locked because {reason} · the pairing was cancelled", { reason: why })
@@ -399,8 +539,18 @@ function App() {
     ];
     return () => { for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()); };
   }, []);
-  function loadFill() { void bridge.fillRequest().then(setFill).catch(() => {}); }
-  function loadSshSign() { void bridge.sshSignRequest().then(setSshSign).catch(() => {}); }
+  function loadFill() {
+    const seq = ++fillSeqRef.current;
+    void bridge.fillRequest()
+      .then((asked) => { if (fillSeqRef.current === seq) setFill(asked); })
+      .catch(() => {});
+  }
+  function loadSshSign() {
+    const seq = ++sshSignSeqRef.current;
+    void bridge.sshSignRequest()
+      .then((asked) => { if (sshSignSeqRef.current === seq) setSshSign(asked); })
+      .catch(() => {});
+  }
   // The logins for a waiting request are listed only while the vault is
   // unlocked, so locking and unlocking both change what is shown.
   useEffect(loadFill, [locked]);
@@ -414,6 +564,7 @@ function App() {
   /** A locked vault cannot finish a pairing, so locking ends one in progress. */
   function endPairing() {
     if (!pairingRef.current) return false;
+    pairingRef.current = false;
     void bridge.cancelInvite().catch(() => {});
     void bridge.cancelJoin().catch(() => {});
     setInvite(null);
@@ -429,11 +580,57 @@ function App() {
       return next;
     });
   }
+  /**
+   * Clears every unlocked/sensitive React state, closes transient modals,
+   * cancels pending SSH key imports, and advances `workspaceEpochRef` so any
+   * in-flight async IPC responses for the prior unlocked session are discarded.
+   */
+  function clearUnlockedUiState(options?: { keepView?: boolean }) {
+    workspaceEpochRef.current += 1;
+    pendingSlotIdRef.current = null;
+    sshSignSeqRef.current += 1;
+    if (!options?.keepView) switchView(null);
+    setEntries([]);
+    lockedRef.current = true;
+    setLocked(true);
+    setVaultStatus((current) => (current === "unlocked" ? "locked" : current));
+    setUnlockPassword("");
+    setRecoveryKey(null);
+    setRowsChanged(false);
+    setRowsUnchecked(false);
+    setBackupAge(null);
+    setEditor(null);
+    setReview(null);
+    setHeld([]);
+    setHeldOpen(false);
+    setShown(null);
+    setHistory(null);
+    setDeleted(null);
+    setGeneratorOpen(false);
+    setPaletteOpen(false);
+    setShortcutsOpen(false);
+    setBreachReport(null);
+    setBreachChecking(false);
+    setBreachConfirmOpen(false);
+    setSshSign(null);
+    setSshKeyModalOpen(false);
+    setAddVaultOpen(false);
+    setManageSlot(null);
+    setTransferOpen(false);
+    setInvite(null);
+    setRejoining(false);
+    setJoining(false);
+    setRestoring(false);
+    setResetting(false);
+    setBiometricWorking(false);
+    setQuery("");
+    setSelectedTag(null);
+    setHealth(null);
+    setSelected("");
+    void bridge.cancelSshKeyImport().catch(() => {});
+  }
   function showLocked() {
-    switchView(null);
-    setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false);
-    setShown(null); setHistory(null); setDeleted(null);
-    setGeneratorOpen(false); setPaletteOpen(false); setBreachReport(null); setBreachConfirmOpen(false); setSshSign(null); setSshKeyModalOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
+    clearUnlockedUiState();
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
   function showIdleLocked() {
@@ -533,15 +730,29 @@ function App() {
   }, [activeView]);
   useEffect(() => {
     if (activeView !== "devices" && activeView !== "backup") return;
-    void bridge.recoveryStatus().then(setRecoveryOn).catch(() => {});
-    if (activeView === "devices") void bridge.devices().then(setDevices).catch(() => {});
+    let active = true;
+    const epoch = workspaceEpochRef.current;
+    void bridge.recoveryStatus()
+      .then((on) => { if (active && workspaceEpochRef.current === epoch) setRecoveryOn(on); })
+      .catch(() => {});
+    if (activeView === "devices") {
+      void bridge.devices()
+        .then((info) => { if (active && workspaceEpochRef.current === epoch) setDevices(info); })
+        .catch(() => {});
+    }
+    return () => { active = false; };
   }, [activeView, locked]);
   // Held changes are read with the vault. A sync can add to them, and a
   // decision made on another device settles them here; both reload the list.
   // The preview has some only when its address asks.
   useEffect(() => {
     if (locked) { setHeld([]); return; }
-    void bridge.listHeld().then(setHeld).catch(() => setHeld([]));
+    let active = true;
+    const epoch = workspaceEpochRef.current;
+    void bridge.listHeld()
+      .then((items) => { if (active && workspaceEpochRef.current === epoch && !lockedRef.current) setHeld(items); })
+      .catch(() => { if (active && workspaceEpochRef.current === epoch) setHeld([]); });
+    return () => { active = false; };
   }, [locked, entries]);
   // Something else answers where one of the vault's devices used to: most
   // likely that device started over as a new vault and this one was left
@@ -565,16 +776,21 @@ function App() {
     setBreachReport(null);
     if (locked || !loginRevisionKey) { setHealth(null); return; }
     let current = true;
-    void bridge.passwordHealth().then((found) => { if (current) setHealth(found); }).catch(() => { if (current) setHealth(null); });
+    const epoch = workspaceEpochRef.current;
+    void bridge.passwordHealth()
+      .then((found) => { if (current && workspaceEpochRef.current === epoch && !lockedRef.current) setHealth(found); })
+      .catch(() => { if (current && workspaceEpochRef.current === epoch) setHealth(null); });
     return () => { current = false; };
   }, [loginRevisionKey, locked]);
   const attention = useMemo(() => attentionOf(health, breachReport), [health, breachReport, locale]);
 
   async function runBreachCheck() {
     if (locked || breachChecking) return;
+    const epoch = workspaceEpochRef.current;
     setBreachChecking(true);
     try {
       const found = await bridge.checkBreachedPasswords();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setBreachReport(found);
       setBreachConfirmOpen(false);
       if (found.checkedLogins === 0) {
@@ -587,10 +803,11 @@ function App() {
         setNotice(t("Checked {checked} logins · {count} breached", { checked: found.checkedLogins, count: found.breached.length }));
       }
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setBreachConfirmOpen(false);
       setNotice(commandMessage(error, t("Could not complete breached password check")));
     } finally {
-      setBreachChecking(false);
+      if (workspaceEpochRef.current === epoch) setBreachChecking(false);
     }
   }
   const allTags = useMemo(() => {
@@ -618,7 +835,10 @@ function App() {
   useEffect(() => {
     if (!active || locked) { setShown(null); return; }
     let current = true;
-    void bridge.getEntry(active.id).then((detail) => { if (current) setShown(detail); }).catch(() => { if (current) setShown(null); });
+    const epoch = workspaceEpochRef.current;
+    void bridge.getEntry(active.id)
+      .then((detail) => { if (current && workspaceEpochRef.current === epoch && !lockedRef.current) setShown(detail); })
+      .catch(() => { if (current && workspaceEpochRef.current === epoch) setShown(null); });
     return () => { current = false; };
   }, [active?.id, active?.revision, locked]);
 
@@ -642,57 +862,82 @@ function App() {
 
   async function openHistory() {
     if (!active) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = active.id;
+    const itemTitle = active.title;
     try {
-      setHistory({ id: active.id, title: active.title, versions: await bridge.itemHistory(active.id) });
+      const versions = await bridge.itemHistory(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setHistory({ id: itemId, title: itemTitle, versions });
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The history could not be read")));
     }
   }
 
   async function openDeleted() {
+    const epoch = workspaceEpochRef.current;
     try {
-      setDeleted(await bridge.deletedEntries());
+      const items = await bridge.deletedEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setDeleted(items);
       switchView("deleted");
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The deleted items could not be read")));
     }
   }
 
   /** Brings back a version of an item; `heads` are the current versions the owner was shown. */
   async function restore(id: string, revision: string, heads: string[], what: string) {
+    const epoch = workspaceEpochRef.current;
     try {
       const restored = await bridge.restoreEntry(id, revision, heads);
-      setEntries(await bridge.listEntries());
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       setSelected(restored.id);
       setHistory(null);
       setDeleted(null);
       switchView(null);
       setNotice(t("{what} · on all your devices at the next sync", { what }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("It could not be restored")));
     }
   }
 
   async function dismissDeleted(item: DeletedEntry) {
+    const epoch = workspaceEpochRef.current;
     try {
       await bridge.dismissDeletedEntry(item.id, item.heads);
-      setDeleted(await bridge.deletedEntries());
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const remaining = await bridge.deletedEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setDeleted(remaining);
       setNotice(t("{title} removed from Recently deleted · on all your devices at the next sync", { title: item.title }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("It could not be removed")));
     }
   }
 
   async function emptyTrash() {
+    const epoch = workspaceEpochRef.current;
     try {
       const removed = await bridge.emptyTrash();
-      setDeleted(await bridge.deletedEntries());
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const remaining = await bridge.deletedEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setDeleted(remaining);
       setNotice(removed === 0
         ? t("Recently deleted is already empty")
         : removed === 1
           ? t("{count} item removed from Recently deleted · on all your devices at the next sync", { count: removed })
           : t("{count} items removed from Recently deleted · on all your devices at the next sync", { count: removed }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("Recently deleted could not be emptied")));
     }
   }
@@ -749,8 +994,11 @@ function App() {
   }
 
   async function imported(added: number) {
+    const epoch = workspaceEpochRef.current;
     setActiveView(null);
-    setEntries(await bridge.listEntries().catch(() => entries));
+    const listed = await bridge.listEntries().catch(() => null);
+    if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+    if (listed) setEntries(listed);
     setNotice(added === 1 ? t("{count} item imported", { count: added }) : t("{count} items imported", { count: added }));
   }
 
@@ -760,39 +1008,61 @@ function App() {
 
   async function openReview() {
     if (!active) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = active.id;
+    const itemTitle = active.title;
     try {
-      setReview({ id: active.id, title: active.title, versions: await bridge.listVersions(active.id) });
+      const versions = await bridge.listVersions(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setReview({ id: itemId, title: itemTitle, versions });
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The conflicting versions could not be loaded")));
     }
   }
 
   async function keepVersion(revision: string) {
     if (!review) return;
+    const epoch = workspaceEpochRef.current;
+    const reviewId = review.id;
+    const heads = review.versions.map((version) => version.revision);
     try {
       // Name exactly the versions that were shown; one that arrived since
       // stays visible rather than being discarded unseen.
-      await bridge.resolveEntry(review.id, revision, review.versions.map((version) => version.revision));
-      setEntries(await bridge.listEntries());
+      await bridge.resolveEntry(reviewId, revision, heads);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       setReview(null);
       setNotice(t("Conflict resolved"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The conflict could not be resolved")));
     }
   }
 
   async function decideHeld(change: HeldChange, keep: boolean) {
+    const epoch = workspaceEpochRef.current;
     try {
       if (keep) await bridge.acceptHeld(change.revision);
       else await bridge.discardHeld(change.revision);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       // Reloading the items reloads what is still held.
-      setEntries(await bridge.listEntries());
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       const follows = change.removedDevice && sync.devices > 0 ? t(" · your other devices follow at the next sync") : "";
       setNotice(keep ? t("Change kept{follows}", { follows }) : t("Change rejected{follows}", { follows }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       // Settled meanwhile, here or by a decision made on another device.
       const settled = (error as { code?: string } | null)?.code === "not_found";
-      if (settled) setEntries(await bridge.listEntries().catch(() => entries));
+      if (settled) {
+        const listed = await bridge.listEntries().catch(() => null);
+        if (listed && workspaceEpochRef.current === epoch && !lockedRef.current) setEntries(listed);
+      }
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(settled ? t("That change was already settled") : commandMessage(error, t("That change could not be settled")));
     }
   }
@@ -800,47 +1070,77 @@ function App() {
   async function openEditor() {
     if (!active) return;
     if (active.conflict) { await openReview(); return; }
+    const epoch = workspaceEpochRef.current;
+    const itemId = active.id;
     try {
-      setEditor({ mode: "edit", detail: await bridge.getEntry(active.id) });
+      const detail = await bridge.getEntry(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEditor({ mode: "edit", detail });
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("This item could not be opened")));
     }
   }
 
   async function saveEntry(input: EntryInput) {
+    const epoch = workspaceEpochRef.current;
+    const isEdit = editor?.mode === "edit";
     try {
       const saved = editor?.mode === "edit"
         ? await bridge.updateEntry(editor.detail.id, editor.detail.revision, input)
         : await bridge.createEntry(input);
-      setEntries(await bridge.listEntries());
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
+      setEntries(listed);
       setSelected(saved.id);
       setEditor(null);
       loadWorkspaces();
-      setNotice(editor?.mode === "edit" ? t("Changes saved") : t("Item created"));
+      setNotice(isEdit ? t("Changes saved") : t("Item created"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The item could not be saved")));
     }
   }
 
   async function removePasskey(rpId: string, credentialId: string) {
     if (!shown) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      await bridge.removePasskey(shown.id, shown.revision, rpId, credentialId);
-      setEntries(await bridge.listEntries());
+      await bridge.removePasskey(itemId, revision, rpId, credentialId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       setNotice(t("Passkey removed"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The passkey could not be removed")));
     }
   }
 
   async function attachFile() {
     if (!shown) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      const result = await bridge.attachFile(shown.id, shown.revision);
-      if (!result) return;
-      setEntries(await bridge.listEntries());
+      const result = await bridge.attachFile(itemId, revision);
+      if (!result || workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       setNotice(t("{filename} attached", { filename: result.attachment.filename }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The file could not be attached")));
     }
   }
@@ -873,24 +1173,40 @@ function App() {
 
   async function removeAttachment(attachmentId: string) {
     if (!shown) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      await bridge.removeAttachment(shown.id, shown.revision, attachmentId);
-      setEntries(await bridge.listEntries());
+      await bridge.removeAttachment(itemId, revision, attachmentId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       setNotice(t("Attachment removed"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The attachment could not be removed")));
     }
   }
 
   async function generateSshKey(algorithm: SshKeyAlgorithm, comment: string) {
     if (!shown) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      await bridge.generateSshKey(shown.id, shown.revision, algorithm, comment);
-      setEntries(await bridge.listEntries());
-      setShown(await bridge.getEntry(shown.id));
+      await bridge.generateSshKey(itemId, revision, algorithm, comment);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
+      const detail = await bridge.getEntry(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setShown(detail);
       setSshKeyModalOpen(false);
       setNotice(t("SSH key generated and saved"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("Could not generate SSH key")));
     }
   }
@@ -902,18 +1218,30 @@ function App() {
 
   async function importSshKey(comment: string): Promise<string | null> {
     if (!shown) return null;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      const result = await bridge.importSshKey(shown.id, shown.revision, comment.trim() || undefined);
+      const result = await bridge.importSshKey(itemId, revision, comment.trim() || undefined);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        if (result?.status === "needsPassphrase") void bridge.cancelSshKeyImport().catch(() => {});
+        return null;
+      }
       if (!result) return null;
       if (result.status === "needsPassphrase") {
         return result.fileName;
       }
-      setEntries(await bridge.listEntries());
-      setShown(await bridge.getEntry(shown.id));
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
+      setEntries(listed);
+      const detail = await bridge.getEntry(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
+      setShown(detail);
       setSshKeyModalOpen(false);
       setNotice(t("SSH key imported and saved"));
       return null;
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
       setNotice(commandMessage(error, t("Could not import SSH key")));
       return null;
     }
@@ -921,26 +1249,43 @@ function App() {
 
   async function completeSshKeyImport(passphrase: string): Promise<string | null> {
     if (!shown) return t("Could not import SSH key");
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
     try {
       await bridge.completeSshKeyImport(passphrase);
-      setEntries(await bridge.listEntries());
-      setShown(await bridge.getEntry(shown.id));
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
+      setEntries(listed);
+      const detail = await bridge.getEntry(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
+      setShown(detail);
       setSshKeyModalOpen(false);
       setNotice(t("SSH key imported and saved"));
       return null;
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return null;
       return commandMessage(error, t("Could not import SSH key"));
     }
   }
 
   async function removeSshKey() {
     if (!shown) return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = shown.id;
+    const revision = shown.revision;
     try {
-      await bridge.removeSshKey(shown.id, shown.revision);
-      setEntries(await bridge.listEntries());
-      setShown(await bridge.getEntry(shown.id));
+      await bridge.removeSshKey(itemId, revision);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
+      const detail = await bridge.getEntry(itemId);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setShown(detail);
       setNotice(t("SSH key removed"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The SSH key could not be removed")));
     }
   }
@@ -966,32 +1311,53 @@ function App() {
         await bridge.denySshSign(requestId);
         setNotice(t("SSH signature request denied"));
       }
+      sshSignSeqRef.current += 1;
       setSshSign(null);
     } catch (error) {
       setNotice(commandMessage(error, t("Could not answer SSH signing request")));
+      sshSignSeqRef.current += 1;
       setSshSign(null);
     }
   }
 
   async function deleteEntry() {
     if (editor?.mode !== "edit") return;
+    const epoch = workspaceEpochRef.current;
+    const itemId = editor.detail.id;
+    const revision = editor.detail.revision;
     try {
-      await bridge.deleteEntry(editor.detail.id, editor.detail.revision);
-      setEntries(await bridge.listEntries());
+      await bridge.deleteEntry(itemId, revision);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
+      setEntries(listed);
       setSelected("");
       setEditor(null);
       loadWorkspaces();
       setNotice(t("Item deleted"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The item could not be deleted")));
     }
   }
 
   async function startInvite(votes: boolean, away = false) {
+    const epoch = workspaceEpochRef.current;
     try {
       const created = await bridge.startInvite(votes, away);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        void bridge.cancelInvite().catch(() => {});
+        return;
+      }
       setInvite({ code: created.code, votes, away, qr: created.qr });
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("An invitation could not be created")));
     }
   }
@@ -1069,8 +1435,14 @@ function App() {
   }
 
   async function recovered(recoveryKey: string, summary: string) {
-    setDevices(await bridge.devices());
-    setEntries(await bridge.listEntries());
+    const epoch = workspaceEpochRef.current;
+    const nextDevices = await bridge.devices();
+    if (workspaceEpochRef.current !== epoch) return;
+    const listed = await bridge.listEntries();
+    if (workspaceEpochRef.current !== epoch) return;
+    setDevices(nextDevices);
+    setEntries(listed);
+    lockedRef.current = false;
     setLocked(false);
     setVaultStatus("unlocked");
     switchView(null);
@@ -1103,11 +1475,16 @@ function App() {
   }
 
   async function passwordReset() {
+    const epoch = workspaceEpochRef.current;
     setResetting(false);
-    setEntries(await bridge.listEntries());
+    const listed = await bridge.listEntries();
+    if (workspaceEpochRef.current !== epoch) return;
+    setEntries(listed);
+    lockedRef.current = false;
     setLocked(false);
     setVaultStatus("unlocked");
     const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
+    if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
     if (unconfirmed) setRecoveryKey(unconfirmed);
     setNotice(t("New password set · the vault is unlocked"));
   }
@@ -1115,12 +1492,14 @@ function App() {
   async function resetDevice() {
     try {
       await bridge.resetDevice();
-      setEntries([]);
-      setLocked(true);
+      showLocked();
+      const epoch = workspaceEpochRef.current;
+      endPairing();
       setVaultStatus("missing");
       setJoining(true);
-      switchView(null);
-      setDevices(await bridge.devices());
+      const nextDevices = await bridge.devices();
+      if (workspaceEpochRef.current !== epoch) return;
+      setDevices(nextDevices);
       setNotice(t("This device was reset · its old copy is in an archive folder · join again with an invitation"));
     } catch (error) {
       setNotice(commandMessage(error, t("This device could not be reset")));
@@ -1128,15 +1507,24 @@ function App() {
   }
 
   async function rejoined() {
-    setDevices(await bridge.devices());
-    setEntries(await bridge.listEntries());
+    const epoch = workspaceEpochRef.current;
+    const nextDevices = await bridge.devices();
+    if (workspaceEpochRef.current !== epoch) return;
+    const listed = await bridge.listEntries();
+    if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+    setDevices(nextDevices);
+    setEntries(listed);
     setNotice(t("Joined · this device kept its vault"));
   }
 
   async function joined() {
+    const epoch = workspaceEpochRef.current;
+    const listed = await bridge.listEntries();
+    if (workspaceEpochRef.current !== epoch) return;
     setVaultStatus("unlocked");
+    lockedRef.current = false;
     setLocked(false);
-    setEntries(await bridge.listEntries());
+    setEntries(listed);
     setNotice(t("Joined · copying the vault from the other device"));
   }
 
@@ -1148,6 +1536,7 @@ function App() {
       const totpCopied = other
         ? await bridge.approveFillOther(fill.requestId, login.id, session, login.slotId)
         : await bridge.approveFill(fill.requestId, login.id, session, login.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
       setNotice(
         totpCopied
@@ -1168,11 +1557,16 @@ function App() {
   async function sendNewLogin(draft: { title: string; username: string; password: string; slotId?: string; session?: string }) {
     const session = draft.session ?? fill?.session;
     if (!fill || !session) return;
+    const epoch = workspaceEpochRef.current;
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveNewLogin(fill.requestId, session, draft.title, draft.username, draft.password, draft.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
-      if (!locked) setEntries(await bridge.listEntries().catch(() => entries));
+      if (!lockedRef.current && workspaceEpochRef.current === epoch) {
+        const listed = await bridge.listEntries().catch(() => null);
+        if (listed && !lockedRef.current && workspaceEpochRef.current === epoch) setEntries(listed);
+      }
       loadWorkspaces();
       setNotice(t("{title} was saved and sent to the page · the form was not submitted", { title: draft.title }));
     } catch (error) {
@@ -1188,11 +1582,16 @@ function App() {
   async function sendUpdatedPassword(login: FillLogin, password: string) {
     const session = login.session ?? fill?.session;
     if (!fill || !session) return;
+    const epoch = workspaceEpochRef.current;
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveUpdatePassword(fill.requestId, login.id, session, password, login.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
-      if (!locked) setEntries(await bridge.listEntries().catch(() => entries));
+      if (!lockedRef.current && workspaceEpochRef.current === epoch) {
+        const listed = await bridge.listEntries().catch(() => null);
+        if (listed && !lockedRef.current && workspaceEpochRef.current === epoch) setEntries(listed);
+      }
       loadWorkspaces();
       setNotice(t("Updated {title} and sent the new password · the form was not submitted", { title: login.title }));
     } catch (error) {
@@ -1209,11 +1608,16 @@ function App() {
   async function sendSaveNew(draft: { title: string; username: string; slotId?: string; session?: string }) {
     const session = draft.session ?? fill?.session;
     if (!fill || !session) return;
+    const epoch = workspaceEpochRef.current;
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveSaveNew(fill.requestId, session, draft.title, draft.username, draft.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
-      if (!locked) setEntries(await bridge.listEntries().catch(() => entries));
+      if (!lockedRef.current && workspaceEpochRef.current === epoch) {
+        const listed = await bridge.listEntries().catch(() => null);
+        if (listed && !lockedRef.current && workspaceEpochRef.current === epoch) setEntries(listed);
+      }
       loadWorkspaces();
       setNotice(t("{title} was saved to your vault", { title: draft.title }));
     } catch (error) {
@@ -1229,11 +1633,16 @@ function App() {
   async function sendSaveUpdate(login: FillLogin) {
     const session = login.session ?? fill?.session;
     if (!fill || !session) return;
+    const epoch = workspaceEpochRef.current;
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveSaveUpdate(fill.requestId, login.id, session, login.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
-      if (!locked) setEntries(await bridge.listEntries().catch(() => entries));
+      if (!lockedRef.current && workspaceEpochRef.current === epoch) {
+        const listed = await bridge.listEntries().catch(() => null);
+        if (listed && !lockedRef.current && workspaceEpochRef.current === epoch) setEntries(listed);
+      }
       loadWorkspaces();
       setNotice(t("Updated {title} with the captured password", { title: login.title }));
     } catch (error) {
@@ -1253,6 +1662,7 @@ function App() {
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveCard(fill.requestId, card.id, session, card.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
       setNotice(t("{title} was sent to the page · the form was not submitted", { title: card.title }));
     } catch (error) {
@@ -1272,6 +1682,7 @@ function App() {
     fillDecided.current = fill.requestId;
     try {
       await bridge.approveIdentity(fill.requestId, identity.id, session, identity.slotId);
+      fillSeqRef.current += 1;
       setFill(null);
       setNotice(t("{title} was sent to the page · the form was not submitted", { title: identity.title }));
     } catch (error) {
@@ -1288,13 +1699,18 @@ function App() {
   async function sendPasskey(choice: PasskeyChoice) {
     const session = choice.session ?? fill?.session;
     if (!fill || !session || !fill.passkey) return;
+    const epoch = workspaceEpochRef.current;
     const asked = fill.passkey;
     fillDecided.current = fill.requestId;
     try {
       await bridge.approvePasskey(fill.requestId, session, choice);
+      fillSeqRef.current += 1;
       setFill(null);
       if (asked.ceremony === "create") {
-        if (!locked) setEntries(await bridge.listEntries().catch(() => entries));
+        if (!lockedRef.current && workspaceEpochRef.current === epoch) {
+          const listed = await bridge.listEntries().catch(() => null);
+          if (listed && !lockedRef.current && workspaceEpochRef.current === epoch) setEntries(listed);
+        }
         loadWorkspaces();
       }
       setNotice(asked.ceremony === "create"
@@ -1303,7 +1719,7 @@ function App() {
     } catch (error) {
       fillDecided.current = null;
       const code = (error as { code?: string } | null)?.code;
-      if (code === "passkey_exists") { fillDecided.current = fill.requestId; setFill(null); }
+      if (code === "passkey_exists") { fillDecided.current = fill.requestId; fillSeqRef.current += 1; setFill(null); }
       setNotice(code === "locked" ? t("The vault locked before the passkey was sent · unlock and choose again")
         : code === "fill_ended" ? t("The browser no longer waits for this · nothing was sent")
         : code === "not_verified" ? t("You were not verified · nothing was sent")
@@ -1319,6 +1735,7 @@ function App() {
     if (!fill) return;
     fillDecided.current = fill.requestId;
     await bridge.useBrowserPasskey(fill.requestId).catch(() => {});
+    fillSeqRef.current += 1;
     setFill(null);
     setNotice(t("The browser's own passkeys answer the page instead"));
   }
@@ -1327,6 +1744,7 @@ function App() {
     if (!fill) return;
     fillDecided.current = fill.requestId;
     await bridge.denyFill(fill.requestId).catch(() => {});
+    fillSeqRef.current += 1;
     setFill(null);
     setNotice(t("Request denied · nothing was sent"));
   }
@@ -1338,26 +1756,39 @@ function App() {
     : activeSlot.name;
 
   async function selectSlot(slotId: string) {
-    if (activeSlot?.slotId === slotId) return;
+    if (pendingSlotIdRef.current === slotId || (!pendingSlotIdRef.current && activeSlot?.slotId === slotId)) return;
+    const epoch = ++workspaceEpochRef.current;
+    pendingSlotIdRef.current = slotId;
     try {
       const slots = await bridge.selectVaultSlot(slotId);
+      if (workspaceEpochRef.current !== epoch) return;
+      pendingSlotIdRef.current = null;
+      workspacesSeqRef.current += 1;
       setVaultSlots(slots);
       switchView(null);
       await reloadActiveWorkspace();
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch) return;
+      pendingSlotIdRef.current = null;
       setNotice(commandMessage(error, t("The vault could not be updated")));
     }
   }
 
   async function createSlot(name: string, badgeColor: string) {
+    const epoch = ++workspaceEpochRef.current;
     try {
       const created = await bridge.createVaultSlot(name, badgeColor);
+      if (workspaceEpochRef.current !== epoch) {
+        loadWorkspaces();
+        return;
+      }
       setAddVaultOpen(false);
       switchView(null);
       loadWorkspaces();
       await reloadActiveWorkspace();
       setNotice(t("Vault “{name}” added", { name: created.name }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch) return;
       setNotice(commandMessage(error, t("The vault slot could not be added")));
     }
   }
@@ -1374,14 +1805,21 @@ function App() {
   }
 
   async function removeSlot(slotId: string, keepArchive: boolean) {
+    const epoch = ++workspaceEpochRef.current;
     try {
       const slots = await bridge.removeVaultSlot(slotId, keepArchive);
+      if (workspaceEpochRef.current !== epoch) {
+        loadWorkspaces();
+        return;
+      }
       setManageSlot(null);
+      workspacesSeqRef.current += 1;
       setVaultSlots(slots);
       switchView(null);
       await reloadActiveWorkspace();
       setNotice(keepArchive ? t("Vault removed · an archived copy was kept on this device") : t("Vault removed from this device"));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch) return;
       setNotice(commandMessage(error, t("The vault could not be removed")));
     }
   }
@@ -1389,14 +1827,16 @@ function App() {
   async function lockSingleSlot(slotId: string) {
     try {
       const slots = await bridge.lockVaultSlot(slotId);
+      workspacesSeqRef.current += 1;
       setVaultSlots(slots);
       setManageSlot(null);
-      if (activeSlot?.slotId === slotId) {
+      const lockedIsActive = slots.some((slot) => slot.slotId === slotId && slot.active) || activeSlot?.slotId === slotId;
+      if (lockedIsActive) {
         showLocked();
         setVaultStatus("locked");
       }
       loadFill();
-      if (endPairing()) setNotice(t("Vault locked · the pairing was cancelled"));
+      setNotice(lockedIsActive && endPairing() ? t("Vault locked · the pairing was cancelled") : t("Vault locked"));
     } catch (error) {
       setNotice(commandMessage(error, t("The vault could not be updated")));
     }
@@ -1404,26 +1844,41 @@ function App() {
 
   async function lockAll() {
     const slots = await bridge.lockAllVaults();
+    workspacesSeqRef.current += 1;
     setVaultSlots(slots);
     showLocked();
-    if (vaultStatus === "unlocked") setVaultStatus("locked");
     loadFill();
     if (endPairing()) setNotice(t("Vault locked · the pairing was cancelled"));
   }
 
   async function transferActiveItem(destSlotId: string, moveItem: boolean) {
     if (!activeSlot || !shown) return;
+    const epoch = workspaceEpochRef.current;
+    const sourceSlotId = activeSlot.slotId;
+    const itemId = shown.id;
+    const revision = shown.revision;
+    const itemTitle = shown.title;
     try {
-      await bridge.copyOrMoveItemToVault(activeSlot.slotId, destSlotId, shown.id, shown.revision, moveItem);
+      await bridge.copyOrMoveItemToVault(sourceSlotId, destSlotId, itemId, revision, moveItem);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
       const destName = vaultSlots.find((s) => s.slotId === destSlotId)?.name ?? destSlotId;
       setTransferOpen(false);
-      setEntries(await bridge.listEntries());
+      const listed = await bridge.listEntries();
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) {
+        loadWorkspaces();
+        return;
+      }
+      setEntries(listed);
       if (moveItem) setSelected("");
       loadWorkspaces();
       setNotice(moveItem
-        ? t("Moved “{title}” to {vault}", { title: shown.title, vault: destName })
-        : t("Copied “{title}” to {vault}", { title: shown.title, vault: destName }));
+        ? t("Moved “{title}” to {vault}", { title: itemTitle, vault: destName })
+        : t("Copied “{title}” to {vault}", { title: itemTitle, vault: destName }));
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The item could not be transferred")));
     }
   }
@@ -1435,12 +1890,12 @@ function App() {
     }
     await bridge.lock();
     showLocked();
-    if (vaultStatus === "unlocked") setVaultStatus("locked");
     loadWorkspaces();
     if (endPairing()) setNotice(t("Vault locked · the pairing was cancelled"));
   }
 
-  async function finishUnlock() {
+  async function finishUnlock(epoch: number) {
+    if (workspaceEpochRef.current !== epoch) return;
     setUnlockPassword("");
     // Unlocked, the window leaves the locked view even if the items cannot
     // all be read, so that it says what an unlock found in the file.
@@ -1448,12 +1903,15 @@ function App() {
       (entries) => ({ entries, problem: null as string | null }),
       (error) => ({ entries: [] as VaultEntry[], problem: (error as { message?: string } | null)?.message ?? t("something went wrong") }),
     );
+    if (workspaceEpochRef.current !== epoch) return;
     setEntries(listed.entries);
+    lockedRef.current = false;
     setLocked(false);
     setVaultStatus("unlocked");
     loadWorkspaces();
     // A recovery key the owner never confirmed storing is shown again.
     const unconfirmed = await bridge.pendingRecoveryKey().catch(() => null);
+    if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
     if (unconfirmed) setRecoveryKey(unconfirmed);
     setNotice(listed.problem !== null ? t("Vault unlocked · its items could not be read · {problem}", { problem: listed.problem })
       : unconfirmed ? t("Vault unlocked · store the recovery key shown here") : t("Vault unlocked"));
@@ -1462,12 +1920,14 @@ function App() {
   async function unlock() {
     // A second press while the first is still unlocking would only be told
     // the vault is unlocked already.
-    if (!unlockPassword || unlocking.current) return;
-    unlocking.current = true;
+    const epoch = workspaceEpochRef.current;
+    if (!unlockPassword || unlockingEpochRef.current === epoch) return;
+    unlockingEpochRef.current = epoch;
     setUnlockingVisual(true);
     try {
       await bridge.unlock(unlockPassword);
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch) return;
       // Only a wrong password is said to be one: a file that did not pass
       // the unlock's checks is not put right by typing the password again.
       const failure = error as { code?: string; message?: string } | null;
@@ -1476,20 +1936,26 @@ function App() {
         : t("The vault was not unlocked · {problem}", { problem: failure?.message ?? t("something went wrong") }));
       return;
     } finally {
-      unlocking.current = false;
-      setUnlockingVisual(false);
+      if (unlockingEpochRef.current === epoch) unlockingEpochRef.current = null;
+      if (workspaceEpochRef.current === epoch) setUnlockingVisual(false);
     }
-    await finishUnlock();
+    if (workspaceEpochRef.current !== epoch) {
+      loadWorkspaces();
+      return;
+    }
+    await finishUnlock(epoch);
   }
 
   async function unlockWithBiometrics() {
-    if (unlocking.current || biometricWorking) return;
-    unlocking.current = true;
+    const epoch = workspaceEpochRef.current;
+    if (unlockingEpochRef.current === epoch || biometricWorking) return;
+    unlockingEpochRef.current = epoch;
     setBiometricWorking(true);
     setUnlockingVisual(true);
     try {
       await bridge.unlockWithBiometrics();
     } catch (error) {
+      if (workspaceEpochRef.current !== epoch) return;
       const failure = error as { code?: string; message?: string } | null;
       if (failure?.code === "biometric_invalidated" || failure?.code === "biometric_disabled" || failure?.code === "biometric_unavailable") {
         loadBiometric();
@@ -1497,29 +1963,44 @@ function App() {
       setNotice(commandMessage(error, t("{label} unlock did not complete", { label: biometric.label ?? t("Biometric") })));
       return;
     } finally {
-      unlocking.current = false;
-      setBiometricWorking(false);
-      setUnlockingVisual(false);
+      if (unlockingEpochRef.current === epoch) unlockingEpochRef.current = null;
+      if (workspaceEpochRef.current === epoch) {
+        setBiometricWorking(false);
+        setUnlockingVisual(false);
+      }
     }
-    await finishUnlock();
+    if (workspaceEpochRef.current !== epoch) {
+      loadWorkspaces();
+      return;
+    }
+    await finishUnlock(epoch);
   }
 
   async function createVault() {
     if (unlockPassword.length < 12) { setNotice(t("Use at least 12 characters for this device password")); return; }
+    const epoch = workspaceEpochRef.current;
     setUnlockingVisual(true);
     try {
       const recovery = await bridge.createVault(unlockPassword);
+      if (workspaceEpochRef.current !== epoch) {
+        loadWorkspaces();
+        return;
+      }
       if (recovery) setRecoveryKey(recovery);
       setUnlockPassword("");
       setVaultStatus("unlocked");
+      lockedRef.current = false;
       setLocked(false);
-      setEntries(await bridge.listEntries().catch(() => []));
+      const listed = await bridge.listEntries().catch(() => []);
+      if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
+      setEntries(listed);
       loadWorkspaces();
       setNotice(t("Vault created · store the recovery key offline"));
     } catch {
+      if (workspaceEpochRef.current !== epoch) return;
       setNotice(t("The vault could not be created at this location"));
     } finally {
-      setUnlockingVisual(false);
+      if (workspaceEpochRef.current === epoch) setUnlockingVisual(false);
     }
   }
 
@@ -1787,7 +2268,7 @@ function App() {
         )}
         {effectiveView === "settings" ? (
           <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <SettingsPanel activeVaultName={vaultSlots.length > 1 ? activeVaultLabel : null} localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} breachReport={breachReport} breachChecking={breachChecking} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onOpenShortcuts={() => setShortcutsOpen(true)} onOpenBreachCheck={() => setBreachConfirmOpen(true)} onNotice={setNotice} />
+            <SettingsPanel activeVaultName={vaultSlots.length > 1 ? activeVaultLabel : null} localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} breachReport={breachReport} breachChecking={breachChecking} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onBeforeVaultLock={() => { clearUnlockedUiState({ keepView: true }); }} onVaultLocked={() => { showLocked(); endPairing(); loadWorkspaces(); loadFill(); }} onUpdateHandoffFailed={() => { void syncWorkspaceAfterFailedUpdateLock(); }} onOpenShortcuts={() => setShortcutsOpen(true)} onOpenBreachCheck={() => setBreachConfirmOpen(true)} onNotice={setNotice} />
           </WorkspacePanel>
         ) : effectiveView === "devices" ? (
           <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
@@ -1804,7 +2285,7 @@ function App() {
           </WorkspacePanel>
         ) : effectiveView === "archives" ? (
           <WorkspacePanel key="archives" view="archives" eyebrow={t("ARCHIVE")} title={t("Copies put away on this device")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <ArchivesPanel canCopy={!locked} onCopied={() => { void bridge.listEntries().then(setEntries).catch(() => {}); }} onNotice={setNotice} />
+            <ArchivesPanel canCopy={!locked} onCopied={() => { const epoch = workspaceEpochRef.current; if (lockedRef.current) return; void bridge.listEntries().then((listed) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setEntries(listed); }).catch(() => {}); }} onNotice={setNotice} />
           </WorkspacePanel>
         ) : effectiveView === "browser" ? (
           <WorkspacePanel key="browser" view="browser" eyebrow={t("BROWSER")} title={t("Filling into a browser")} closeLabel={t("Close")} onClose={() => switchView(null)}>
@@ -3645,7 +4126,7 @@ function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: Deleted
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ activeVaultName, localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onOpenShortcuts, onOpenBreachCheck, onNotice }: { activeVaultName: string | null; localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ activeVaultName, localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onOpenShortcuts, onOpenBreachCheck, onNotice }: { activeVaultName: string | null; localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const themeChoices: readonly (readonly [ThemePreference, MessageKey])[] = [
     ["system", "System"],
@@ -3756,7 +4237,7 @@ function SettingsPanel({ activeVaultName, localePreference, onLocaleChange, them
     </div>
 
     <div className="settings-section">
-      <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onVaultLocked={onVaultLocked} onNotice={onNotice} />
+      <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onBeforeVaultLock={onBeforeVaultLock} onVaultLocked={onVaultLocked} onUpdateHandoffFailed={onUpdateHandoffFailed} onNotice={onNotice} />
     </div>
   </div>;
 }
@@ -3859,7 +4340,7 @@ function BiometricUnlockSection({ status, locked, onChange, onNotice }: { status
 }
 
 /** Opt-in 2-of-2 verified update check, download, and installer handoff (ADR-0003). */
-function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPeriodically, onVaultLocked, onNotice }: { checkUpdatesPeriodically: boolean; locked: boolean; onCheckUpdatesPeriodically: (enabled: boolean) => void; onVaultLocked: () => void; onNotice: (text: string) => void }) {
+function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPeriodically, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onNotice }: { checkUpdatesPeriodically: boolean; locked: boolean; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [version, setVersion] = useState<string>("");
   const [checking, setChecking] = useState(false);
@@ -3907,12 +4388,14 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
   async function openVerified() {
     setOpening(true);
     setProblem(null);
+    onBeforeVaultLock();
     try {
       await bridge.openVerifiedUpdate();
       onVaultLocked();
       onNotice(t("Vault locked and verified installer opened"));
     } catch (error) {
       setProblem(commandMessage(error, t("Could not open the verified installer")));
+      onUpdateHandoffFailed();
     } finally {
       setOpening(false);
     }

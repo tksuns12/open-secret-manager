@@ -14,6 +14,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use futures_util::{Sink, Stream};
@@ -47,6 +48,11 @@ const MAX_WS_PAYLOAD: usize = 64 * 1024;
 
 /// Maximum bytes emitted per outgoing WebSocket Binary frame.
 const MAX_WS_WRITE_CHUNK: usize = 32 * 1024;
+
+/// Tighter deadline for reading HTTP upgrade request headers on `--ws-listen`
+/// so stalled pre-header TCP connections cannot linger for the full TLS
+/// `HANDSHAKE_TIMEOUT`.
+pub(crate) const WS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Header trusted for client IP rate-limiting when `osm-relay`'s WebSocket
 /// listener sits behind a local/private reverse proxy.
@@ -92,6 +98,20 @@ fn is_private_v6(v6: Ipv6Addr) -> bool {
         // ULA fc00::/7 (includes Fly.io 6PN fdaa::/16) and link-local fe80::/10.
         || (seg0 & 0xfe00) == 0xfc00
         || (seg0 & 0xffc0) == 0xfe80
+}
+
+/// Returns whether pre-header WebSocket upgrades from `socket_peer` must be
+/// capped by per-socket-IP permits immediately on `TcpListener::accept`.
+///
+/// Enforced whenever proxy IP headers are disabled, and also for untrusted
+/// non-private peers even when proxy headers are enabled (whose headers are
+/// ignored by [`resolve_client_ip`]). Trusted loopback/private reverse proxies
+/// multiplexing many clients are exempt from pre-header per-socket-IP caps.
+pub(crate) fn should_limit_ws_upgrade_socket_ip(
+    socket_peer: IpAddr,
+    config: &RelayWsConfig,
+) -> bool {
+    config.trust_proxy_header.is_none() || !is_private_proxy_ip(socket_peer)
 }
 
 /// Resolves the client IP used for `MAX_UNAUTH_PER_IP` accounting.
@@ -262,23 +282,21 @@ enum CloseState {
     Closed,
 }
 
-/// Adapts a `WebSocketStream<TcpStream>` carrying RFC 6455 Binary frames into a
+/// Adapts a `WebSocketStream<S>` carrying RFC 6455 Binary frames into a
 /// raw `AsyncRead + AsyncWrite` byte stream for `osm-relay`.
-pub(crate) struct WsByteStream {
-    ws: WebSocketStream<TcpStream>,
+pub(crate) struct WsByteStream<S = TcpStream> {
+    ws: WebSocketStream<S>,
     read_buf: Bytes,
     read_pos: usize,
-    pending_written: usize,
     close_state: CloseState,
 }
 
-impl WsByteStream {
-    pub(crate) fn new(ws: WebSocketStream<TcpStream>) -> Self {
+impl<S: AsyncRead + AsyncWrite + Unpin> WsByteStream<S> {
+    pub(crate) fn new(ws: WebSocketStream<S>) -> Self {
         Self {
             ws,
             read_buf: Bytes::new(),
             read_pos: 0,
-            pending_written: 0,
             close_state: CloseState::Open,
         }
     }
@@ -326,7 +344,7 @@ impl WsByteStream {
     }
 }
 
-impl AsyncRead for WsByteStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsByteStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -385,7 +403,7 @@ impl AsyncRead for WsByteStream {
     }
 }
 
-impl AsyncWrite for WsByteStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsByteStream<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -396,20 +414,6 @@ impl AsyncWrite for WsByteStream {
                 io::ErrorKind::BrokenPipe,
                 "WebSocket stream closed",
             )));
-        }
-        if self.pending_written > 0 {
-            return match Pin::new(&mut self.ws).poll_flush(cx) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(Ok(())) => {
-                    let written = self.pending_written.min(buf.len());
-                    self.pending_written = 0;
-                    Poll::Ready(Ok(written))
-                }
-                Poll::Ready(Err(err)) => {
-                    self.pending_written = 0;
-                    Poll::Ready(Err(io::Error::other(err)))
-                }
-            };
         }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
@@ -423,17 +427,15 @@ impl AsyncWrite for WsByteStream {
                 if let Err(err) = Pin::new(&mut self.ws).start_send(Message::Binary(payload)) {
                     return Poll::Ready(Err(io::Error::other(err)));
                 }
-                // Flush onto the underlying TCP stream so callers using
-                // `write_all` without an explicit `flush` (such as
-                // `write_frame` on the relay control channel) never leave
-                // framed messages stranded in tungstenite's write buffer.
+                // Push buffered bytes onto the underlying transport when it is
+                // immediately writable, but always report `Ok(take)` once
+                // `start_send` has accepted the frame so `poll_write` never
+                // returns `Poll::Pending` after consuming input. Callers drive
+                // completion with `poll_flush` (as `write_frame` and
+                // `tokio::io::copy_bidirectional` do).
                 match Pin::new(&mut self.ws).poll_flush(cx) {
-                    Poll::Ready(Ok(())) => Poll::Ready(Ok(take)),
                     Poll::Ready(Err(err)) => Poll::Ready(Err(io::Error::other(err))),
-                    Poll::Pending => {
-                        self.pending_written = take;
-                        Poll::Pending
-                    }
+                    Poll::Ready(Ok(())) | Poll::Pending => Poll::Ready(Ok(take)),
                 }
             }
         }
@@ -519,5 +521,156 @@ mod tests {
         );
         // Without opt-in, even loopback ignores headers.
         assert_eq!(resolve_client_ip(loopback, &headers, None), loopback);
+    }
+
+    #[tokio::test]
+    async fn ws_byte_stream_poll_write_never_drops_or_duplicates_under_backpressure() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        };
+        use std::task::Waker;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        struct WriteGate {
+            blocked: AtomicBool,
+            waker: Mutex<Option<Waker>>,
+        }
+
+        impl WriteGate {
+            fn new(blocked: bool) -> Arc<Self> {
+                Arc::new(Self {
+                    blocked: AtomicBool::new(blocked),
+                    waker: Mutex::new(None),
+                })
+            }
+
+            fn set_blocked(&self, blocked: bool) {
+                self.blocked.store(blocked, Ordering::SeqCst);
+                if !blocked {
+                    if let Some(waker) = self.waker.lock().unwrap().take() {
+                        waker.wake();
+                    }
+                }
+            }
+        }
+
+        struct GatedIo<S> {
+            inner: S,
+            gate: Arc<WriteGate>,
+        }
+
+        impl<S: AsyncRead + Unpin> AsyncRead for GatedIo<S> {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+
+        impl<S: AsyncWrite + Unpin> AsyncWrite for GatedIo<S> {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if self.gate.blocked.load(Ordering::SeqCst) {
+                    *self.gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                Pin::new(&mut self.inner).poll_write(cx, buf)
+            }
+
+            fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                if self.gate.blocked.load(Ordering::SeqCst) {
+                    *self.gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                Pin::new(&mut self.inner).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.inner).poll_shutdown(cx)
+            }
+        }
+
+        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
+        let gate = WriteGate::new(true);
+        let mut cfg = ws_config();
+        // Keep the internal write buffer tiny so backpressure engages quickly.
+        cfg.write_buffer_size = 64;
+        cfg.max_write_buffer_size = 128;
+
+        let mut server = WsByteStream::new(
+            WebSocketStream::from_raw_socket(
+                GatedIo {
+                    inner: server_io,
+                    gate: gate.clone(),
+                },
+                Role::Server,
+                Some(cfg),
+            )
+            .await,
+        );
+        let mut client = WsByteStream::new(
+            WebSocketStream::from_raw_socket(client_io, Role::Client, Some(ws_config())).await,
+        );
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        // Even while the underlying socket is blocked, a `poll_write` that
+        // queues bytes into tungstenite MUST return `Poll::Ready(Ok(n))` (never
+        // `Poll::Pending` after consuming bytes).
+        let mut expected = Vec::new();
+        let first = b"FIRST-FRAME-PAYLOAD";
+        match Pin::new(&mut server).poll_write(&mut cx, first) {
+            Poll::Ready(Ok(n)) => {
+                assert_eq!(n, first.len());
+                expected.extend_from_slice(&first[..n]);
+            }
+            other => panic!("expected Ready(Ok) when frame accepted, got {other:?}"),
+        }
+
+        // Fill until tungstenite's write buffer actually exerts backpressure
+        // (`poll_ready` returns `Poll::Pending` before consuming any bytes).
+        let cancelled_buf = vec![0xEEu8; 200];
+        let mut hit_pending = false;
+        for i in 0..8u8 {
+            let chunk = vec![0x30 + i; 48];
+            match Pin::new(&mut server).poll_write(&mut cx, &chunk) {
+                Poll::Ready(Ok(n)) => expected.extend_from_slice(&chunk[..n]),
+                Poll::Pending => {
+                    hit_pending = true;
+                    break;
+                }
+                Poll::Ready(Err(err)) => panic!("unexpected write error: {err}"),
+            }
+        }
+        if !hit_pending {
+            assert!(matches!(
+                Pin::new(&mut server).poll_write(&mut cx, &cancelled_buf),
+                Poll::Pending
+            ));
+        }
+
+        // Simulate cancellation of the `Pending` write: switch to a completely
+        // different buffer after unblocking. None of `cancelled_buf` may appear
+        // on the wire, and every byte of `after_cancel` MUST arrive intact.
+        gate.set_blocked(false);
+        let after_cancel = b"AFTER-CANCEL-DISTINCT-PAYLOAD";
+        server.write_all(after_cancel).await.unwrap();
+        server.flush().await.unwrap();
+        expected.extend_from_slice(after_cancel);
+
+        let mut received = vec![0u8; expected.len()];
+        client.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, expected);
     }
 }

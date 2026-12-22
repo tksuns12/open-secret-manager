@@ -528,13 +528,38 @@ pub(crate) fn remove_slot_files(vault_path: &Path) -> std::io::Result<()> {
             }
         }
     }
+    remove_attachments_dir(vault_path);
+    remove_attachments_dir(&directory.join(RECOVERED));
+    remove_attachments_dir(&directory.join(RECOVERED_PARTIAL));
+    Ok(())
+}
+
+/// Removes the sibling encrypted attachments directory for `vault_path` if it
+/// exists and is a real directory (never following a symlink).
+fn remove_attachments_dir(vault_path: &Path) {
     let attachments = osm_vault_core::attachments_dir_for(vault_path);
     if std::fs::symlink_metadata(&attachments)
         .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
     {
         let _ = std::fs::remove_dir_all(&attachments);
     }
-    Ok(())
+}
+
+/// Moves the sibling encrypted attachments directory belonging to `from_vault`
+/// to the sibling location for `to_vault`, if it exists and is a real directory
+/// (never following a symlink).
+fn move_attachments_dir(from_vault: &Path, to_vault: &Path) -> std::io::Result<()> {
+    let from = osm_vault_core::attachments_dir_for(from_vault);
+    if !std::fs::symlink_metadata(&from)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+    {
+        return Ok(());
+    }
+    let to = osm_vault_core::attachments_dir_for(to_vault);
+    if from == to {
+        return Ok(());
+    }
+    rename_when_closed(&from, &to)
 }
 
 /// Renames a file of the vault. On Windows a file that is open cannot be
@@ -570,18 +595,21 @@ fn rename_when_closed(from: &Path, to: &Path) -> std::io::Result<()> {
 /// reset, so that what an interruption leaves is a device without a vault
 /// rather than a vault that has lost its control plane.
 fn move_vault_files(vault_path: &Path, archive: &Path, vault_first: bool) -> std::io::Result<()> {
+    move_vault_files_inner(vault_path, archive, vault_first, true)
+}
+
+fn move_vault_files_inner(
+    vault_path: &Path,
+    archive: &Path,
+    vault_first: bool,
+    include_attachments: bool,
+) -> std::io::Result<()> {
     let directory = vault_path.parent().unwrap_or(Path::new("."));
     let vault_name = vault_path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut names: Vec<&str> = VAULT_FILES.to_vec();
-    if vault_first {
-        names.insert(0, &vault_name);
-    } else {
-        names.push(&vault_name);
-    }
-    for name in names {
+    let move_one = |name: &str| -> std::io::Result<()> {
         // The main file after its side files in either order.
         for suffix in ["-wal", "-shm", "-journal", ""] {
             let file = format!("{name}{suffix}");
@@ -600,19 +628,42 @@ fn move_vault_files(vault_path: &Path, archive: &Path, vault_first: bool) -> std
                 }
             }
         }
-    }
-    let attachments = osm_vault_core::attachments_dir_for(vault_path);
-    if std::fs::symlink_metadata(&attachments)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
-    {
-        if let Some(dir_name) = attachments.file_name() {
-            rename_when_closed(&attachments, &archive.join(dir_name)).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("{}: {error}", dir_name.to_string_lossy()),
-                )
-            })?;
+        Ok(())
+    };
+    let move_attachments = || -> std::io::Result<()> {
+        if !include_attachments {
+            return Ok(());
         }
+        let attachments = osm_vault_core::attachments_dir_for(vault_path);
+        if std::fs::symlink_metadata(&attachments)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        {
+            if let Some(dir_name) = attachments.file_name() {
+                rename_when_closed(&attachments, &archive.join(dir_name)).map_err(|error| {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("{}: {error}", dir_name.to_string_lossy()),
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    };
+    if vault_first {
+        move_one(&vault_name)?;
+        for name in VAULT_FILES {
+            move_one(name)?;
+        }
+        move_attachments()?;
+    } else {
+        for name in VAULT_FILES {
+            move_one(name)?;
+        }
+        // Move old attachments before the vault file so that once the old
+        // vault file is gone, any attachments directory present beside
+        // `vault_path` belongs to the replacement vault.
+        move_attachments()?;
+        move_one(&vault_name)?;
     }
     Ok(())
 }
@@ -650,16 +701,24 @@ fn finish_put_away(vault_path: &Path, reason: PutAway, archive: &Path) -> std::i
 /// Archives the old vault and puts the recovered vault in its place.
 fn replace_with_recovered(vault_path: &Path) -> std::io::Result<PathBuf> {
     let directory = vault_path.parent().unwrap_or(Path::new("."));
-    let archive = archive_vault_files(vault_path, false)?;
     let recovered_path = directory.join(RECOVERED);
     let recovered_attachments = osm_vault_core::attachments_dir_for(&recovered_path);
-    if std::fs::symlink_metadata(&recovered_attachments)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
-    {
-        let dest_attachments = osm_vault_core::attachments_dir_for(vault_path);
-        std::fs::rename(&recovered_attachments, &dest_attachments)?;
-    }
-    std::fs::rename(recovered_path, vault_path)?;
+    let has_recovered_attachments = std::fs::symlink_metadata(&recovered_attachments)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir());
+    // When resuming an interrupted replacement after `move_attachments_dir`
+    // already placed the new attachments beside `vault_path` (before the final
+    // `recovered.sqlite3 -> vault.sqlite3` rename), `vault_path` and
+    // `recovered.attachments` are both absent — keep the new attachments in
+    // place rather than archiving them away.
+    let archive = new_archive(directory)?;
+    move_vault_files_inner(
+        vault_path,
+        &archive,
+        false,
+        vault_path.exists() || has_recovered_attachments,
+    )?;
+    move_attachments_dir(&recovered_path, vault_path)?;
+    rename_when_closed(&recovered_path, vault_path)?;
     // Nothing was here to put away: no folder is left for nothing.
     let _ = std::fs::remove_dir(&archive);
     Ok(archive)
@@ -715,9 +774,14 @@ fn with_stores_closed<T>(
 /// one that was interrupted before, and finishes putting a copy away.
 pub fn finish_interrupted_recovery(vault_path: &Path) {
     let directory = vault_path.parent().unwrap_or(Path::new("."));
-    let _ = std::fs::remove_file(directory.join(RECOVERED_PARTIAL));
-    if directory.join(RECOVERED).exists() {
+    let partial = directory.join(RECOVERED_PARTIAL);
+    let _ = std::fs::remove_file(&partial);
+    remove_attachments_dir(&partial);
+    let complete = directory.join(RECOVERED);
+    if complete.exists() {
         let _ = replace_with_recovered(vault_path);
+    } else {
+        remove_attachments_dir(&complete);
     }
     let marker = directory.join(PUTTING_AWAY);
     if let Ok(under_way) = std::fs::read_to_string(&marker) {
@@ -1093,9 +1157,20 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>, control
     {
         let mut vault = slot.vault.lock().await;
         if let Some(vault) = vault.as_mut() {
+            let mut reconciled_rows = false;
             match control::reconcile(vault, &state) {
-                Ok(reconciled) => removed |= reconciled.removed,
+                Ok(reconciled) => {
+                    removed |= reconciled.removed;
+                    reconciled_rows = reconciled.authorized > 0
+                        || reconciled.revoked > 0
+                        || !reconciled.installed.is_empty()
+                        || reconciled.released > 0
+                        || reconciled.endorsed > 0;
+                }
                 Err(error) => failure = Some(error.to_string()),
+            }
+            if reconciled_rows && vault.is_unlocked() {
+                slot.rows_seen.keep_up(vault);
             }
             // A control state with no genesis says nothing of who may
             // write, nor does one the device does not take for the vault's.
@@ -1264,6 +1339,7 @@ pub async fn set_relay<R: Runtime>(
             .filter(|vault| vault.is_unlocked())
             .ok_or_else(locked)?;
         vault.set_relay(code.as_deref().map(String::as_str))?;
+        slot.rows_seen.keep_up(vault);
     }
     if let Some(control) = slot.network.control().await {
         refresh_relay(&slot, &control).await;
@@ -2206,14 +2282,22 @@ pub async fn recover_vault<R: Runtime>(
                 .filter(|vault| vault.is_unlocked())
                 .ok_or_else(locked)?;
             let _ = std::fs::remove_file(&partial);
+            remove_attachments_dir(&partial);
+            if !complete.exists() {
+                remove_attachments_dir(&complete);
+            }
             let (mut fork, recovery, report) = inner.fork(&partial, &fork_password)?;
             // The new vault keeps its recovery key until the owner confirms
             // having stored it: this can stop before the key is shown.
             fork.keep_recovery_key_until_confirmed(&recovery)?;
             drop(fork);
+            // Move re-encrypted attachments before the database rename so
+            // `RECOVERED` only appears once both the database and its
+            // attachments are in place for `finish_interrupted_recovery`.
+            move_attachments_dir(&partial, &complete).map_err(storage_error)?;
             // From here on the recovery is finished at the next launch even if
             // the app stops.
-            std::fs::rename(&partial, &complete).map_err(storage_error)?;
+            rename_when_closed(&partial, &complete).map_err(storage_error)?;
             Ok((recovery.to_string(), report))
         })
         .await
@@ -2357,15 +2441,24 @@ pub(crate) async fn restore_slot<R: Runtime>(
             let (partial, complete) =
                 (directory.join(RECOVERED_PARTIAL), directory.join(RECOVERED));
             let _ = std::fs::remove_file(&partial);
+            remove_attachments_dir(&partial);
+            if !complete.exists() {
+                remove_attachments_dir(&complete);
+            }
             let (mut fork, new_recovery, report) = restored.fork(&partial, &password)?;
             // Kept until the owner confirms having stored it: this can stop before
             // the key is shown.
             fork.keep_recovery_key_until_confirmed(&new_recovery)?;
             drop((fork, restored));
+            // Move re-encrypted attachments before the database rename so
+            // `RECOVERED` only appears once both the database and its
+            // attachments are in place for `finish_interrupted_recovery`.
+            move_attachments_dir(&partial, &complete).map_err(storage_error)?;
             // From here on the new vault takes its place at the next launch even if
             // the app stops.
-            std::fs::rename(&partial, &complete).map_err(storage_error)?;
-            std::fs::rename(&complete, &vault_path).map_err(storage_error)?;
+            rename_when_closed(&partial, &complete).map_err(storage_error)?;
+            move_attachments_dir(&complete, &vault_path).map_err(storage_error)?;
+            rename_when_closed(&complete, &vault_path).map_err(storage_error)?;
             let mut made = osm_vault_core::Vault::open(&vault_path)?;
             made.unlock(&password)?;
             Ok((made, new_recovery.to_string(), report, kept))
@@ -3147,6 +3240,7 @@ async fn finish_join(
         joiner
             .finish_in_place(&grant, true, &committed, vault)
             .map_err(network_error)?;
+        slot.rows_seen.keep_up(vault);
         slot.network
             .peers
             .lock()

@@ -192,18 +192,35 @@ Mac and in a Linux container, written for one.
    [Unit]
    Description=Open Secret Manager relay
    After=network-online.target
+   Wants=network-online.target
 
    [Service]
    ExecStart=/usr/local/bin/osm-relay /var/lib/osm-relay [::]:47830 relay.example.org:47830
    DynamicUser=yes
    StateDirectory=osm-relay
+   StateDirectoryMode=0700
    Restart=on-failure
+   NoNewPrivileges=yes
+   PrivateTmp=yes
+   ProtectSystem=strict
+   ProtectHome=yes
+   ProtectKernelTunables=yes
+   ProtectKernelModules=yes
+   ProtectControlGroups=yes
+   RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+   CapabilityBoundingSet=
 
    [Install]
    WantedBy=multi-user.target
    ```
 
-   and `journalctl -u osm-relay` shows the code.
+   `DynamicUser=yes` runs the relay as a transient non-root user, and
+   `StateDirectory=osm-relay` gives it `/var/lib/osm-relay`, owned by that
+   user with mode `0700`. `ProtectSystem=strict` makes the rest of the
+   system read-only, and that directory stays the only place the relay can
+   write, which is where its identity and token belong. Put your own
+   addresses in `ExecStart`, then `systemctl enable --now osm-relay`;
+   `journalctl -u osm-relay` shows the code.
 4. In the desktop app, unlocked: Devices, then "On different networks?
    Reach your devices through a relay you run…", and paste the code. The
    panel then says whether this computer is connected to the relay. The

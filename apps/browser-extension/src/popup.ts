@@ -14,7 +14,14 @@
 
 import { applyDocumentI18n, msg } from "./i18n.ts";
 import type { CardReply, CardRequest, FillReply, FillRequest, IdentityReply, IdentityRequest, PasskeyReply, PasskeyRequest, SignupReply, SignupRequest } from "./protocol.ts";
-import { loadStandaloneSnapshotBytes, saveStandaloneSnapshotBytes } from "./standalone-storage.ts";
+import {
+  createStandaloneWriterId,
+  loadStandaloneSnapshot,
+  parseStoredSnapshotMeta,
+  saveStandaloneSnapshotBytes,
+  STANDALONE_VAULT_KEY,
+  StandaloneSnapshotConflictError,
+} from "./standalone-storage.ts";
 import { avatarGlyphFor, initExtensionTheme } from "./theme.ts";
 import { loadWasmVault } from "./wasm-vault.ts";
 import type {
@@ -89,6 +96,8 @@ const LABELS: Record<Mark, string> = {
 const params = new URLSearchParams(location.search);
 const standaloneClaimId = params.get("standaloneRequest");
 
+const WRITER_ID = createStandaloneWriterId();
+
 let currentMode: Mode = "native";
 let activeTabId: number | null = null;
 let activePort: chrome.runtime.Port | null = null;
@@ -96,6 +105,7 @@ let activeRequest: ActiveStandaloneRequest | null = null;
 let activeContext: RequestContext = { typedUsername: "", hasTypedPassword: false };
 let activeWasm: WasmVault | null = null;
 let activeVault: WasmStandaloneVaultHandle | null = null;
+let activeVaultGeneration: number | null = null;
 let activePrfDescriptor: WebAuthnPrfDescriptorDto | null = null;
 let unlocking = false;
 
@@ -120,6 +130,7 @@ function wipeVault(nextState: "locked" | "wiped" = "wiped") {
     try { activeVault.free(); } catch { /* already freed */ }
     activeVault = null;
   }
+  activeVaultGeneration = null;
   if (activeRequest?.type === "save_offer") {
     activeRequest.password = "";
     activeRequest.username = "";
@@ -136,6 +147,56 @@ function wipeVault(nextState: "locked" | "wiped" = "wiped") {
 
 window.addEventListener("pagehide", () => wipeVault("wiped"));
 window.addEventListener("beforeunload", () => wipeVault("wiped"));
+
+async function persistPopupVault(vault: WasmStandaloneVaultHandle): Promise<void> {
+  try {
+    activeVaultGeneration = await saveStandaloneSnapshotBytes(
+      vault.export_snapshot(),
+      undefined,
+      undefined,
+      { expectedGeneration: activeVaultGeneration, writerId: WRITER_ID },
+    );
+  } catch (err) {
+    if (err instanceof StandaloneSnapshotConflictError) {
+      if (err.reason === "wiped") {
+        wipeVault("wiped");
+        requestCard.hidden = true;
+        setupBox.hidden = false;
+        throw new Error(
+          msg("vaultWipedElsewhereNotice", "The local standalone vault was wiped in another page. Keys have been cleared from memory."),
+        );
+      }
+      wipeVault("locked");
+      throw new Error(
+        msg("vaultChangedElsewhereNotice", "The standalone vault was updated in another window. Re-unlock to load the latest changes."),
+      );
+    }
+    throw err;
+  }
+}
+
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== "local" || !(STANDALONE_VAULT_KEY in changes)) return;
+  const nextMeta = parseStoredSnapshotMeta(changes[STANDALONE_VAULT_KEY]?.newValue);
+  if (!nextMeta.hasVault) {
+    if (activeVault || activeVaultGeneration !== null) {
+      wipeVault("wiped");
+      requestCard.hidden = true;
+      if (currentMode === "standalone") setupBox.hidden = false;
+      showStandaloneError(
+        msg("vaultWipedElsewhereNotice", "The local standalone vault was wiped in another page. Keys have been cleared from memory."),
+      );
+    }
+    return;
+  }
+  if (nextMeta.writerId === WRITER_ID) return;
+  if (activeVault) {
+    wipeVault("locked");
+    showStandaloneError(
+      msg("vaultChangedElsewhereNotice", "The standalone vault was updated in another window. Re-unlock to load the latest changes."),
+    );
+  }
+});
 
 function render(mark: Mark, text: string) {
   badgeEl.dataset.mark = mark;
@@ -247,15 +308,16 @@ async function prepareStandaloneRequest(req: ActiveStandaloneRequest, ctx?: Part
   }
 
   try {
-    const [wasm, snapshot] = await Promise.all([loadWasmVault(), loadStandaloneSnapshotBytes()]);
+    const [wasm, loaded] = await Promise.all([loadWasmVault(), loadStandaloneSnapshot()]);
     if (activeRequest !== req) return;
-    if (!snapshot) {
+    if (!loaded) {
       setupBox.hidden = false;
       requestCard.hidden = true;
       return;
     }
     activeWasm = wasm;
-    activeVault = wasm.WasmStandaloneVault.from_snapshot(snapshot);
+    activeVault = wasm.WasmStandaloneVault.from_snapshot(loaded.bytes);
+    activeVaultGeneration = loaded.generation;
     setVaultState("locked");
     const prfJson = activeVault.prf_descriptor_json();
     activePrfDescriptor = prfJson ? (JSON.parse(prfJson) as WebAuthnPrfDescriptorDto) : null;
@@ -625,7 +687,7 @@ function renderStandaloneCreateForm(
             origin,
           ),
         ) as FillCredentialsDto;
-        await saveStandaloneSnapshotBytes(vault.export_snapshot());
+        await persistPopupVault(vault);
         pwInput.value = "";
         onSaveFill(creds);
       } catch (err) {
@@ -664,7 +726,7 @@ function renderStandaloneCreateForm(
             try {
               if (hasCurrentPassword) {
                 const creds = JSON.parse(vault.update_and_fill_password_json(item.id, pwInput.value, origin)) as FillCredentialsDto;
-                await saveStandaloneSnapshotBytes(vault.export_snapshot());
+                await persistPopupVault(vault);
                 pwInput.value = "";
                 onUpdateFill(creds);
               } else if (onFillExisting) {
@@ -767,7 +829,7 @@ function renderUnlockedPicker() {
               pwInput.value,
               req.origin,
             );
-            await saveStandaloneSnapshotBytes(vault.export_snapshot());
+            await persistPopupVault(vault);
             finishSave(false);
           } catch (err) {
             showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
@@ -821,7 +883,7 @@ function renderUnlockedPicker() {
               void (async () => {
                 try {
                   vault.update_and_fill_password_json(item.id, pwInput.value, req.origin);
-                  await saveStandaloneSnapshotBytes(vault.export_snapshot());
+                  await persistPopupVault(vault);
                   finishSave(true);
                 } catch (err) {
                   showStandaloneError(err instanceof Error ? err.message : msg("errRefused", "Open Secret Manager refused the request. Nothing was filled."));
@@ -1112,7 +1174,7 @@ function renderUnlockedPicker() {
               const intoId = targetSelect?.value || undefined;
               // Unlocking via Master Password or WebAuthn PRF (userVerification="required") verifies the owner.
               const credential = vault.approve_passkey_create_json(req.origin, req.options, intoId, true);
-              await saveStandaloneSnapshotBytes(vault.export_snapshot());
+              await persistPopupVault(vault);
               sendStandaloneReplyAndWipe({
                 type: "passkey_reply",
                 requestId: req.requestId,
@@ -1155,7 +1217,7 @@ function renderUnlockedPicker() {
               void (async () => {
                 try {
                   const credential = vault.approve_passkey_get_json(req.origin, req.options, pk.itemId, pk.credentialId, true);
-                  await saveStandaloneSnapshotBytes(vault.export_snapshot());
+                  await persistPopupVault(vault);
                   sendStandaloneReplyAndWipe({
                     type: "passkey_reply",
                     requestId: req.requestId,

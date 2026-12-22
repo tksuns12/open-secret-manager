@@ -2339,6 +2339,17 @@ button.history-note:hover {
   box-shadow: var(--shadow-md);
 }
 
+/* Keep bottom controls (e.g. Settings update actions) reachable above the floating recovery card. */
+.content-pane:has(.recovery-overlay) .workspace-view,
+.content-pane:has(.recovery-overlay) .detail-column {
+  scroll-padding-bottom: 220px;
+}
+
+.content-pane:has(.recovery-overlay) .workspace-view-inner,
+.content-pane:has(.recovery-overlay) .detail-column {
+  padding-bottom: 240px;
+}
+
 .recovery-card button {
   width: fit-content;
   padding: 7px 12px;

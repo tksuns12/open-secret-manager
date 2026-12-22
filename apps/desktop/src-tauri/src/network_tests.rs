@@ -937,6 +937,78 @@ fn an_interrupted_recovery_is_finished_or_discarded_at_launch() {
 }
 
 #[test]
+fn interrupted_recovery_preserves_and_cleans_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite3");
+    let (mut vault, _) = Vault::create(&path, PASSWORD).unwrap();
+    let created = vault.put(Item::new("Attached")).unwrap();
+    let (orig_att, _) = vault
+        .attach_bytes(
+            &created.item_id,
+            &created.revision,
+            "secret.txt",
+            Some("text/plain"),
+            b"interrupted-recovery-payload",
+        )
+        .unwrap();
+
+    // 1) Interrupted before `partial -> complete`: both partial DB and its
+    // sibling `recovered.sqlite3.attachments` are discarded.
+    let partial = dir.path().join("recovered.sqlite3.partial");
+    drop(vault.fork(&partial, PASSWORD).unwrap());
+    let partial_att = osm_vault_core::attachments_dir_for(&partial);
+    assert!(partial_att.is_dir());
+    network::finish_interrupted_recovery(&path);
+    assert!(!partial.exists());
+    assert!(!partial_att.exists());
+
+    // 2) Interrupted after moving attachments to `recovered.attachments` but
+    // before renaming `partial -> complete`: orphaned `recovered.attachments`
+    // is also discarded when `recovered.sqlite3` does not exist.
+    let complete = dir.path().join("recovered.sqlite3");
+    drop(vault.fork(&partial, PASSWORD).unwrap());
+    let complete_att = osm_vault_core::attachments_dir_for(&complete);
+    std::fs::rename(&partial_att, &complete_att).unwrap();
+    assert!(complete_att.is_dir());
+    network::finish_interrupted_recovery(&path);
+    assert!(!partial.exists());
+    assert!(!complete_att.exists());
+    assert_eq!(
+        &*vault
+            .read_attachment_text(&created.item_id, &orig_att.id)
+            .unwrap(),
+        "interrupted-recovery-payload"
+    );
+
+    // 3) Interrupted AFTER `recovered.attachments` was moved to `attachments`
+    // (old vault already archived) but BEFORE `recovered.sqlite3 -> vault.sqlite3`:
+    // relaunch must keep the new `attachments/` directory in place!
+    let (fork, _, _) = vault.fork(&complete, PASSWORD).unwrap();
+    let new_vault_id = fork.vault_id();
+    let new_att_id = fork.get(&created.item_id).unwrap().item.attachments[0]
+        .id
+        .clone();
+    drop((fork, vault));
+    // Simulate archiving old vault + moving `recovered.attachments -> attachments`.
+    std::fs::remove_dir_all(osm_vault_core::attachments_dir_for(&path)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&complete_att, osm_vault_core::attachments_dir_for(&path)).unwrap();
+    assert!(complete.exists());
+    assert!(!complete_att.exists());
+
+    network::finish_interrupted_recovery(&path);
+    let mut current = Vault::open(&path).unwrap();
+    assert_eq!(current.vault_id(), new_vault_id);
+    current.unlock(PASSWORD).unwrap();
+    assert_eq!(
+        &*current
+            .read_attachment_text(&created.item_id, &new_att_id)
+            .unwrap(),
+        "interrupted-recovery-payload"
+    );
+}
+
+#[test]
 fn a_removed_device_is_reset_and_joins_again() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (app_a, app_b) = (shell(dir_a.path()), shell(dir_b.path()));

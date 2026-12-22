@@ -432,6 +432,7 @@ fn clear_last_secret_via_registered_app() {
 /// Locks the vault and closes an opened archived copy, which is unlocked
 /// too. Clears any secret last copied to the clipboard and aborts/revokes any
 /// pending pairing. Says whether either was open.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn lock_everything(state: &AppState) -> bool {
     clear_last_secret_via_registered_app();
     lock_everything_state(state).await
@@ -1774,6 +1775,7 @@ async fn delete_entry<R: tauri::Runtime>(
         message: "vault is locked".into(),
     })?;
     vault.delete(&id, &expected_revision)?;
+    slot.rows_seen.keep_up(vault);
     network::schedule_sync_slot(&app, &slot);
     workspaces::emit_workspaces_changed(&app);
     Ok(())
@@ -1894,6 +1896,7 @@ async fn resolve_entry<R: tauri::Runtime>(
             actual: "<superseded>".into(),
         })?;
     vault.resolve(&id, kept.item, &heads)?;
+    slot.rows_seen.keep_up(vault);
     network::schedule_sync_slot(&app, &slot);
     Ok(())
 }
@@ -2006,6 +2009,7 @@ async fn accept_held<R: tauri::Runtime>(
         message: "vault is locked".into(),
     })?;
     vault.accept_quarantined(&revision)?;
+    slot.rows_seen.keep_up(vault);
     network::schedule_sync_slot(&app, &slot);
     Ok(())
 }
@@ -2024,7 +2028,9 @@ async fn discard_held<R: tauri::Runtime>(
         code: "locked",
         message: "vault is locked".into(),
     })?;
-    if vault.discard_quarantined(&revision)?.is_some() {
+    let discarded = vault.discard_quarantined(&revision)?;
+    slot.rows_seen.keep_up(vault);
+    if discarded.is_some() {
         network::schedule_sync_slot(&app, &slot);
     }
     Ok(())

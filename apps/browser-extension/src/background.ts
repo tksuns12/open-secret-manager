@@ -21,6 +21,7 @@ import { defaultBrowserLabel, detectBrowserKind, loadRemoteConfig, RemoteFillSes
 import { clampIdleLockMinutes, defaultStandaloneConfig, loadStandaloneConfig, loadStandaloneSnapshotMeta, saveStandaloneConfig, STANDALONE_CONFIG_KEY, STANDALONE_VAULT_KEY, toStandaloneStatusSnapshot, wipeStandaloneVault, type StandaloneConfig } from "./standalone-storage";
 import { isWasmBridgeAvailable, loadWasmBridge } from "./wasm-bridge";
 import { WASM_VAULT_AVAILABLE } from "./wasm-vault-avail";
+import { clearStaleSaveBadgeForTab, clearStaleSaveBadges, RecentlyFilledCache, type SaveBadgeHooks } from "./capture-guard";
 
 /**
  * A request the owner has yet to decide in the app (Tier 1) or in the
@@ -143,12 +144,29 @@ const tabStatus = new Map<number, { mark: Mark; text: string }>();
 const popupPorts = new Map<number, Set<chrome.runtime.Port>>();
 /** Volatile in-memory captured logins awaiting owner confirmation via the amber `+` badge. */
 const pendingSaves = new Map<number, PendingSave>();
-/** Volatile 30s memory of logins OSM itself just filled, so submitting them unchanged does not re-prompt. */
-const recentlyFilled = new Map<number, { origin: string; username: string; password: string; until: number }>();
+/** Volatile 30s HMAC-digest memory of logins OSM itself just filled (never plaintext). */
+const recentlyFilled = new RecentlyFilledCache({ ttlMs: RECENT_FILL_SUPPRESS_MS });
+
+const saveBadgeHooks: SaveBadgeHooks = {
+  getBadgeText: (tabId) => chrome.action.getBadgeText({ tabId }),
+  clearBadge: (tabId) => { show(tabId, "none", ""); },
+  hasPendingSave: (tabId) => pendingSaves.has(tabId),
+  hasActiveNonSaveStatus: (tabId) => {
+    const status = tabStatus.get(tabId);
+    return status !== undefined && status.mark !== "none" && status.mark !== "save";
+  },
+  queryTabIds: async () => {
+    const tabs = await chrome.tabs.query({});
+    return tabs.map((tab) => tab.id).filter((id): id is number => typeof id === "number");
+  },
+};
 
 function clearPendingSave(tabId: number, clearBadge = true) {
   const existing = pendingSaves.get(tabId);
-  if (!existing) return;
+  if (!existing) {
+    if (clearBadge) void clearStaleSaveBadgeForTab(tabId, saveBadgeHooks);
+    return;
+  }
   clearTimeout(existing.timer);
   existing.username = "";
   existing.password = "";
@@ -885,7 +903,9 @@ async function deliver(
   target: "login" | "new_password",
 ) {
   const { tabId, origin } = request.request;
-  if (await originNow(tabId) !== origin || await documentIn(tabId, 0) !== request.request.documentId) {
+  let currentUrl: string | undefined;
+  try { currentUrl = (await chrome.tabs.get(tabId)).url; } catch { currentUrl = undefined; }
+  if (pageOrigin(currentUrl) !== origin || await documentIn(tabId, 0) !== request.request.documentId) {
     finish(request, "problem", msg("errPageChangedLogin", "The page changed before the login arrived. Nothing was filled."));
     return;
   }
@@ -909,12 +929,7 @@ async function deliver(
     }
   });
   if (filled.length > 0) {
-    recentlyFilled.set(tabId, {
-      origin,
-      username: reply.username,
-      password: reply.password,
-      until: Date.now() + RECENT_FILL_SUPPRESS_MS,
-    });
+    await recentlyFilled.record(tabId, origin, reply.username, reply.password, currentUrl);
     const names = filled.map((field) => field === "username" ? msg("fieldUsername", "user name") : msg("fieldPassword", "password"));
     finish(request, "filled", msg("statusFilledLogin", "Filled the $1. The form was not submitted.", listed(names)));
   } else {
@@ -1108,6 +1123,7 @@ function followAccess() {
       for (const tabId of [...pendingSaves.keys()]) {
         clearPendingSave(tabId, true);
       }
+      void clearStaleSaveBadges(saveBadgeHooks);
     }
     const registered = await chrome.scripting.getRegisteredContentScripts({ ids: PASSKEY_SCRIPTS.map((script) => script.id) });
     if (granted && registered.length === PASSKEY_SCRIPTS.length) return;
@@ -1265,6 +1281,7 @@ function servePopup(port: chrome.runtime.Port) {
       void configReady.then(() => {
         const pending = pendingSaves.get(tabId);
         if (!pending) {
+          void clearStaleSaveBadgeForTab(tabId, saveBadgeHooks);
           try { port.postMessage({ type: "status", mark: "problem", text: msg("errSaveExpired", "The captured login expired. Submit the form again to save it.") }); } catch { unbind(false); }
           return;
         }
@@ -1653,14 +1670,12 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
   }
   const username = obj.username.trim();
   const password = obj.password;
-  void chrome.permissions.contains({ origins: ALL_SITES }).then((granted) => {
-    if (!granted) return;
-    const recent = recentlyFilled.get(tabId);
-    if (recent && Date.now() < recent.until) {
-      if (recent.origin === origin && recent.password === password && (recent.username === username || !username)) {
-        return;
-      }
-    }
+  const recentCheck = recentlyFilled.matches(tabId, origin, username, password);
+  void Promise.all([
+    chrome.permissions.contains({ origins: ALL_SITES }),
+    recentCheck,
+  ]).then(([granted, matchedRecent]) => {
+    if (!granted || matchedRecent) return;
     storePendingSave(tabId, origin, username, password);
   }).catch(() => {});
 });
@@ -1669,16 +1684,26 @@ chrome.action.onClicked.addListener((tab) => { void ask(tab); });
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabLeft(tabId, true);
   clearPendingSave(tabId, false);
-  recentlyFilled.delete(tabId);
+  recentlyFilled.clear(tabId);
   tabStatus.delete(tabId);
   popupPorts.delete(tabId);
 });
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void clearStaleSaveBadgeForTab(tabId, saveBadgeHooks);
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "loading" || changeInfo.url !== undefined) tabLeft(tabId, false);
+  void recentlyFilled.onTabUpdated(tabId, changeInfo, tab?.url);
   const pending = pendingSaves.get(tabId);
-  if (!pending) return;
-  if (changeInfo.url !== undefined) {
-    const nextOrigin = pageOrigin(changeInfo.url);
+  if (!pending) {
+    if (changeInfo.status === "loading" || changeInfo.status === "complete" || changeInfo.url !== undefined) {
+      void clearStaleSaveBadgeForTab(tabId, saveBadgeHooks);
+    }
+    return;
+  }
+  const nextUrl = changeInfo.url ?? (changeInfo.status === "loading" ? tab?.url : undefined);
+  if (nextUrl !== undefined) {
+    const nextOrigin = pageOrigin(nextUrl);
     if (!nextOrigin || siteKeyOf(nextOrigin) !== pending.siteKey) {
       clearPendingSave(tabId, true);
       return;
@@ -1690,12 +1715,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     show(tabId, "save", msg("statusSaveBadge", "Save login for $1", host));
   }
 });
-chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   tabLeft(removedTabId, true);
   clearPendingSave(removedTabId, false);
-  recentlyFilled.delete(removedTabId);
+  recentlyFilled.clear(removedTabId);
   tabStatus.delete(removedTabId);
   popupPorts.delete(removedTabId);
+  void clearStaleSaveBadgeForTab(addedTabId, saveBadgeHooks);
 });
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "passkey") {
@@ -1712,6 +1738,13 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 chrome.permissions.onAdded.addListener(followAccess);
 chrome.permissions.onRemoved.addListener(followAccess);
-chrome.runtime.onInstalled.addListener(followAccess);
-chrome.runtime.onStartup.addListener(followAccess);
+chrome.runtime.onInstalled.addListener(() => {
+  followAccess();
+  void clearStaleSaveBadges(saveBadgeHooks);
+});
+chrome.runtime.onStartup.addListener(() => {
+  followAccess();
+  void clearStaleSaveBadges(saveBadgeHooks);
+});
 followAccess();
+void clearStaleSaveBadges(saveBadgeHooks);
