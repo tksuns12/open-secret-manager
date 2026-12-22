@@ -88,6 +88,10 @@ step "SPDX license headers"
 node --test scripts/check-spdx.test.mjs
 node scripts/check-spdx.mjs
 
+step "Independent frozen crypto vector verifier"
+node --test scripts/verify-vectors.test.mjs
+node scripts/verify-vectors.mjs
+
 step "Dependencies"
 node --test scripts/dependencies.test.mjs
 if [ "$network" = yes ]; then

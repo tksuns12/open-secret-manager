@@ -86,11 +86,13 @@ jobs:
         run: |
           node --test scripts/dependencies.test.mjs
           node scripts/dependencies.mjs --offline
-      - name: SPDX license headers and i18n catalogs
+      - name: SPDX license headers, i18n catalogs, and independent crypto vectors
         run: |
           node --test scripts/check-spdx.test.mjs
           node scripts/check-spdx.mjs
           node --test scripts/check-i18n.test.mjs
+          node --test scripts/verify-vectors.test.mjs
+          node scripts/verify-vectors.mjs
 
   macos:
     name: macOS (Rust, session, WebKit window tests)
