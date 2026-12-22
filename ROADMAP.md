@@ -41,46 +41,52 @@ surface. The project explicitly does **not** intend to:
    turnkey container and reverse-proxy deployment templates (Docker,
    Compose + Caddy automatic WSS, and Fly.io) for `osm-relay` with WebSocket
    relaying (`--features relay-ws`) so users can stand up a personal relay for
-   phones and remote browsers in minutes, expand systemd & reverse-proxy FAQ
-   guides (#51), and run real-network WAN testing for version 2 relay
-   invitations scanned by physical phone cameras (#61).
+   phones and remote browsers in minutes (hardened bare-metal `systemd` unit
+   and reverse-proxy WebSocket troubleshooting FAQ shipped in #51/#100), and
+   run real-network WAN testing for version 2 relay invitations scanned by
+   physical phone cameras (#61).
 3. **OpenSSF Best Practices Silver & Gold supply-chain hardening:** Keep
    OpenSSF Best Practices `#17545` current (**100% Passing, 98% Silver** — with
    `access_continuity` the sole remaining solo-maintainer Silver `MUST` — and
    **70% Gold**; PR DCO enforcement, CI-enforced per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
-   across 450 source files, SSH-signed git release tags `version_tags_signed`
-   since `desktop-v0.6.0` / `android-v0.7.0`, 2-of-2 hybrid PQ + Sigstore
-   SLSA v1 release signing, byte-for-byte reproducible Android CI attestation,
-   and 15-target `libFuzzer` with PR/push 3-shard ASan corpus regression replay
-   and twice-weekly 120s/target sharded fuzzing in `.github/workflows/fuzz.yml`
-   are all live), keep dependencies current (`cargo audit --deny warnings`,
-   Dependabot, workspace-wide RustCrypto/`rusqlite` upgrades shipped in #62,
-   PR template & dependency-policy tests shipped in #65/#66/#70, production
-   native-only bundles stripping preview mocks in #68/#77, and desktop/extension
-   E2E reliability fixes in #89/#90), expand remaining script tests (#50), and
-   add an independent cross-implementation verifier for `vectors.json` (#99).
+   across 455+ source files with unit tests shipped in #50/#56, SSH-signed git
+   release tags `version_tags_signed` since `desktop-v0.6.0` / `android-v0.7.0`,
+   2-of-2 hybrid PQ + Sigstore SLSA v1 release signing, byte-for-byte
+   reproducible Android CI attestation, an independent zero-dependency
+   cross-implementation verifier for frozen cryptographic vectors shipped in
+   #99, and 15-target `libFuzzer` with PR/push 3-shard ASan corpus regression
+   replay and twice-weekly 120s/target sharded fuzzing in
+   `.github/workflows/fuzz.yml` are all live), keep dependencies current
+   (`cargo audit --deny warnings`, Dependabot, workspace-wide
+   RustCrypto/`rusqlite`/`uniffi`/`if-addrs` upgrades shipped in #62/#122, PR
+   template & dependency-policy tests shipped in #65/#66/#70, production
+   native-only bundles stripping preview mocks in #68/#77, desktop/extension
+   E2E reliability fixes in #89/#90, and P0/P1 security & reliability hardening
+   shipped in `desktop-v0.7.1` / `android-v0.8.1` / extension `0.3.2` via
+   #101–#106/#111–#115).
 4. **Physical-device verification & iOS parity (#61):** Verify live interactive
    Windows Hello, session sleep/lock, and Named Pipe SSH Agent on a physical
    Windows desktop, live Touch ID on a packaged macOS `.app`, physical Linux
    desktop session locking/clipboard hints (Wayland + X11), external RFC 10024
    `X25519MLKEM768` TLS interop, and live Safari/app WebAuthn passkeys on a
-   physical iPhone (iOS codebase is at `0.8.0` feature parity with Android
-   `0.8.0`, including multi-vault workspaces, encrypted attachments, encrypted
+   physical iPhone (iOS codebase is at `0.8.1` feature parity with Android
+   `0.8.1`, including multi-vault workspaces, encrypted attachments, encrypted
    `.osmbackup` export and offline verification, opt-in HIBP k-Anonymity check,
    SSH public key display, and opt-in 2-of-2 verified update checks).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
    initial publication (`#493509`, all 10 validation checks + CLA passed,
-   awaiting moderator merge) and submit updated release manifests; reopen
-   F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
-   paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.8.0+`; publish signed cross-platform `osm-cli` release binaries and
-   a Homebrew formula (#91); and expand Linux packaging alongside the shipped
-   `.deb`, `.AppImage`, and minimal-permission Flatpak manifest/AppStream
-   package (#54) with community AUR & NixOS templates (#60). Package-manager-aware
-   Desktop update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and
-   WinGet; #87), Homebrew Cask, and Browser Extension (`0.3.1` on Chrome Web
-   Store and Firefox Add-ons) are implemented / live.
+   awaiting moderator merge) and submit updated release manifests (`0.7.1`);
+   reopen F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks
+   passed, paused for F-Droid's 3-month active development rule) after
+   `2026-12-30` with `0.8.1+`; publish signed cross-platform `osm-cli` release
+   binaries and a Homebrew formula (#91); and expand Linux packaging alongside
+   the shipped `.deb`, `.AppImage`, and minimal-permission Flatpak
+   manifest/AppStream package (#54) with community AUR & NixOS templates (#60).
+   Package-manager-aware Desktop update handoff (Homebrew Cask, Flatpak,
+   `.deb`/`.AppImage`, and WinGet; #87), Homebrew Cask (`0.7.1`), and Browser
+   Extension (`0.3.2` live on Firefox Add-ons; `0.3.2` submitted for review on
+   Chrome Web Store with `0.3.1` live) are implemented / live.
 6. **UI/UX design system overhaul (#80):** Rework visual hierarchy, typography,
    spacing, iconography, and sidebar layout across Desktop, Mobile (Android &
    iOS), and Browser Extension (#80; full cross-platform visual previews open
@@ -103,7 +109,7 @@ surface. The project explicitly does **not** intend to:
    and automated WCAG 2.1 AA contrast checks with live manual screen-reader
    sessions (VoiceOver, TalkBack, NVDA, Orca; #64).
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
-   independent co-maintainer/reviewer via open contributor issues (`#50`–`#99`)
+   independent co-maintainer/reviewer via open contributor issues (`#53`–`#110`)
    and GitHub Discussions so pull requests have two-person review
    (`bus_factor >= 2`, `two_person_review >= 50%`); per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
@@ -135,5 +141,5 @@ surface. The project explicitly does **not** intend to:
    injection + shell completions (#92), Git SSH commit signing integration
    (#93), Apple Passwords / LastPass / 1Password `.1pux` importers (#94),
    opt-in automatic local encrypted backup rotation (#95), mobile backup
-   reminder & conflict resolution UI (#96), printable offline Emergency Recovery
-   Kit (#97), and an independent `vectors.json` reference verifier (#99).
+   reminder & conflict resolution UI (#96), and printable offline Emergency
+   Recovery Kit (#97).

@@ -227,6 +227,18 @@ verification.
   there end to end. The fuzz targets are linted and audited every run; with
   `--fuzz` they also run, five minutes each by default.
 - Frozen formats: files every build reads, in each crate's `fixtures/`.
+  Outside reviewers can also run the independent zero-dependency reference
+  verifier (`node scripts/verify-vectors.mjs` and
+  `node --test scripts/verify-vectors.test.mjs`, wired into `scripts/check.sh`
+  and CI) to recompute and verify 181 assertions across all eight frozen
+  cryptographic vector files (`vault-core/{vectors,vectors-8,vectors-attachments}.json`,
+  `vault-membership/{vectors,without-vote,pq}.json`, and
+  `vault-sync/{vectors,vectors-osk2}.txt`) using only Node's built-in
+  `node:crypto` (OpenSSL), pure-JS HChaCha20, and pure-JS RFC 9180 HPKE Base
+  mode, with zero Rust crates linked (plus single-byte tamper tests confirming
+  fail-closed rejection; `OSK2` ML-KEM-768 decapsulation remains verified by
+  Rust's `libcrux-ml-kem` while `OSK2`'s framing, X25519 derivation, and PQ
+  public-key digest are checked independently).
 - Property tests on every parser that takes outside input, and crash tests
   that kill a process writing to a vault (Phase 6a stop 2); coverage-guided
   fuzzing of fifteen targets over those parsers, `scripts/fuzz.sh` (including
