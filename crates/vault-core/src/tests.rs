@@ -6071,3 +6071,162 @@ fn fido_cxf_export_round_trips_all_item_kinds_passkeys_totp_tags_and_custom_fiel
         0
     );
 }
+
+#[test]
+fn single_query_list_count_and_health_match_get_across_conflicts_deletes_and_tamper() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b, conflicted, base) = two_copies(dir.path());
+
+    // 1. Live item edited concurrently on A and deleted on B -> live+tombstone conflict.
+    let _ = edit(&mut a, &conflicted, &base, "password123");
+    let del_info = b.delete(&conflicted.id, &base).unwrap();
+    let del_wire = b
+        .encrypted_revisions()
+        .unwrap()
+        .into_iter()
+        .find(|rev| rev.revision_id() == del_info.revision)
+        .unwrap();
+    a.apply_encrypted_revision(del_wire).unwrap();
+
+    // 2. Deleted-only item must be excluded from live_item_count and list.
+    let deleted = Item::new("Gone Item");
+    let del_rev = a.put(deleted.clone()).unwrap();
+    a.delete(&deleted.id, &del_rev.revision).unwrap();
+
+    // 3. Clean live note with SSH key + clean live login.
+    let mut note = Item::new("Ops Key");
+    note.kind = crate::ItemKind::SecureNote;
+    note.ssh_key = Some(
+        crate::SshKey::generate(crate::SshKeyAlgorithm::Ed25519, "ops@test", 1_797_000_000)
+            .unwrap(),
+    );
+    a.put(note.clone()).unwrap();
+
+    let mut clean_login = Item::new("Bank");
+    clean_login.username = "alice".into();
+    clean_login.password = "password123".into();
+    clean_login.url = "https://bank.example".into();
+    a.put(clean_login.clone()).unwrap();
+
+    // 4. Single-query list / list_items / live_item_count match Vault::get exactly.
+    assert_eq!(a.live_item_count().unwrap(), 3);
+    let summaries = a.list().unwrap();
+    let full = a.list_items().unwrap();
+    assert_eq!(summaries.len(), 3);
+    assert_eq!(full.len(), 3);
+    for (summary, item) in summaries.iter().zip(full.iter()) {
+        let fetched = a.get(&summary.id).unwrap();
+        assert_eq!(summary, &crate::ItemSummary::from(fetched.clone()));
+        assert_eq!(item.revision, fetched.revision);
+        assert_eq!(item.conflict, fetched.conflict);
+        assert_eq!(item.item.id, fetched.item.id);
+    }
+    let conflict_summary = summaries.iter().find(|s| s.id == conflicted.id).unwrap();
+    assert!(
+        conflict_summary.conflict,
+        "live+tombstone conflict must remain flagged in single-query list"
+    );
+
+    // 5. Single-pass password_health_with_login_revisions matches password_health.
+    let health_only = a.password_health().unwrap();
+    let (health_with_revs, login_revs) = a.password_health_with_login_revisions().unwrap();
+    assert_eq!(health_only, health_with_revs);
+    assert_eq!(login_revs.len(), 2);
+    assert_eq!(a.list_ssh_keys().unwrap().len(), 1);
+    assert!(!a.breach_check_plan().unwrap().prefixes().is_empty());
+
+    // 6. Locked vault fails closed on every read API.
+    a.lock();
+    assert!(matches!(a.live_item_count(), Err(Error::Locked)));
+    assert!(matches!(a.live_head_revisions(), Err(Error::Locked)));
+    assert!(matches!(a.list(), Err(Error::Locked)));
+    assert!(matches!(a.list_items(), Err(Error::Locked)));
+    assert!(matches!(
+        a.password_health_with_login_revisions(),
+        Err(Error::Locked)
+    ));
+
+    // 7. Tampering `heads` (with foreign keys disabled on a separate handle)
+    // to point to a missing revision fails closed with NotFound identically to Vault::get.
+    drop(a);
+    let db_path = dir.path().join("a.db");
+    let mut reopened = Vault::open(&db_path).unwrap();
+    reopened.unlock("password").unwrap();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO heads (item_id, revision, tombstone) VALUES ('dangling-item', 'deadbeef', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        reopened.get("dangling-item"),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(reopened.list(), Err(Error::NotFound)));
+}
+
+#[test]
+fn scale_2000_items_single_query_list_count_health_and_indexed_import_matching() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("scale2000.vault");
+    let (mut vault, _) = Vault::create(&path, "scale-test-password-2000").unwrap();
+
+    let mut csv = String::with_capacity(200_000);
+    csv.push_str("name,url,username,password,note\n");
+    for i in 0..2_000usize {
+        let pw = if i % 200 == 0 {
+            "password123".to_owned()
+        } else {
+            let mixed = (i as u64).wrapping_mul(2_654_435_761) ^ 0x9e37_79b9;
+            format!("Kx9!mQ7#vL2$zR8@{mixed:08x}Wp")
+        };
+        csv.push_str(&format!(
+            "Service {i:04},https://svc{i:04}.example.test,user{i:04}@example.test,{pw},note {i}\n"
+        ));
+    }
+
+    let preview = preview_import(ImportFormat::ChromeCsv, csv.as_bytes()).unwrap();
+    assert_eq!(preview.valid_count(), 2_000);
+    let imported_items = preview.items().to_vec();
+
+    // Commit 2,000 items atomically (single existing-id query + single SQLite tx).
+    let committed = vault.confirm_import(preview).unwrap();
+    assert_eq!(committed.len(), 2_000);
+
+    // Zero-decryption count and head snapshot.
+    assert_eq!(vault.live_item_count().unwrap(), 2_000);
+    assert_eq!(vault.live_head_revisions().unwrap().len(), 2_000);
+
+    // Single-query list across 2,000 items preserves deterministic item_id order.
+    let listed = vault.list().unwrap();
+    assert_eq!(listed.len(), 2_000);
+    assert!(listed.windows(2).all(|w| w[0].id < w[1].id));
+
+    // Single-pass password_health_with_login_revisions finds all 10 weak/reused logins.
+    let (health, login_revs) = vault.password_health_with_login_revisions().unwrap();
+    assert_eq!(login_revs.len(), 2_000);
+    assert_eq!(health.weak.len(), 10);
+    assert_eq!(health.reused.len(), 1);
+    assert_eq!(health.reused[0].len(), 10);
+
+    // Indexed O(N + M) duplicate matching over 2,000 existing x 2,000 imported entries.
+    let start = std::time::Instant::now();
+    let matched = crate::count_existing_import_matches(&listed, &imported_items);
+    let elapsed = start.elapsed();
+    assert_eq!(matched, 2_000);
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "indexed import match over 2,000x2,000 items unexpectedly slow: {elapsed:?}"
+    );
+
+    // Empty url + empty username entries are never counted as duplicates.
+    let mut blank_note = Item::new("Blank");
+    blank_note.kind = crate::ItemKind::SecureNote;
+    assert_eq!(
+        crate::count_existing_import_matches(&listed, &[blank_note]),
+        0
+    );
+}

@@ -42,8 +42,8 @@ use crate::{
         RECORD_FORMAT_VERSION, RELAY_ID,
     },
     BackupCheck, BackupVerification, DeletedItem, Error, FillCredentials, ForkReport,
-    HistoryVersion, IngressReport, Item, ItemSummary, ItemVersion, Origin, QuarantinedRevision,
-    RecoveryKey, Result, RevisionInfo, StageOutcome, UnlockSession, VaultItem,
+    HistoryVersion, IngressReport, Item, ItemKind, ItemSummary, ItemVersion, Origin,
+    QuarantinedRevision, RecoveryKey, Result, RevisionInfo, StageOutcome, UnlockSession, VaultItem,
 };
 
 pub(crate) use crate::shared::{backup_aad, saved_at, version_plaintext, MAX_EPOCHS, RESERVED_IDS};
@@ -1812,75 +1812,172 @@ impl Vault {
         Ok(dismissed)
     }
 
-    pub fn list(&self) -> Result<Vec<ItemSummary>> {
+    /// Counts live (non-deleted) non-reserved items in a single SQLite query
+    /// without decrypting any item payload. Fails closed when locked.
+    pub fn live_item_count(&self) -> Result<usize> {
+        self.key()?;
+        let count: i64 = self.connection.query_row(
+            "SELECT COUNT(DISTINCT item_id) FROM heads \
+             WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3)",
+            RESERVED_IDS,
+            |row| row.get(0),
+        )?;
+        usize::try_from(count).map_err(|_| Error::Crypto)
+    }
+
+    /// Returns the sorted `(item_id, revision)` pairs of all live non-reserved
+    /// heads in a single SQLite query without decrypting any item payload.
+    /// Useful as a zero-decryption cache invalidation snapshot.
+    pub fn live_head_revisions(&self) -> Result<Vec<(String, String)>> {
         self.key()?;
         let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
-             ORDER BY item_id",
+            "SELECT item_id, revision FROM heads \
+             WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
+             ORDER BY item_id, revision",
         )?;
-        let ids = statement
-            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
+        let rows = statement
+            .query_map(RESERVED_IDS, |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
-        ids.iter().map(|id| self.get(id).map(Into::into)).collect()
+        Ok(rows)
+    }
+
+    /// Streams every live non-reserved item in `item_id` order using a single
+    /// SQLite `JOIN` query (avoiding per-item head queries) while keeping only
+    /// one decrypted item in memory at a time.
+    ///
+    /// Preserves exact [`Vault::get`] semantics:
+    /// - Deterministic greatest-revision live head wins when heads conflict.
+    /// - `conflict` is true whenever an item has more than one head (including
+    ///   a live head alongside a tombstone head).
+    /// - A dangling live head row with no matching revision fails closed with
+    ///   [`Error::NotFound`].
+    pub(crate) fn for_each_live_item(
+        &self,
+        mut visit: impl FnMut(VaultItem) -> Result<()>,
+    ) -> Result<()> {
+        self.key()?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT h.item_id, {REVISION_COLUMNS} \
+             FROM heads h \
+             LEFT JOIN revisions r ON r.revision = h.revision \
+             WHERE h.item_id IN ( \
+                 SELECT DISTINCT item_id FROM heads \
+                 WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
+             ) \
+             ORDER BY h.item_id, h.revision"
+        ))?;
+        let mut rows = statement.query(RESERVED_IDS)?;
+        let mut current_id: Option<String> = None;
+        let mut head_count = 0usize;
+        let mut winning_live: Option<EncryptedRevision> = None;
+
+        let mut emit = |head_count: usize, winning_live: Option<EncryptedRevision>| -> Result<()> {
+            let shown = winning_live.ok_or(Error::NotFound)?;
+            let item = self.open_item(&shown)?;
+            visit(VaultItem {
+                item,
+                revision: shown.revision_id(),
+                conflict: head_count > 1,
+            })
+        };
+
+        while let Some(row) = rows.next()? {
+            let item_id: String = row.get(0)?;
+            if current_id.as_deref() != Some(item_id.as_str()) {
+                if current_id.is_some() {
+                    emit(head_count, winning_live.take())?;
+                }
+                current_id = Some(item_id);
+                head_count = 0;
+                winning_live = None;
+            }
+            if row.get_ref(1)?.data_type() == rusqlite::types::Type::Null {
+                continue;
+            }
+            let revision = row_to_revision_at(row, 1)?;
+            head_count += 1;
+            if !revision.tombstone {
+                winning_live = Some(revision);
+            }
+        }
+        if current_id.is_some() {
+            emit(head_count, winning_live.take())?;
+        }
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<Vec<ItemSummary>> {
+        let mut out = Vec::new();
+        self.for_each_live_item(|found| {
+            out.push(found.into());
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Returns every live non-reserved item with its full decrypted payload in
+    /// one SQLite query and one decryption pass.
+    pub fn list_items(&self) -> Result<Vec<VaultItem>> {
+        let mut out = Vec::new();
+        self.for_each_live_item(|found| {
+            out.push(found);
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Which logins hold a weak password or share one (see
     /// [`crate::health`]), judged on what each shows now. Made when asked
     /// for from what the unlocked vault holds; nothing keeps it.
     pub fn password_health(&self) -> Result<crate::health::PasswordHealth> {
-        self.key()?;
-        let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
-             ORDER BY item_id",
-        )?;
-        let ids = statement
-            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
         // One item at a time, so that of each only what the check needs
         // stays in memory.
         let mut check = crate::health::Check::default();
-        for id in &ids {
-            check.add(&self.get(id)?.item);
-        }
+        self.for_each_live_item(|found| {
+            check.add(&found.item);
+            Ok(())
+        })?;
         Ok(check.finish())
+    }
+
+    /// Computes [`Vault::password_health`] and the sorted `(item_id, revision)`
+    /// snapshot of live logins in a single SQLite query and a single decryption
+    /// pass, so callers caching by login revisions never decrypt twice.
+    pub fn password_health_with_login_revisions(
+        &self,
+    ) -> Result<(crate::health::PasswordHealth, Vec<(String, String)>)> {
+        let mut check = crate::health::Check::default();
+        let mut login_revisions = Vec::new();
+        self.for_each_live_item(|found| {
+            if found.item.kind == ItemKind::Login {
+                login_revisions.push((found.item.id.clone(), found.revision.clone()));
+            }
+            check.add(&found.item);
+            Ok(())
+        })?;
+        login_revisions.sort();
+        Ok((check.finish(), login_revisions))
     }
 
     /// Builds an ephemeral HIBP k-Anonymity query plan for all live unlocked
     /// logins without exposing passwords or full SHA-1 hashes outside Rust.
     pub fn breach_check_plan(&self) -> Result<crate::health::BreachPlan> {
-        self.key()?;
-        let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
-             ORDER BY item_id",
-        )?;
-        let ids = statement
-            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
         let mut builder = crate::health::BreachPlanBuilder::default();
-        for id in &ids {
-            builder.add(&self.get(id)?.item);
-        }
+        self.for_each_live_item(|found| {
+            builder.add(&found.item);
+            Ok(())
+        })?;
         Ok(builder.finish())
     }
 
     /// Lists all SSH keys held in live items of this unlocked vault.
     /// Fails closed when locked.
     pub fn list_ssh_keys(&self) -> Result<Vec<crate::ssh::VaultSshKey>> {
-        self.key()?;
-        let mut statement = self.connection.prepare(
-            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
-             ORDER BY item_id",
-        )?;
-        let ids = statement
-            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
         let mut out = Vec::new();
-        for id in &ids {
-            let item = self.get(id)?.item;
+        self.for_each_live_item(|found| {
+            let item = found.item;
             if let Some(ref ssh_key) = item.ssh_key {
                 out.push(crate::ssh::VaultSshKey {
                     item_id: item.id.clone(),
@@ -1889,7 +1986,8 @@ impl Vault {
                     key_blob: ssh_key.public_key_wire_blob()?,
                 });
             }
-        }
+            Ok(())
+        })?;
         Ok(out)
     }
 
@@ -2166,7 +2264,16 @@ impl Vault {
     ) -> Result<Vec<RevisionInfo>> {
         self.key()?;
         let saved = now();
-        let mut ids = BTreeSet::new();
+        let existing_ids: HashSet<String> = {
+            let mut statement = self
+                .connection
+                .prepare("SELECT DISTINCT item_id FROM heads")?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<HashSet<_>, _>>()?;
+            rows
+        };
+        let mut ids = HashSet::with_capacity(items.len());
         for item in &items {
             item.validate()?;
             passkey::check_written(item, &[])?;
@@ -2174,7 +2281,7 @@ impl Vault {
             if version_plaintext(Some(item), Some(saved))?.len() > MAX_ITEM_BYTES {
                 return Err(Error::InvalidItem("serialized item is too large".into()));
             }
-            if !ids.insert(item.id.clone()) || !head_ids(&self.connection, &item.id)?.is_empty() {
+            if !ids.insert(item.id.as_str()) || existing_ids.contains(&item.id) {
                 return Err(Error::AlreadyExists);
             }
         }

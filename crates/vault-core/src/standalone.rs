@@ -1718,6 +1718,25 @@ impl StandaloneVault {
         Ok(history)
     }
 
+    /// Returns the number of live (non-deleted) non-reserved items without
+    /// decrypting any item payload.
+    pub fn live_item_count(&self) -> Result<usize> {
+        self.key()?;
+        let mut count = 0usize;
+        for (item_id, head_set) in &self.heads {
+            if RESERVED_IDS.contains(&item_id.as_str()) {
+                continue;
+            }
+            let has_live = head_set
+                .iter()
+                .any(|id| !self.revisions[self.revision_index[id]].tombstone);
+            if has_live {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// Lists all live (non-deleted) non-reserved items as secret-free summaries.
     pub fn list(&self) -> Result<Vec<ItemSummary>> {
         self.key()?;
@@ -1896,8 +1915,16 @@ impl StandaloneVault {
     pub fn password_health(&self) -> Result<crate::health::PasswordHealth> {
         self.key()?;
         let mut check = crate::health::Check::default();
-        for summary in self.list()? {
-            check.add(&self.get(&summary.id)?.item);
+        for (item_id, head_set) in &self.heads {
+            if RESERVED_IDS.contains(&item_id.as_str()) {
+                continue;
+            }
+            let has_live = head_set
+                .iter()
+                .any(|id| !self.revisions[self.revision_index[id]].tombstone);
+            if has_live {
+                check.add(&self.get(item_id)?.item);
+            }
         }
         Ok(check.finish())
     }

@@ -39,7 +39,7 @@ pub use backup_v5::{BACKUP_V5_FORMAT_VERSION, BACKUP_V5_HEADER_LEN, BACKUP_V5_MA
 pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
 pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
-pub use import::preview_import;
+pub use import::{count_existing_import_matches, preview_import};
 pub use kdbx::{
     is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, KdbxLimits,
     MAX_KDBX_BYTES, MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,

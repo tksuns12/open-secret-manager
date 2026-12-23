@@ -139,7 +139,7 @@ impl VaultSlot {
             let vault = self.vault.lock().await;
             match vault.as_ref() {
                 None => ("missing", None),
-                Some(v) if v.is_unlocked() => ("unlocked", v.list().ok().map(|items| items.len())),
+                Some(v) if v.is_unlocked() => ("unlocked", v.live_item_count().ok()),
                 Some(_) => ("locked", None),
             }
         };

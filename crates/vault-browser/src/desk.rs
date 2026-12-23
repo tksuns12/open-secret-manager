@@ -293,6 +293,17 @@ impl Desk {
     /// lists the logins for the page's origin; a locked or missing vault
     /// shows the request without them.
     pub fn choices(&self, vault: Option<&Vault>) -> osm_vault_core::Result<Option<Choices>> {
+        self.choices_with_listed(vault, None)
+    }
+
+    /// Like [`Desk::choices`], but reuses `prelisted` item summaries for the
+    /// same unlocked `vault` when supplied so callers that inspect the vault's
+    /// items alongside `choices` avoid decrypting the vault multiple times.
+    pub fn choices_with_listed(
+        &self,
+        vault: Option<&Vault>,
+        prelisted: Option<&[ItemSummary]>,
+    ) -> osm_vault_core::Result<Option<Choices>> {
         let now = Instant::now();
         let state = self.state();
         let Some(pending) = state.broker.pending(now) else {
@@ -300,17 +311,24 @@ impl Desk {
         };
         let session = vault.and_then(Vault::unlock_session);
         let unlocked = vault.filter(|_| session.is_some());
+        let matching_logins = |vault: &Vault| -> osm_vault_core::Result<Vec<ItemSummary>> {
+            match prelisted {
+                Some(items) => Ok(items
+                    .iter()
+                    .filter(|item| {
+                        item.kind == ItemKind::Login
+                            && Origin::of_url(&item.url).as_ref() == Some(&pending.origin)
+                    })
+                    .cloned()
+                    .collect()),
+                None => vault.logins_for_origin(&pending.origin),
+            }
+        };
         let (logins, card, identity, sign_up, save) = match (&pending.asked, unlocked) {
-            (Asked::Login(_), Some(vault)) => (
-                vault.logins_for_origin(&pending.origin)?,
-                None,
-                None,
-                None,
-                None,
-            ),
+            (Asked::Login(_), Some(vault)) => (matching_logins(vault)?, None, None, None, None),
             (Asked::Login(_), None) => (Vec::new(), None, None, None, None),
             (Asked::Signup(request), Some(vault)) => (
-                vault.logins_for_origin(&pending.origin)?,
+                matching_logins(vault)?,
                 None,
                 None,
                 Some(SignUpChoices {
@@ -330,7 +348,7 @@ impl Desk {
                 None,
             ),
             (Asked::Save(request), Some(vault)) => (
-                vault.logins_for_origin(&pending.origin)?,
+                matching_logins(vault)?,
                 None,
                 None,
                 None,
@@ -351,13 +369,18 @@ impl Desk {
             ),
             (Asked::Passkey(..), _) => (Vec::new(), None, None, None, None),
             (Asked::Card(request), vault) => {
-                let cards = match vault {
-                    Some(vault) => vault
+                let cards = match (vault, prelisted) {
+                    (Some(_), Some(items)) => items
+                        .iter()
+                        .filter(|item| item.kind == ItemKind::Card && !item.conflict)
+                        .cloned()
+                        .collect(),
+                    (Some(vault), None) => vault
                         .list()?
                         .into_iter()
                         .filter(|item| item.kind == ItemKind::Card && !item.conflict)
                         .collect(),
-                    None => Vec::new(),
+                    (None, _) => Vec::new(),
                 };
                 let frames = request.frames.clone();
                 (
@@ -369,13 +392,18 @@ impl Desk {
                 )
             }
             (Asked::Identity(request), vault) => {
-                let identities = match vault {
-                    Some(vault) => vault
+                let identities = match (vault, prelisted) {
+                    (Some(_), Some(items)) => items
+                        .iter()
+                        .filter(|item| item.kind == ItemKind::Identity && !item.conflict)
+                        .cloned()
+                        .collect(),
+                    (Some(vault), None) => vault
                         .list()?
                         .into_iter()
                         .filter(|item| item.kind == ItemKind::Identity && !item.conflict)
                         .collect(),
-                    None => Vec::new(),
+                    (None, _) => Vec::new(),
                 };
                 let fields = request.fields.clone();
                 (

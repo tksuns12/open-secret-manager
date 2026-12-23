@@ -1087,18 +1087,19 @@ impl Vault {
     /// an item in conflict, so that a passkey on either is found.
     fn items_with_passkeys(&self) -> Result<Vec<Item>> {
         let mut items = Vec::new();
-        for summary in self.list()? {
-            if summary.conflict {
+        self.for_each_live_item(|found| {
+            if found.conflict {
                 items.extend(
-                    self.versions(&summary.id)?
+                    self.versions(&found.item.id)?
                         .into_iter()
                         .filter_map(|version| version.item)
                         .filter(|item| !item.passkeys.is_empty()),
                 );
-            } else if summary.passkeys > 0 {
-                items.push(self.get(&summary.id)?.item);
+            } else if !found.item.passkeys.is_empty() {
+                items.push(found.item);
             }
-        }
+            Ok(())
+        })?;
         Ok(items)
     }
 

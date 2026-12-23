@@ -1147,20 +1147,10 @@ impl Runtime {
                 .sum::<usize>(),
         )
         .unwrap_or(u32::MAX);
-        let already = u32::try_from(
-            preview
-                .items()
-                .iter()
-                .filter(|item| {
-                    existing.iter().any(|known| {
-                        known.kind == item.kind
-                            && known.url.trim() == item.url.trim()
-                            && known.username.trim() == item.username.trim()
-                            && (!item.url.trim().is_empty() || !item.username.trim().is_empty())
-                    })
-                })
-                .count(),
-        )
+        let already = u32::try_from(osm_vault_core::count_existing_import_matches(
+            &existing,
+            preview.items(),
+        ))
         .unwrap_or(u32::MAX);
         let display_name = if file_name.trim().is_empty() {
             path.file_name()

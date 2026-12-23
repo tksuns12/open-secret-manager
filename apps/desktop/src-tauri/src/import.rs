@@ -287,18 +287,7 @@ async fn install_preview_in_slot(
         identities: count(ItemKind::Identity),
         attachments: preview.attachment_count(),
         encrypted_source,
-        already: preview
-            .items()
-            .iter()
-            .filter(|item| {
-                existing.iter().any(|known| {
-                    known.kind == item.kind
-                        && known.url.trim() == item.url.trim()
-                        && known.username.trim() == item.username.trim()
-                        && (!item.url.trim().is_empty() || !item.username.trim().is_empty())
-                })
-            })
-            .count(),
+        already: osm_vault_core::count_existing_import_matches(&existing, preview.items()),
         warnings: preview
             .warnings()
             .iter()
