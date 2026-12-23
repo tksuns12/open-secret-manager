@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&which, bytes)) = data.split_first() else {
         return;
     };
-    match which % 10 {
+    match which % 13 {
         0 => {
             let _ = preview_import(ImportFormat::BitwardenJson, bytes);
         }
@@ -51,6 +51,15 @@ fuzz_target!(|data: &[u8]| {
         }
         8 => {
             let _ = preview_import(ImportFormat::ProtonPassCsv, bytes);
+        }
+        9 => {
+            let _ = preview_import(ImportFormat::ApplePasswordsCsv, bytes);
+        }
+        10 => {
+            let _ = preview_import(ImportFormat::LastPassCsv, bytes);
+        }
+        11 => {
+            let _ = preview_import(ImportFormat::OnePassword1Pux, bytes);
         }
         _ => {
             // Keep per-input KDF work tightly bounded for high-throughput fuzzing.

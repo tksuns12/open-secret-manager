@@ -4219,11 +4219,14 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
   { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
+  { format: "1password-1pux", name: "1Password (.1pux)", detail: "Structured 1Password archive (logins, cards, identities, notes, and tags)" },
   { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
   { format: "protonpass", name: "Proton Pass (JSON)", detail: "Unencrypted JSON export (data.json)" },
   { format: "protonpass-csv", name: "Proton Pass (CSV)", detail: "Logins, cards, identities, and notes as CSV" },
   { format: "cxf", name: "FIDO CXF", detail: "Passkeys and credentials in Credential Exchange JSON" },
-  { format: "1password", name: "1Password", detail: "Logins and notes exported as CSV" },
+  { format: "apple", name: "Apple Passwords / Safari", detail: "Passwords and verification codes exported as CSV" },
+  { format: "lastpass", name: "LastPass", detail: "Logins, folders, and secure notes exported as CSV" },
+  { format: "1password", name: "1Password (CSV)", detail: "Logins and notes exported as CSV" },
   { format: "keepassxc", name: "KeePassXC", detail: "Entries exported as CSV" },
   { format: "chrome", name: "Chrome", detail: "Passwords exported as CSV" },
   { format: "firefox", name: "Firefox", detail: "Logins exported as CSV" },

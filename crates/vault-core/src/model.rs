@@ -689,6 +689,9 @@ pub enum ImportFormat {
     FirefoxCsv,
     KeePassXcCsv,
     OnePasswordCsv,
+    ApplePasswordsCsv,
+    LastPassCsv,
+    OnePassword1Pux,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

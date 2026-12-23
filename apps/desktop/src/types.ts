@@ -278,7 +278,10 @@ export type ImportFormat =
   | "chrome"
   | "firefox"
   | "keepassxc"
-  | "1password";
+  | "1password"
+  | "1password-1pux"
+  | "apple"
+  | "lastpass";
 
 /** What an import would add, shown before the owner confirms. No secret. */
 export type ImportSummary = {
