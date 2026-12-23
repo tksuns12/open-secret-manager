@@ -18,7 +18,7 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 csv = "1.4.0"
 ctr = { version = "0.10.1", default-features = false }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
-getrandom = "0.3.4"
+getrandom = "0.4.3"
 hmac = "0.13.0"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 osm-origin = { path = "../origin" }
@@ -38,9 +38,8 @@ url = "2.5.9"
 zeroize = { version = "1.8.2", features = ["derive"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
 getrandom_02 = { package = "getrandom", version = "0.2.17", features = ["js"] }
-getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
 
 # SQLite is built in, except on iOS, which has its own: an app there links
 # it (`-lsqlite3`), so that its calls need no privacy declaration (see

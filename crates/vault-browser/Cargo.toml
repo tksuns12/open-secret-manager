@@ -18,7 +18,7 @@ tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-
 zeroize = "1.8.2"
 
 [target.'cfg(unix)'.dependencies]
-getrandom = "0.3"
+getrandom = "0.4.3"
 
 [target.'cfg(windows)'.dependencies]
 osm-win-pipe-acl = { path = "../win-pipe-acl" }

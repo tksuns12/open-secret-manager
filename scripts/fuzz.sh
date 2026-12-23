@@ -216,9 +216,10 @@ EOF
 
 # Generate a streaming OSM-BACKUP5 binary seed (with an encrypted attachment)
 # that opens with the format-8 fixture recovery key so `backup` reaches v5 frames.
+FUZZ_TOOLCHAIN=${OSM_FUZZ_TOOLCHAIN:-nightly}
 case " $targets " in
     *" backup "*)
-        cargo +nightly run --locked -q -p osm-vault-core --example seed_backup_v5 -- \
+        cargo +"$FUZZ_TOOLCHAIN" run --locked -q -p osm-vault-core --example seed_backup_v5 -- \
             fuzz/seeds/backup/seed-format-8-v5.osmbackup
         ;;
 esac
@@ -227,8 +228,8 @@ esac
 # does not quote, so that is done here with paths relative to the
 # repository, which has a space in its path on the machine this was
 # written on (cargo fuzz cmin fails there, and leaves the corpus empty).
-host=$(rustc +nightly -vV | sed -n 's/^host: //p')
-sysroot=$(rustc +nightly --print sysroot)
+host=$(rustc +"$FUZZ_TOOLCHAIN" -vV | sed -n 's/^host: //p')
+sysroot=$(rustc +"$FUZZ_TOOLCHAIN" --print sysroot)
 export DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib"
 export LD_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
@@ -243,12 +244,12 @@ for target in $targets; do
         replay_dir="fuzz/target/replay-$target"
         rm -rf "$replay_dir"
         mkdir -p "$replay_dir"
-        cargo +nightly fuzz run "$target" "$replay_dir" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
+        cargo +"$FUZZ_TOOLCHAIN" fuzz run "$target" "$replay_dir" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
             -runs=0 -print_final_stats=1 >"$log" 2>&1 || fuzz_rc=$?
         rm -rf "$replay_dir"
     else
         echo "== $target, $seconds seconds"
-        cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
+        cargo +"$FUZZ_TOOLCHAIN" fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
             -max_total_time="$seconds" -print_final_stats=1 >"$log" 2>&1 || fuzz_rc=$?
     fi
     grep -E "^#[0-9]+[[:space:]]+(INITED|DONE)|^stat::number_of_executed_units|^stat::peak_rss|^==[0-9]+== ERROR|panicked|SUMMARY|Test unit written|^Done" "$log" || true

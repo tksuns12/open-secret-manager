@@ -363,7 +363,7 @@ pub(crate) fn verify_biometric(reason: &str) -> BiometricOutcome {
                     .ok()
                 })
                 .or_else(|| UserConsentVerifier::RequestVerificationAsync(&message).ok());
-            match started.and_then(|op| op.get().ok()) {
+            match started.and_then(|op| op.join().ok()) {
                 Some(result) => map_hello_result(result),
                 None => BiometricOutcome::Failed,
             }
@@ -387,7 +387,7 @@ pub(crate) fn can_check_owner() -> bool {
                 return false;
             };
             UserConsentVerifier::CheckAvailabilityAsync()
-                .and_then(|op| op.get())
+                .and_then(|op| op.join())
                 .is_ok_and(|avail| avail == UserConsentVerifierAvailability::Available)
         })
     else {
@@ -495,7 +495,7 @@ pub(crate) fn check_owner(
                 *state = CancelState::Running(op.clone());
             }
 
-            let result = op.get();
+            let result = op.join();
             let was_cancelled = {
                 let mut state = worker_cancel.lock().unwrap_or_else(PoisonError::into_inner);
                 let cancelled = matches!(*state, CancelState::Cancelled);

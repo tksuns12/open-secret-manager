@@ -44,6 +44,11 @@ on:
 permissions:
   contents: read
 
+env:
+  FUZZ_NIGHTLY: nightly-2026-12-23
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_FUZZ_VERSION: 0.13.2
+
 concurrency:
   group: fuzz-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -65,7 +70,7 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           rustup default 1.95.0
-          cargo install cargo-audit --locked
+          cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked
       - name: Dependency policy and lockfile checks
         run: node scripts/dependencies.mjs
       - name: Rust security advisories
@@ -99,10 +104,11 @@ jobs:
           persist-credentials: false
       - name: Install nightly toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo install cargo-fuzz --locked
+          rustup toolchain install "${FUZZ_NIGHTLY}" --profile minimal
+          cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
       - name: Replay committed corpora under AddressSanitizer
         env:
+          OSM_FUZZ_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
           SHARD_TARGETS: ${{ matrix.targets }}
         run: |
           # shellcheck disable=SC2086
@@ -137,10 +143,11 @@ jobs:
           persist-credentials: false
       - name: Install nightly toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo install cargo-fuzz --locked
+          rustup toolchain install "${FUZZ_NIGHTLY}" --profile minimal
+          cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
       - name: Run libFuzzer shard
         env:
+          OSM_FUZZ_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
           INPUT_SECONDS: ${{ inputs.seconds || '120' }}
           SHARD_TARGETS: ${{ matrix.targets }}
         run: |
@@ -200,10 +207,11 @@ jobs:
           persist-credentials: false
       - name: Install nightly toolchain and cargo-fuzz
         run: |
-          rustup toolchain install nightly --profile minimal
-          cargo install cargo-fuzz --locked
+          rustup toolchain install "${FUZZ_NIGHTLY}" --profile minimal
+          cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
       - name: Run selected libFuzzer targets
         env:
+          OSM_FUZZ_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
           INPUT_SECONDS: ${{ inputs.seconds || '120' }}
           INPUT_TARGETS: ${{ inputs.targets }}
         run: |

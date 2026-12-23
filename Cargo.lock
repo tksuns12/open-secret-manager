@@ -1083,11 +1083,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1775,7 +1773,7 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "dirs",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hmac",
  "osm-origin",
  "osm-unix-peer-cred",
@@ -1853,7 +1851,7 @@ dependencies = [
  "base64ct",
  "chacha20poly1305",
  "ed25519-dalek",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hmac",
  "libcrux-ml-kem",
  "postcard",
@@ -1882,7 +1880,7 @@ dependencies = [
  "base64ct",
  "chacha20poly1305",
  "ed25519-dalek",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "libcrux-ml-dsa",
  "proptest",
  "ring",
@@ -1900,7 +1898,7 @@ name = "osm-vault-browser"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "osm-browser-link",
  "osm-vault-core",
  "osm-win-pipe-acl",
@@ -1924,7 +1922,6 @@ dependencies = [
  "ctr",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hmac",
  "miniz_oxide",
@@ -1969,7 +1966,7 @@ dependencies = [
  "base64ct",
  "ed25519-dalek",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "if-addrs",
  "libcrux-ml-kem",
  "openraft",
@@ -2003,7 +2000,6 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hpke",
  "libcrux-ml-kem",
@@ -2019,7 +2015,7 @@ dependencies = [
 name = "osm-wasm-bridge"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "js-sys",
  "osm-peer-tls",
  "rustls",
@@ -2034,7 +2030,7 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "ed25519-dalek",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "js-sys",
  "osm-peer-tls",
  "osm-vault-core",
