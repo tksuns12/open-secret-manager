@@ -8,8 +8,8 @@ use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    card, crypto::random_array, passkey, Error, ImportFormat, ImportPreview, ImportWarning, Item,
-    ItemKind, ItemSummary, Passkey, Result,
+    card, crypto::random_array, identity, passkey, Error, ImportFormat, ImportPreview,
+    ImportWarning, Item, ItemKind, ItemSummary, Passkey, Result,
 };
 
 const MAX_IMPORT_BYTES: usize = 128 * 1024 * 1024;
@@ -30,6 +30,9 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
         ImportFormat::FirefoxCsv => parse_csv(bytes, CsvFlavor::Firefox)?,
         ImportFormat::KeePassXcCsv => parse_csv(bytes, CsvFlavor::KeePassXc)?,
         ImportFormat::OnePasswordCsv => parse_csv(bytes, CsvFlavor::OnePassword)?,
+        ImportFormat::ApplePasswordsCsv => parse_csv(bytes, CsvFlavor::ApplePasswords)?,
+        ImportFormat::LastPassCsv => parse_csv(bytes, CsvFlavor::LastPass)?,
+        ImportFormat::OnePassword1Pux => parse_onepassword_1pux(bytes)?,
     };
     if items.is_empty() {
         return Err(Error::InvalidImport("no valid entries found".into()));
@@ -607,12 +610,14 @@ fn flatten_values(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CsvFlavor {
     Chrome,
     Firefox,
     KeePassXc,
     OnePassword,
+    ApplePasswords,
+    LastPass,
 }
 
 fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
@@ -657,6 +662,12 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
         if items.len() >= MAX_IMPORT_ITEMS {
             return Err(too_many());
         }
+        let url = field(&record, &indices, url_key);
+        let username = field(&record, &indices, "username");
+        let password = field(&record, &indices, "password");
+        let is_lastpass_note = flavor == CsvFlavor::LastPass
+            && (url.trim().eq_ignore_ascii_case("http://sn")
+                || url.trim().eq_ignore_ascii_case("https://sn"));
         let kind = match flavor {
             CsvFlavor::OnePassword => {
                 let raw_type = field(&record, &indices, "type");
@@ -673,22 +684,22 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                     continue;
                 }
             }
+            CsvFlavor::LastPass if is_lastpass_note => ItemKind::SecureNote,
             _ => ItemKind::Login,
         };
-        let url = field(&record, &indices, url_key);
-        let username = field(&record, &indices, "username");
-        let password = field(&record, &indices, "password");
         let title_key = match flavor {
-            CsvFlavor::KeePassXc | CsvFlavor::OnePassword => "title",
-            CsvFlavor::Chrome | CsvFlavor::Firefox => "name",
+            CsvFlavor::KeePassXc | CsvFlavor::OnePassword | CsvFlavor::ApplePasswords => "title",
+            CsvFlavor::Chrome | CsvFlavor::Firefox | CsvFlavor::LastPass => "name",
         };
         let mut title = field(&record, &indices, title_key);
         // An item needs a title that is more than blanks.
         if title.trim().is_empty() {
-            title = if !url.trim().is_empty() {
+            title = if !is_lastpass_note && !url.trim().is_empty() {
                 url.clone()
             } else if !username.trim().is_empty() {
                 username.clone()
+            } else if kind == ItemKind::SecureNote {
+                format!("Imported note {row}")
             } else {
                 format!("Imported login {row}")
             };
@@ -697,7 +708,7 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                 message: "missing title; generated one".into(),
             });
         }
-        if !url.is_empty() && url::Url::parse(&url).is_err() {
+        if kind == ItemKind::Login && !url.is_empty() && url::Url::parse(&url).is_err() {
             warnings.push(ImportWarning {
                 row,
                 message: "URL is not absolute; imported unchanged".into(),
@@ -717,11 +728,14 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                 .collect::<Vec<_>>()
                 .join("\n")
             }
-            CsvFlavor::KeePassXc | CsvFlavor::OnePassword => field(&record, &indices, "notes"),
+            CsvFlavor::KeePassXc | CsvFlavor::OnePassword | CsvFlavor::ApplePasswords => {
+                field(&record, &indices, "notes")
+            }
+            CsvFlavor::LastPass => field(&record, &indices, "extra"),
         };
         let totp_secret = if kind == ItemKind::Login {
-            let raw = match flavor {
-                CsvFlavor::KeePassXc => field(&record, &indices, "totp"),
+            let mut raw = match flavor {
+                CsvFlavor::KeePassXc | CsvFlavor::LastPass => field(&record, &indices, "totp"),
                 CsvFlavor::OnePassword => {
                     let otpauth = field(&record, &indices, "otpauth");
                     if !otpauth.trim().is_empty() {
@@ -730,16 +744,37 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                         field(&record, &indices, "one-time password")
                     }
                 }
+                CsvFlavor::ApplePasswords => field(&record, &indices, "otpauth"),
                 CsvFlavor::Chrome | CsvFlavor::Firefox => String::new(),
             };
             let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            if trimmed.is_empty() {
+                None
+            } else if matches!(flavor, CsvFlavor::ApplePasswords | CsvFlavor::LastPass)
+                && crate::totp_code(trimmed, 0).is_err()
+            {
+                raw.zeroize();
+                warnings.push(ImportWarning {
+                    row,
+                    message: "invalid TOTP URI or secret; skipped".into(),
+                });
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
         } else {
             None
         };
         let favorite = match flavor {
             CsvFlavor::OnePassword => {
                 let raw = field(&record, &indices, "favorite");
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes"
+                )
+            }
+            CsvFlavor::LastPass => {
+                let raw = field(&record, &indices, "fav");
                 matches!(
                     raw.trim().to_ascii_lowercase().as_str(),
                     "true" | "1" | "yes"
@@ -766,10 +801,19 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                     raw_tags.push(part.to_owned());
                 }
             }
-            CsvFlavor::Chrome | CsvFlavor::Firefox => {}
+            CsvFlavor::LastPass => {
+                let grouping = field(&record, &indices, "grouping");
+                for part in grouping.split(['\\', '/']) {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        raw_tags.push(trimmed.to_owned());
+                    }
+                }
+            }
+            CsvFlavor::Chrome | CsvFlavor::Firefox | CsvFlavor::ApplePasswords => {}
         }
         let tags = crate::normalize_tags(raw_tags);
-        items.push(Item {
+        let mut item = Item {
             id: crate::crypto::new_uuid_v4(),
             title,
             kind,
@@ -797,9 +841,113 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
             attachments: Vec::new(),
             ssh_key: None,
             unknown_fields: BTreeMap::new(),
-        });
+        };
+        if is_lastpass_note {
+            maybe_convert_lastpass_payment_card(&mut item);
+        }
+        items.push(item);
     }
     Ok((items, warnings))
+}
+
+fn maybe_convert_lastpass_payment_card(item: &mut Item) {
+    let mut lines = item.notes.lines();
+    let Some(first) = lines.next() else {
+        return;
+    };
+    let note_type = first.trim().strip_prefix("NoteType:").map(str::trim);
+    if !matches!(note_type, Some("Payment Card" | "Credit Card")) {
+        return;
+    }
+    let mut change = card::CardChange::default();
+    let mut extra_notes = Vec::new();
+    let mut in_notes = false;
+    for raw_line in lines {
+        if in_notes {
+            extra_notes.push(raw_line.to_owned());
+            continue;
+        }
+        let Some((key, val)) = raw_line.split_once(':') else {
+            if !raw_line.trim().is_empty() {
+                extra_notes.push(raw_line.to_owned());
+            }
+            continue;
+        };
+        let key_trimmed = key.trim();
+        let val_trimmed = val.trim();
+        match key_trimmed {
+            "Name on Card" if !val_trimmed.is_empty() => {
+                change.cardholder = Some(val_trimmed.to_owned());
+            }
+            "Type" if !val_trimmed.is_empty() => {
+                change.brand = Some(val_trimmed.to_owned());
+            }
+            "Number" if !val_trimmed.is_empty() => {
+                change.number = Some(val_trimmed.to_owned());
+            }
+            "Security Code" if !val_trimmed.is_empty() => {
+                change.security_code = Some(val_trimmed.to_owned());
+            }
+            "Expiration Date" if !val_trimmed.is_empty() => {
+                if let Some((month, year)) = parse_lastpass_card_expiry(val_trimmed) {
+                    change.expiry_month = Some(month);
+                    change.expiry_year = Some(year);
+                }
+            }
+            "Notes" => {
+                in_notes = true;
+                if !val_trimmed.is_empty() {
+                    extra_notes.push(val_trimmed.to_owned());
+                }
+            }
+            "Language" | "Start Date" => {
+                if !val_trimmed.is_empty() && val_trimmed != "," {
+                    extra_notes.push(format!("{key_trimmed}: {val_trimmed}"));
+                }
+            }
+            _ => {
+                if !val_trimmed.is_empty() {
+                    extra_notes.push(raw_line.to_owned());
+                }
+            }
+        }
+    }
+    item.kind = ItemKind::Card;
+    change.apply_to(item);
+    item.notes.zeroize();
+    item.notes = extra_notes.join("\n");
+}
+
+fn parse_lastpass_card_expiry(raw: &str) -> Option<(String, String)> {
+    if let Some(parsed) = parse_cxf_expiry(raw) {
+        return Some(parsed);
+    }
+    // LastPass exports payment card expiries as "January,2029" or "12,2029".
+    let (month_raw, year_raw) = raw.split_once(',')?;
+    let month_str = month_raw.trim();
+    let year_str = year_raw.trim();
+    let month = match month_str.to_ascii_lowercase().as_str() {
+        "1" | "01" | "jan" | "january" => "01",
+        "2" | "02" | "feb" | "february" => "02",
+        "3" | "03" | "mar" | "march" => "03",
+        "4" | "04" | "apr" | "april" => "04",
+        "5" | "05" | "may" => "05",
+        "6" | "06" | "jun" | "june" => "06",
+        "7" | "07" | "jul" | "july" => "07",
+        "8" | "08" | "aug" | "august" => "08",
+        "9" | "09" | "sep" | "sept" | "september" => "09",
+        "10" | "oct" | "october" => "10",
+        "11" | "nov" | "november" => "11",
+        "12" | "dec" | "december" => "12",
+        _ => return None,
+    };
+    if year_str.len() == 4 && year_str.bytes().all(|b| b.is_ascii_digit()) {
+        Some((month.to_owned(), year_str.to_owned()))
+    } else if year_str.len() == 2 && year_str.bytes().all(|b| b.is_ascii_digit()) {
+        Some((month.to_owned(), format!("20{year_str}")))
+    } else {
+        None
+    }
 }
 
 fn require_header(indices: &HashMap<String, usize>, name: &str) -> Result<()> {
@@ -3965,6 +4113,921 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
             ssh_key: None,
             unknown_fields: BTreeMap::new(),
         });
+    }
+
+    Ok((items, warnings))
+}
+
+// -----------------------------------------------------------------------------
+// 1Password .1pux (bounded pure-Rust ZIP + JSON archive)
+// -----------------------------------------------------------------------------
+
+const ZIP_EOCD_SIG: u32 = 0x0605_4b50;
+const ZIP_CD_SIG: u32 = 0x0201_4b50;
+const ZIP_LFH_SIG: u32 = 0x0403_4b50;
+const MAX_1PUX_ZIP_ENTRIES: usize = 10_000;
+const MAX_1PUX_DATA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_1PUX_TOTAL_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_1PUX_ACCOUNTS: usize = 64;
+const MAX_1PUX_VAULTS: usize = 1_024;
+const MAX_1PUX_SECTIONS: usize = 128;
+const MAX_1PUX_FIELDS: usize = 256;
+const MAX_1PUX_URLS: usize = 64;
+
+fn read_le_u16(bytes: &[u8], offset: usize) -> Result<u16> {
+    let slice = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux archive is truncated".into()))?;
+    Ok(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_le_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    let slice = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux archive is truncated".into()))?;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn crc32_ieee_1pux(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn is_safe_zip_entry_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 1024
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return false;
+    }
+    !name.split('/').any(|seg| seg == "..")
+}
+
+struct ZipEntryMeta {
+    compression_method: u16,
+    flags: u16,
+    crc32: u32,
+    compressed_size: usize,
+    uncompressed_size: usize,
+    local_header_offset: usize,
+    name: String,
+}
+
+/// Extracts `export.data` from a 1Password `.1pux` ZIP archive under strict
+/// entry-count, path-safety, CRC-32, and decompressed-size limits (zip-bomb
+/// defense) using pure-Rust `miniz_oxide` with zero external ZIP crates.
+fn extract_1pux_export_data(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    if bytes.len() < 22 {
+        return Err(Error::InvalidImport(
+            "1Password .1pux archive is too small to be a valid ZIP".into(),
+        ));
+    }
+    let min_eocd = bytes.len().saturating_sub(22 + 65_535);
+    let mut eocd_pos: Option<usize> = None;
+    let mut pos = bytes.len() - 22;
+    loop {
+        if read_le_u32(bytes, pos)? == ZIP_EOCD_SIG {
+            let comment_len = usize::from(read_le_u16(bytes, pos + 20)?);
+            if pos + 22 + comment_len == bytes.len() {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+        if pos == min_eocd {
+            break;
+        }
+        pos -= 1;
+    }
+    let eocd = eocd_pos.ok_or_else(|| {
+        Error::InvalidImport("1Password .1pux archive is missing ZIP central directory".into())
+    })?;
+
+    let disk_no = read_le_u16(bytes, eocd + 4)?;
+    let cd_disk = read_le_u16(bytes, eocd + 6)?;
+    let entries_disk = read_le_u16(bytes, eocd + 8)?;
+    let entries_total = read_le_u16(bytes, eocd + 10)?;
+    let cd_size_u32 = read_le_u32(bytes, eocd + 12)?;
+    let cd_offset_u32 = read_le_u32(bytes, eocd + 16)?;
+
+    if disk_no != 0 || cd_disk != 0 || entries_disk != entries_total {
+        return Err(Error::InvalidImport(
+            "multi-disk or ZIP64 1Password .1pux archives are not supported".into(),
+        ));
+    }
+    if entries_total == u16::MAX || cd_size_u32 == u32::MAX || cd_offset_u32 == u32::MAX {
+        return Err(Error::InvalidImport(
+            "ZIP64 1Password .1pux archives are not supported".into(),
+        ));
+    }
+    let entry_count = usize::from(entries_total);
+    if entry_count == 0 || entry_count > MAX_1PUX_ZIP_ENTRIES {
+        return Err(Error::InvalidImport(
+            "1Password .1pux archive entry count is out of bounds".into(),
+        ));
+    }
+
+    let cd_offset = usize::try_from(cd_offset_u32).map_err(|_| {
+        Error::InvalidImport("1Password .1pux central directory offset invalid".into())
+    })?;
+    let cd_size = usize::try_from(cd_size_u32).map_err(|_| {
+        Error::InvalidImport("1Password .1pux central directory size invalid".into())
+    })?;
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux central directory overflow".into()))?;
+    if cd_end > eocd {
+        return Err(Error::InvalidImport(
+            "1Password .1pux central directory exceeds archive bounds".into(),
+        ));
+    }
+
+    let mut cursor = cd_offset;
+    let mut total_uncompressed: u64 = 0;
+    let mut export_data: Option<ZipEntryMeta> = None;
+
+    for _ in 0..entry_count {
+        if cursor.checked_add(46).is_none_or(|end| end > cd_end) {
+            return Err(Error::InvalidImport(
+                "1Password .1pux central directory entry is truncated".into(),
+            ));
+        }
+        if read_le_u32(bytes, cursor)? != ZIP_CD_SIG {
+            return Err(Error::InvalidImport(
+                "1Password .1pux central directory signature is invalid".into(),
+            ));
+        }
+        let flags = read_le_u16(bytes, cursor + 8)?;
+        let compression_method = read_le_u16(bytes, cursor + 10)?;
+        let crc32 = read_le_u32(bytes, cursor + 16)?;
+        let comp_u32 = read_le_u32(bytes, cursor + 20)?;
+        let uncomp_u32 = read_le_u32(bytes, cursor + 24)?;
+        let name_len = usize::from(read_le_u16(bytes, cursor + 28)?);
+        let extra_len = usize::from(read_le_u16(bytes, cursor + 30)?);
+        let comment_len = usize::from(read_le_u16(bytes, cursor + 32)?);
+        let lfh_offset_u32 = read_le_u32(bytes, cursor + 42)?;
+
+        if comp_u32 == u32::MAX || uncomp_u32 == u32::MAX || lfh_offset_u32 == u32::MAX {
+            return Err(Error::InvalidImport(
+                "ZIP64 1Password .1pux entries are not supported".into(),
+            ));
+        }
+        let name_start = cursor + 46;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or_else(|| Error::InvalidImport("1Password .1pux entry name overflow".into()))?;
+        let next_cursor = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| Error::InvalidImport("1Password .1pux entry length overflow".into()))?;
+        if next_cursor > cd_end {
+            return Err(Error::InvalidImport(
+                "1Password .1pux central directory entry exceeds bounds".into(),
+            ));
+        }
+        let name = std::str::from_utf8(&bytes[name_start..name_end]).map_err(|_| {
+            Error::InvalidImport("1Password .1pux archive contains non-UTF-8 entry name".into())
+        })?;
+        if !is_safe_zip_entry_name(name) {
+            return Err(Error::InvalidImport(
+                "1Password .1pux archive contains unsafe entry path".into(),
+            ));
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(u64::from(uncomp_u32))
+            .ok_or_else(|| {
+                Error::InvalidImport(
+                    "1Password .1pux archive exceeds decompressed size limit".into(),
+                )
+            })?;
+        if total_uncompressed > MAX_1PUX_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(Error::InvalidImport(
+                "1Password .1pux archive exceeds decompressed size limit".into(),
+            ));
+        }
+
+        if name == "export.data" {
+            if export_data.is_some() {
+                return Err(Error::InvalidImport(
+                    "1Password .1pux archive contains duplicate export.data".into(),
+                ));
+            }
+            let compressed_size = usize::try_from(comp_u32).map_err(|_| {
+                Error::InvalidImport("1Password .1pux entry size out of bounds".into())
+            })?;
+            let uncompressed_size = usize::try_from(uncomp_u32).map_err(|_| {
+                Error::InvalidImport("1Password .1pux entry size out of bounds".into())
+            })?;
+            if uncompressed_size > MAX_1PUX_DATA_BYTES {
+                return Err(Error::InvalidImport(
+                    "1Password .1pux archive exceeds decompressed size limit".into(),
+                ));
+            }
+            let local_header_offset = usize::try_from(lfh_offset_u32).map_err(|_| {
+                Error::InvalidImport("1Password .1pux local header offset invalid".into())
+            })?;
+            export_data = Some(ZipEntryMeta {
+                compression_method,
+                flags,
+                crc32,
+                compressed_size,
+                uncompressed_size,
+                local_header_offset,
+                name: name.to_owned(),
+            });
+        }
+        cursor = next_cursor;
+    }
+
+    let entry = export_data.ok_or_else(|| {
+        Error::InvalidImport("1Password .1pux archive is missing export.data".into())
+    })?;
+    if entry.flags & 0x0001 != 0 {
+        return Err(Error::InvalidImport(
+            "encrypted ZIP entries are not supported in .1pux".into(),
+        ));
+    }
+
+    let lfh = entry.local_header_offset;
+    if lfh.checked_add(30).is_none_or(|end| end > cd_offset) {
+        return Err(Error::InvalidImport(
+            "1Password .1pux local file header is out of bounds".into(),
+        ));
+    }
+    if read_le_u32(bytes, lfh)? != ZIP_LFH_SIG {
+        return Err(Error::InvalidImport(
+            "1Password .1pux local file header signature is invalid".into(),
+        ));
+    }
+    let lfh_flags = read_le_u16(bytes, lfh + 6)?;
+    let lfh_method = read_le_u16(bytes, lfh + 8)?;
+    let lfh_name_len = usize::from(read_le_u16(bytes, lfh + 26)?);
+    let lfh_extra_len = usize::from(read_le_u16(bytes, lfh + 28)?);
+    if lfh_flags & 0x0001 != 0 {
+        return Err(Error::InvalidImport(
+            "encrypted ZIP entries are not supported in .1pux".into(),
+        ));
+    }
+    if lfh_method != entry.compression_method {
+        return Err(Error::InvalidImport(
+            "1Password .1pux compression method mismatch".into(),
+        ));
+    }
+    let lfh_name_start = lfh + 30;
+    let lfh_name_end = lfh_name_start
+        .checked_add(lfh_name_len)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux local header overflow".into()))?;
+    let data_start = lfh_name_end
+        .checked_add(lfh_extra_len)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux local header overflow".into()))?;
+    let data_end = data_start
+        .checked_add(entry.compressed_size)
+        .ok_or_else(|| Error::InvalidImport("1Password .1pux payload size overflow".into()))?;
+    if data_end > cd_offset {
+        return Err(Error::InvalidImport(
+            "1Password .1pux compressed payload exceeds archive bounds".into(),
+        ));
+    }
+    if &bytes[lfh_name_start..lfh_name_end] != entry.name.as_bytes() {
+        return Err(Error::InvalidImport(
+            "1Password .1pux local header name mismatch".into(),
+        ));
+    }
+
+    let compressed = &bytes[data_start..data_end];
+    let extracted = match entry.compression_method {
+        0 => {
+            if compressed.len() != entry.uncompressed_size {
+                return Err(Error::InvalidImport(
+                    "1Password .1pux stored entry size mismatch".into(),
+                ));
+            }
+            Zeroizing::new(compressed.to_vec())
+        }
+        8 => Zeroizing::new(
+            miniz_oxide::inflate::decompress_to_vec_with_limit(compressed, MAX_1PUX_DATA_BYTES)
+                .map_err(|err| match err.status {
+                    miniz_oxide::inflate::TINFLStatus::HasMoreOutput => Error::InvalidImport(
+                        "1Password .1pux archive exceeds decompressed size limit".into(),
+                    ),
+                    _ => Error::InvalidImport(
+                        "1Password .1pux compressed payload is corrupted".into(),
+                    ),
+                })?,
+        ),
+        _ => {
+            return Err(Error::InvalidImport(
+                "unsupported ZIP compression method in 1Password .1pux".into(),
+            ));
+        }
+    };
+
+    if extracted.len() != entry.uncompressed_size {
+        return Err(Error::InvalidImport(
+            "1Password .1pux uncompressed size does not match header".into(),
+        ));
+    }
+    if crc32_ieee_1pux(&extracted) != entry.crc32 {
+        return Err(Error::InvalidImport(
+            "1Password .1pux CRC-32 checksum mismatch".into(),
+        ));
+    }
+    Ok(extracted)
+}
+
+#[derive(Deserialize)]
+struct OnePuxExport {
+    #[serde(default)]
+    accounts: Vec<OnePuxAccount>,
+}
+
+#[derive(Deserialize)]
+struct OnePuxAccount {
+    #[serde(default)]
+    vaults: Vec<OnePuxVault>,
+}
+
+#[derive(Deserialize)]
+struct OnePuxVault {
+    #[serde(default)]
+    attrs: OnePuxVaultAttrs,
+    #[serde(default)]
+    items: Vec<OnePuxItem>,
+}
+
+#[derive(Default, Deserialize)]
+struct OnePuxVaultAttrs {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct OnePuxItem {
+    #[serde(rename = "favIndex", default)]
+    fav_index: i64,
+    #[serde(rename = "categoryUuid", default)]
+    category_uuid: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    overview: OnePuxOverview,
+    #[serde(default)]
+    details: OnePuxDetails,
+}
+
+#[derive(Default, Deserialize)]
+struct OnePuxOverview {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    urls: Vec<OnePuxUrl>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct OnePuxUrl {
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Default, Deserialize)]
+struct OnePuxDetails {
+    #[serde(rename = "loginFields", default)]
+    login_fields: Vec<OnePuxLoginField>,
+    #[serde(rename = "notesPlain", default)]
+    notes_plain: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    sections: Vec<OnePuxSection>,
+}
+
+#[derive(Deserialize)]
+struct OnePuxLoginField {
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    designation: String,
+    #[serde(rename = "fieldType", default)]
+    field_type: String,
+}
+
+#[derive(Deserialize)]
+struct OnePuxSection {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    fields: Vec<OnePuxSectionField>,
+}
+
+#[derive(Deserialize)]
+struct OnePuxSectionField {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    value: Value,
+}
+
+fn parse_1pux_month_year(val: &Value) -> Option<(String, String)> {
+    match val {
+        Value::Number(n) => {
+            let ym = n.as_u64()?;
+            let year = ym / 100;
+            let month = ym % 100;
+            if (1900..=9999).contains(&year) && (1..=12).contains(&month) {
+                Some((format!("{month:02}"), format!("{year:04}")))
+            } else {
+                None
+            }
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Some(parsed) = parse_cxf_expiry(trimmed) {
+                return Some(parsed);
+            }
+            if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                let year: u64 = trimmed[..4].parse().ok()?;
+                let month: u64 = trimmed[4..].parse().ok()?;
+                if (1900..=9999).contains(&year) && (1..=12).contains(&month) {
+                    return Some((format!("{month:02}"), format!("{year:04}")));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+enum OnePuxExtractedValue {
+    Empty,
+    Text(String),
+    Totp(String),
+    MonthYear(String, String),
+    Address {
+        street: String,
+        city: String,
+        state: String,
+        zip: String,
+        country: String,
+    },
+}
+
+fn extract_1pux_field_value(value: &mut Value) -> OnePuxExtractedValue {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(s)) = map.get_mut("totp") {
+                let taken = std::mem::take(s);
+                if !taken.trim().is_empty() {
+                    return OnePuxExtractedValue::Totp(taken);
+                }
+            }
+            if let Some(v) = map.get("monthYear") {
+                if let Some((m, y)) = parse_1pux_month_year(v) {
+                    return OnePuxExtractedValue::MonthYear(m, y);
+                }
+            }
+            if let Some(Value::Object(addr)) = map.get_mut("address") {
+                let street = take_json_obj_scalar(addr, "street");
+                let city = take_json_obj_scalar(addr, "city");
+                let state = take_json_obj_scalar(addr, "state");
+                let zip = take_json_obj_scalar(addr, "zip");
+                let country = take_json_obj_scalar(addr, "country");
+                if !street.is_empty()
+                    || !city.is_empty()
+                    || !state.is_empty()
+                    || !zip.is_empty()
+                    || !country.is_empty()
+                {
+                    return OnePuxExtractedValue::Address {
+                        street,
+                        city,
+                        state,
+                        zip,
+                        country,
+                    };
+                }
+                return OnePuxExtractedValue::Empty;
+            }
+            if let Some(Value::Object(ssh)) = map.get_mut("sshKey") {
+                let pubkey = take_json_obj_scalar(ssh, "publicKey");
+                if !pubkey.is_empty() {
+                    return OnePuxExtractedValue::Text(pubkey);
+                }
+            }
+            for key in [
+                "concealed",
+                "string",
+                "creditCardNumber",
+                "creditCardType",
+                "email",
+                "url",
+                "phone",
+                "menu",
+                "gender",
+                "date",
+                "reference",
+            ] {
+                let s = take_json_obj_scalar(map, key);
+                if !s.is_empty() {
+                    return OnePuxExtractedValue::Text(s);
+                }
+            }
+            OnePuxExtractedValue::Empty
+        }
+        Value::String(s) => {
+            let taken = std::mem::take(s);
+            if taken.is_empty() {
+                OnePuxExtractedValue::Empty
+            } else {
+                OnePuxExtractedValue::Text(taken)
+            }
+        }
+        Value::Number(n) => OnePuxExtractedValue::Text(n.to_string()),
+        Value::Bool(b) => OnePuxExtractedValue::Text(b.to_string()),
+        _ => OnePuxExtractedValue::Empty,
+    }
+}
+
+fn parse_onepassword_1pux(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
+    let json_bytes = extract_1pux_export_data(bytes)?;
+    let mut export: OnePuxExport = serde_json::from_slice(&json_bytes).map_err(|_| {
+        // Never surface serde_json error text (may contain raw JSON secrets).
+        Error::InvalidImport("invalid 1Password .1pux export.data JSON".into())
+    })?;
+    drop(json_bytes);
+
+    if export.accounts.len() > MAX_1PUX_ACCOUNTS {
+        return Err(Error::InvalidImport(
+            "1Password .1pux archive contains too many accounts".into(),
+        ));
+    }
+
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut vault_count = 0usize;
+    let mut row = 0usize;
+
+    for account in &mut export.accounts {
+        for vault in &mut account.vaults {
+            vault_count += 1;
+            if vault_count > MAX_1PUX_VAULTS {
+                return Err(Error::InvalidImport(
+                    "1Password .1pux archive contains too many vaults".into(),
+                ));
+            }
+            let vault_tag = vault.attrs.name.trim().to_owned();
+
+            for raw_item in &mut vault.items {
+                row += 1;
+                if items.len() >= MAX_IMPORT_ITEMS {
+                    return Err(too_many());
+                }
+                let state_lc = raw_item.state.trim().to_ascii_lowercase();
+                if matches!(state_lc.as_str(), "archived" | "trashed" | "deleted") {
+                    warnings.push(ImportWarning {
+                        row,
+                        message: "archived or deleted 1Password item skipped".into(),
+                    });
+                    continue;
+                }
+
+                let kind = match raw_item.category_uuid.trim() {
+                    "001" | "005" | "" => ItemKind::Login,
+                    "002" => ItemKind::Card,
+                    "003" => ItemKind::SecureNote,
+                    "004" => ItemKind::Identity,
+                    _ => ItemKind::SecureNote,
+                };
+
+                let mut username = String::new();
+                let mut password = std::mem::take(&mut raw_item.details.password);
+                let mut custom_fields: BTreeMap<String, String> = BTreeMap::new();
+
+                for lf in &mut raw_item.details.login_fields {
+                    let val = std::mem::take(&mut lf.value);
+                    if val.is_empty() {
+                        continue;
+                    }
+                    let desig = lf.designation.trim().to_ascii_lowercase();
+                    let ftype = lf.field_type.trim().to_ascii_uppercase();
+                    if desig == "username" && username.is_empty() {
+                        username = val;
+                    } else if (desig == "password" || ftype == "P") && password.is_empty() {
+                        password = val;
+                    } else {
+                        let label = if !lf.name.trim().is_empty() {
+                            lf.name.trim().to_owned()
+                        } else if !lf.designation.trim().is_empty() {
+                            lf.designation.trim().to_owned()
+                        } else {
+                            "Field".to_owned()
+                        };
+                        insert_proton_field(&mut custom_fields, &label, val);
+                    }
+                }
+
+                let mut urls: Vec<String> = Vec::new();
+                push_unique_url(&mut urls, std::mem::take(&mut raw_item.overview.url));
+                for u in raw_item.overview.urls.iter_mut().take(MAX_1PUX_URLS) {
+                    push_unique_url(&mut urls, std::mem::take(&mut u.url));
+                }
+                let url = if kind == ItemKind::Login {
+                    let primary = urls.first().cloned().unwrap_or_default();
+                    for (idx, extra_url) in urls.iter().skip(1).enumerate() {
+                        insert_proton_field(
+                            &mut custom_fields,
+                            &format!("Additional URL {}", idx + 2),
+                            extra_url.clone(),
+                        );
+                    }
+                    if !primary.is_empty() && url::Url::parse(&primary).is_err() {
+                        warnings.push(ImportWarning {
+                            row,
+                            message: "URL is not absolute; imported unchanged".into(),
+                        });
+                    }
+                    primary
+                } else {
+                    for (idx, extra_url) in urls.iter().enumerate() {
+                        let key = if idx == 0 {
+                            "URL".to_owned()
+                        } else {
+                            format!("Additional URL {}", idx + 1)
+                        };
+                        insert_proton_field(&mut custom_fields, &key, extra_url.clone());
+                    }
+                    String::new()
+                };
+
+                let mut totp_secret: Option<String> = None;
+                let mut card_change = card::CardChange::default();
+                let mut id_change = identity::IdentityChange::default();
+
+                for section in raw_item.details.sections.iter_mut().take(MAX_1PUX_SECTIONS) {
+                    let sec_title = section.title.trim();
+                    for field in section.fields.iter_mut().take(MAX_1PUX_FIELDS) {
+                        let id_lc = field.id.trim().to_ascii_lowercase();
+                        let title_trimmed = field.title.trim();
+                        let title_lc = title_trimmed.to_ascii_lowercase();
+                        let extracted = extract_1pux_field_value(&mut field.value);
+
+                        match extracted {
+                            OnePuxExtractedValue::Empty => {}
+                            OnePuxExtractedValue::Totp(mut raw_totp) => {
+                                let trimmed = raw_totp.trim();
+                                if totp_secret.is_none() && kind == ItemKind::Login {
+                                    if crate::totp_code(trimmed, 0).is_ok() {
+                                        totp_secret = Some(trimmed.to_owned());
+                                    } else {
+                                        warnings.push(ImportWarning {
+                                            row,
+                                            message: "invalid TOTP URI or secret; skipped".into(),
+                                        });
+                                    }
+                                } else {
+                                    let label = if !title_trimmed.is_empty() {
+                                        title_trimmed
+                                    } else {
+                                        "TOTP"
+                                    };
+                                    insert_proton_field(
+                                        &mut custom_fields,
+                                        label,
+                                        trimmed.to_owned(),
+                                    );
+                                }
+                                raw_totp.zeroize();
+                            }
+                            OnePuxExtractedValue::MonthYear(month, year) => {
+                                if kind == ItemKind::Card
+                                    && (id_lc == "expiry" || title_lc.contains("expir"))
+                                {
+                                    card_change.expiry_month = Some(month);
+                                    card_change.expiry_year = Some(year);
+                                } else {
+                                    let label = if !title_trimmed.is_empty() {
+                                        title_trimmed
+                                    } else {
+                                        "Date"
+                                    };
+                                    insert_proton_field(
+                                        &mut custom_fields,
+                                        label,
+                                        format!("{year}-{month}"),
+                                    );
+                                }
+                            }
+                            OnePuxExtractedValue::Address {
+                                street,
+                                city,
+                                state,
+                                zip,
+                                country,
+                            } => {
+                                if kind == ItemKind::Identity {
+                                    if !street.is_empty() && id_change.address1.is_none() {
+                                        id_change.address1 = Some(street);
+                                    }
+                                    if !city.is_empty() && id_change.city.is_none() {
+                                        id_change.city = Some(city);
+                                    }
+                                    if !state.is_empty() && id_change.state.is_none() {
+                                        id_change.state = Some(state);
+                                    }
+                                    if !zip.is_empty() && id_change.postal_code.is_none() {
+                                        id_change.postal_code = Some(zip);
+                                    }
+                                    if !country.is_empty() && id_change.country.is_none() {
+                                        id_change.country = Some(country);
+                                    }
+                                } else {
+                                    let joined = [street, city, state, zip, country]
+                                        .into_iter()
+                                        .filter(|s| !s.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    let label = if !title_trimmed.is_empty() {
+                                        title_trimmed
+                                    } else {
+                                        "Address"
+                                    };
+                                    insert_proton_field(&mut custom_fields, label, joined);
+                                }
+                            }
+                            OnePuxExtractedValue::Text(mut val) => {
+                                if kind == ItemKind::Login
+                                    && totp_secret.is_none()
+                                    && (id_lc.starts_with("totp_")
+                                        || val.trim().starts_with("otpauth://"))
+                                {
+                                    let trimmed = val.trim();
+                                    if crate::totp_code(trimmed, 0).is_ok() {
+                                        totp_secret = Some(trimmed.to_owned());
+                                        val.zeroize();
+                                        continue;
+                                    }
+                                }
+                                if kind == ItemKind::Card {
+                                    match id_lc.as_str() {
+                                        "cardholder" => {
+                                            card_change.cardholder = Some(val);
+                                            continue;
+                                        }
+                                        "ccnum" => {
+                                            card_change.number = Some(val);
+                                            continue;
+                                        }
+                                        "cvv" => {
+                                            card_change.security_code = Some(val);
+                                            continue;
+                                        }
+                                        "type" => {
+                                            card_change.brand = Some(val);
+                                            continue;
+                                        }
+                                        "expiry" => {
+                                            if let Some((m, y)) = parse_cxf_expiry(&val) {
+                                                card_change.expiry_month = Some(m);
+                                                card_change.expiry_year = Some(y);
+                                                val.zeroize();
+                                                continue;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                } else if kind == ItemKind::Identity {
+                                    match id_lc.as_str() {
+                                        "firstname" => {
+                                            id_change.first_name = Some(val);
+                                            continue;
+                                        }
+                                        "initial" => {
+                                            id_change.middle_name = Some(val);
+                                            continue;
+                                        }
+                                        "lastname" => {
+                                            id_change.last_name = Some(val);
+                                            continue;
+                                        }
+                                        "company" => {
+                                            id_change.company = Some(val);
+                                            continue;
+                                        }
+                                        "email" => {
+                                            id_change.email = Some(val);
+                                            continue;
+                                        }
+                                        "defphone" | "cellphone" | "homephone" | "busphone"
+                                            if id_change.phone.is_none() =>
+                                        {
+                                            id_change.phone = Some(val);
+                                            continue;
+                                        }
+                                        "ssn" | "socialsecuritynumber" => {
+                                            id_change.ssn = Some(val);
+                                            continue;
+                                        }
+                                        "passport" | "passportnumber" => {
+                                            id_change.passport_number = Some(val);
+                                            continue;
+                                        }
+                                        "license" | "licensenumber" => {
+                                            id_change.license_number = Some(val);
+                                            continue;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+
+                                let base_label = if !title_trimmed.is_empty() {
+                                    title_trimmed
+                                } else if !field.id.trim().is_empty() {
+                                    field.id.trim()
+                                } else {
+                                    "Field"
+                                };
+                                let label = if !sec_title.is_empty()
+                                    && !sec_title.eq_ignore_ascii_case("add more")
+                                {
+                                    format!("{sec_title}: {base_label}")
+                                } else {
+                                    base_label.to_owned()
+                                };
+                                insert_proton_field(&mut custom_fields, &label, val);
+                            }
+                        }
+                    }
+                }
+
+                let mut title = std::mem::take(&mut raw_item.overview.title);
+                if title.trim().is_empty() {
+                    title = if !url.trim().is_empty() {
+                        url.clone()
+                    } else if !username.trim().is_empty() {
+                        username.clone()
+                    } else {
+                        format!("Imported item {row}")
+                    };
+                    warnings.push(ImportWarning {
+                        row,
+                        message: "missing title; generated one".into(),
+                    });
+                }
+
+                let mut raw_tags = std::mem::take(&mut raw_item.overview.tags);
+                if !vault_tag.is_empty() {
+                    raw_tags.push(vault_tag.clone());
+                }
+                let tags = crate::normalize_tags(raw_tags);
+                let notes = std::mem::take(&mut raw_item.details.notes_plain);
+
+                if kind != ItemKind::Login {
+                    username.zeroize();
+                    password.zeroize();
+                }
+
+                let mut item = Item {
+                    id: crate::crypto::new_uuid_v4(),
+                    title,
+                    kind,
+                    username,
+                    password,
+                    url,
+                    notes,
+                    totp_secret,
+                    custom_fields,
+                    tags,
+                    favorite: raw_item.fav_index > 0,
+                    passkeys: Vec::new(),
+                    attachments: Vec::new(),
+                    ssh_key: None,
+                    unknown_fields: BTreeMap::new(),
+                };
+                if kind == ItemKind::Card {
+                    card_change.apply_to(&mut item);
+                } else if kind == ItemKind::Identity {
+                    id_change.apply_to(&mut item);
+                }
+                items.push(item);
+            }
+        }
     }
 
     Ok((items, warnings))

@@ -352,3 +352,489 @@ fn csv_imports_handle_utf8_bom_quotes_embedded_newlines_and_trailing_empty_rows(
     assert_eq!(proton.items[0].notes, "メモ1\nメモ2");
     assert_eq!(proton.items[0].tags, vec!["個人"]);
 }
+
+fn test_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+struct TestZipEntry<'a> {
+    name: &'a str,
+    data: &'a [u8],
+    deflate: bool,
+    flags: u16,
+    override_crc: Option<u32>,
+    override_uncompressed_len: Option<u32>,
+}
+
+fn build_test_zip(entries: &[TestZipEntry<'_>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for entry in entries {
+        let local_offset = out.len() as u32;
+        let method: u16 = if entry.deflate { 8 } else { 0 };
+        let payload = if entry.deflate {
+            miniz_oxide::deflate::compress_to_vec(entry.data, 6)
+        } else {
+            entry.data.to_vec()
+        };
+        let crc = entry.override_crc.unwrap_or_else(|| test_crc32(entry.data));
+        let uncomp_len = entry
+            .override_uncompressed_len
+            .unwrap_or(entry.data.len() as u32);
+        let comp_len = payload.len() as u32;
+        let name_bytes = entry.name.as_bytes();
+
+        // Local File Header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&entry.flags.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&comp_len.to_le_bytes());
+        out.extend_from_slice(&uncomp_len.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&payload);
+
+        // Central Directory Header
+        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&entry.flags.to_le_bytes());
+        cd.extend_from_slice(&method.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&comp_len.to_le_bytes());
+        cd.extend_from_slice(&uncomp_len.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&local_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+
+    // End of Central Directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn apple_passwords_and_lastpass_csv_handle_totp_notes_cards_tags_bom_crlf_and_unicode() {
+    // 1. Apple Passwords / Safari CSV (BOM + CRLF + CJK/RTL + valid & invalid OTPAuth + empty row).
+    let apple_csv = "\u{feff}Title,URL,Username,Password,Notes,OTPAuth\r\n\
+        \"애플 로그인 — מערכת\",https://apple.example.test,alice@icloud.test,\"  keep-spaces!  \",\"Line 1\r\nLine 2\",otpauth://totp/Apple:alice?secret=JBSWY3DPEHPK3PXP&issuer=Apple\r\n\
+        ,,,,,\r\n\
+        BadTotpEntry,https://badtotp.example.test,bob,pw2,,otpauth://totp/Bad?secret=INVALID-SECRET-NEVER-LEAK!\r\n";
+    let apple = preview_import(ImportFormat::ApplePasswordsCsv, apple_csv.as_bytes()).unwrap();
+    assert_eq!(apple.items.len(), 2);
+    assert_eq!(apple.items[0].kind, ItemKind::Login);
+    assert_eq!(apple.items[0].title, "애플 로그인 — מערכת");
+    assert_eq!(apple.items[0].password, "  keep-spaces!  ");
+    assert_eq!(apple.items[0].notes, "Line 1\r\nLine 2");
+    assert_eq!(
+        apple.items[0].totp_secret.as_deref(),
+        Some("otpauth://totp/Apple:alice?secret=JBSWY3DPEHPK3PXP&issuer=Apple")
+    );
+    assert_eq!(apple.items[1].totp_secret, None);
+    assert!(apple
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("invalid TOTP") && !w.message.contains("INVALID-SECRET")));
+
+    // 2. LastPass CSV (login + grouping tags + fav + totp + http://sn secure note + Payment Card).
+    let lastpass_csv = "\u{feff}url,username,password,totp,extra,name,grouping,fav\r\n\
+        https://work.example.test,dev@work.test,lp-pass-1,JBSWY3DPEHPK3PXP,Server login,\"업무 포털\",Work\\Infra,1\r\n\
+        http://sn,,,,\"NoteType:Generic\nSecret Arabic note مرحبا\",Recovery Note,Personal/Docs,0\r\n\
+        http://sn,,,,\"NoteType:Payment Card\nLanguage:en-US\nName on Card:Alice Kim\nType:Visa\nNumber:4111 1111 1111 4242\nSecurity Code:789\nExpiration Date:December,2029\nNotes:Corporate card\",Corp Visa,Finance,1\r\n";
+    let lp = preview_import(ImportFormat::LastPassCsv, lastpass_csv.as_bytes()).unwrap();
+    assert_eq!(lp.items.len(), 3);
+    assert_eq!(lp.items[0].kind, ItemKind::Login);
+    assert_eq!(lp.items[0].title, "업무 포털");
+    assert!(lp.items[0].favorite);
+    assert_eq!(lp.items[0].tags, vec!["Work", "Infra"]);
+    assert_eq!(lp.items[0].totp_secret.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+
+    assert_eq!(lp.items[1].kind, ItemKind::SecureNote);
+    assert!(lp.items[1].url.is_empty());
+    assert!(lp.items[1].notes.contains("مرحبا"));
+    assert_eq!(lp.items[1].tags, vec!["Personal", "Docs"]);
+    assert!(!lp.items[1].favorite);
+
+    assert_eq!(lp.items[2].kind, ItemKind::Card);
+    assert!(lp.items[2].favorite);
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::CARDHOLDER)
+            .map(String::as_str),
+        Some("Alice Kim")
+    );
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::NUMBER)
+            .map(String::as_str),
+        Some("4111111111114242")
+    );
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::SECURITY_CODE)
+            .map(String::as_str),
+        Some("789")
+    );
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::EXPIRY_MONTH)
+            .map(String::as_str),
+        Some("12")
+    );
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::EXPIRY_YEAR)
+            .map(String::as_str),
+        Some("2029")
+    );
+    assert_eq!(
+        lp.items[2]
+            .custom_fields
+            .get(crate::card::BRAND)
+            .map(String::as_str),
+        Some("Visa")
+    );
+    assert_eq!(lp.items[2].notes, "Language: en-US\nCorporate card");
+}
+
+#[test]
+fn onepassword_1pux_imports_structured_items_and_blocks_zip_bombs_traversal_and_leaks() {
+    let export_data = serde_json::json!({
+        "accounts": [{
+            "vaults": [{
+                "attrs": { "name": "Work Vault" },
+                "items": [
+                    {
+                        "uuid": "item-login",
+                        "favIndex": 1,
+                        "categoryUuid": "001",
+                        "state": "active",
+                        "overview": {
+                            "title": "GitHub — 깃허브",
+                            "url": "https://github.com",
+                            "urls": [
+                                { "label": "primary", "url": "https://github.com" },
+                                { "label": "enterprise", "url": "https://ghe.example.test" }
+                            ],
+                            "tags": ["Dev", "Work"]
+                        },
+                        "details": {
+                            "loginFields": [
+                                { "value": "octocat", "name": "username", "designation": "username", "fieldType": "T" },
+                                { "value": "1pux-pass-日本語", "name": "password", "designation": "password", "fieldType": "P" }
+                            ],
+                            "notesPlain": "ملاحظات سرية",
+                            "sections": [{
+                                "title": "Security",
+                                "fields": [
+                                    { "title": "one-time password", "id": "TOTP_1", "value": { "totp": "otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP" } },
+                                    { "title": "API Token", "id": "tok", "value": { "concealed": "ghp_fixture_token_99" } }
+                                ]
+                            }]
+                        }
+                    },
+                    {
+                        "uuid": "item-card",
+                        "favIndex": 0,
+                        "categoryUuid": "002",
+                        "state": "active",
+                        "overview": { "title": "Company Card" },
+                        "details": {
+                            "notesPlain": "Travel expenses",
+                            "sections": [{
+                                "title": "",
+                                "fields": [
+                                    { "id": "cardholder", "title": "cardholder name", "value": { "string": "Jane Doe" } },
+                                    { "id": "ccnum", "title": "number", "value": { "creditCardNumber": "5555 5555 5555 4444" } },
+                                    { "id": "cvv", "title": "verification number", "value": { "concealed": "321" } },
+                                    { "id": "expiry", "title": "expiry date", "value": { "monthYear": 202908 } },
+                                    { "id": "type", "title": "type", "value": { "creditCardType": "Mastercard" } }
+                                ]
+                            }]
+                        }
+                    },
+                    {
+                        "uuid": "item-identity",
+                        "favIndex": 0,
+                        "categoryUuid": "004",
+                        "state": "active",
+                        "overview": { "title": "Passport Identity" },
+                        "details": {
+                            "sections": [{
+                                "title": "Identification",
+                                "fields": [
+                                    { "id": "firstname", "title": "first name", "value": { "string": "Jane" } },
+                                    { "id": "lastname", "title": "last name", "value": { "string": "Doe" } },
+                                    { "id": "email", "title": "email", "value": { "email": "jane@example.test" } },
+                                    { "id": "defphone", "title": "phone", "value": { "phone": "+1-555-0100" } },
+                                    { "id": "address", "title": "address", "value": { "address": { "street": "123 Main St", "city": "Seoul", "state": "KR", "zip": "04524", "country": "KR" } } },
+                                    { "id": "ssn", "title": "SSN", "value": { "concealed": "000-00-0000" } }
+                                ]
+                            }]
+                        }
+                    },
+                    {
+                        "uuid": "item-note",
+                        "favIndex": 0,
+                        "categoryUuid": "003",
+                        "state": "active",
+                        "overview": { "title": "Recovery Codes" },
+                        "details": { "notesPlain": "code-1\ncode-2" }
+                    },
+                    {
+                        "uuid": "item-archived",
+                        "favIndex": 0,
+                        "categoryUuid": "001",
+                        "state": "archived",
+                        "overview": { "title": "Old Archived" },
+                        "details": {}
+                    }
+                ]
+            }]
+        }]
+    })
+    .to_string();
+
+    // Verify both Deflate (method 8) and Stored (method 0) archives round-trip identically.
+    for deflate in [true, false] {
+        let zip = build_test_zip(&[
+            TestZipEntry {
+                name: "export.attributes",
+                data: br#"{"version":1}"#,
+                deflate,
+                flags: 0,
+                override_crc: None,
+                override_uncompressed_len: None,
+            },
+            TestZipEntry {
+                name: "export.data",
+                data: export_data.as_bytes(),
+                deflate,
+                flags: 0,
+                override_crc: None,
+                override_uncompressed_len: None,
+            },
+        ]);
+        let preview = preview_import(ImportFormat::OnePassword1Pux, &zip).unwrap();
+        assert_eq!(preview.items.len(), 4);
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("archived")));
+
+        let login = &preview.items[0];
+        assert_eq!(login.kind, ItemKind::Login);
+        assert_eq!(login.title, "GitHub — 깃허브");
+        assert_eq!(login.username, "octocat");
+        assert_eq!(login.password, "1pux-pass-日本語");
+        assert_eq!(login.url, "https://github.com");
+        assert_eq!(login.notes, "ملاحظات سرية");
+        assert!(login.favorite);
+        assert_eq!(login.tags, vec!["Dev", "Work", "Work Vault"]);
+        assert_eq!(
+            login.totp_secret.as_deref(),
+            Some("otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP")
+        );
+        assert_eq!(
+            login
+                .custom_fields
+                .get("Additional URL 2")
+                .map(String::as_str),
+            Some("https://ghe.example.test")
+        );
+        assert_eq!(
+            login
+                .custom_fields
+                .get("Security: API Token")
+                .map(String::as_str),
+            Some("ghp_fixture_token_99")
+        );
+
+        let card = &preview.items[1];
+        assert_eq!(card.kind, ItemKind::Card);
+        assert_eq!(
+            card.custom_fields
+                .get(crate::card::NUMBER)
+                .map(String::as_str),
+            Some("5555555555554444")
+        );
+        assert_eq!(
+            card.custom_fields
+                .get(crate::card::EXPIRY_MONTH)
+                .map(String::as_str),
+            Some("08")
+        );
+        assert_eq!(
+            card.custom_fields
+                .get(crate::card::EXPIRY_YEAR)
+                .map(String::as_str),
+            Some("2029")
+        );
+
+        let ident = &preview.items[2];
+        assert_eq!(ident.kind, ItemKind::Identity);
+        assert_eq!(
+            ident
+                .custom_fields
+                .get(crate::identity::FIRST_NAME)
+                .map(String::as_str),
+            Some("Jane")
+        );
+        assert_eq!(
+            ident
+                .custom_fields
+                .get(crate::identity::CITY)
+                .map(String::as_str),
+            Some("Seoul")
+        );
+        assert_eq!(
+            ident
+                .custom_fields
+                .get(crate::identity::SSN)
+                .map(String::as_str),
+            Some("000-00-0000")
+        );
+
+        let note = &preview.items[3];
+        assert_eq!(note.kind, ItemKind::SecureNote);
+        assert_eq!(note.notes, "code-1\ncode-2");
+    }
+
+    // Security 1: Zip-bomb exceeding 64 MiB decompressed cap (even with forged small CD length!).
+    let bomb_plain = vec![b'A'; 65 * 1024 * 1024];
+    let bomb_zip = build_test_zip(&[TestZipEntry {
+        name: "export.data",
+        data: &bomb_plain,
+        deflate: true,
+        flags: 0,
+        override_crc: Some(0),
+        override_uncompressed_len: Some(1024),
+    }]);
+    drop(bomb_plain);
+    assert!(
+        bomb_zip.len() < 512 * 1024,
+        "compressed bomb should be small"
+    );
+    let bomb_err = preview_import(ImportFormat::OnePassword1Pux, &bomb_zip).unwrap_err();
+    assert!(
+        format!("{bomb_err}").contains("decompressed size limit"),
+        "unexpected zip-bomb error: {bomb_err}"
+    );
+
+    // Security 2: Declared huge uncompressed size rejected before inflating.
+    let huge_declared = build_test_zip(&[TestZipEntry {
+        name: "export.data",
+        data: b"{}",
+        deflate: true,
+        flags: 0,
+        override_crc: None,
+        override_uncompressed_len: Some(200 * 1024 * 1024),
+    }]);
+    assert!(preview_import(ImportFormat::OnePassword1Pux, &huge_declared).is_err());
+
+    // Security 3: Path traversal entry rejected.
+    let traversal = build_test_zip(&[
+        TestZipEntry {
+            name: "../escape.txt",
+            data: b"x",
+            deflate: false,
+            flags: 0,
+            override_crc: None,
+            override_uncompressed_len: None,
+        },
+        TestZipEntry {
+            name: "export.data",
+            data: export_data.as_bytes(),
+            deflate: false,
+            flags: 0,
+            override_crc: None,
+            override_uncompressed_len: None,
+        },
+    ]);
+    assert!(format!(
+        "{}",
+        preview_import(ImportFormat::OnePassword1Pux, &traversal).unwrap_err()
+    )
+    .contains("unsafe entry path"));
+
+    // Security 4: CRC-32 corruption rejected.
+    let bad_crc = build_test_zip(&[TestZipEntry {
+        name: "export.data",
+        data: export_data.as_bytes(),
+        deflate: true,
+        flags: 0,
+        override_crc: Some(0xDEAD_BEEF),
+        override_uncompressed_len: None,
+    }]);
+    assert!(format!(
+        "{}",
+        preview_import(ImportFormat::OnePassword1Pux, &bad_crc).unwrap_err()
+    )
+    .contains("CRC-32"));
+
+    // Security 5: Encrypted ZIP flag rejected.
+    let encrypted = build_test_zip(&[TestZipEntry {
+        name: "export.data",
+        data: export_data.as_bytes(),
+        deflate: false,
+        flags: 0x0001,
+        override_crc: None,
+        override_uncompressed_len: None,
+    }]);
+    assert!(format!(
+        "{}",
+        preview_import(ImportFormat::OnePassword1Pux, &encrypted).unwrap_err()
+    )
+    .contains("encrypted ZIP"));
+
+    // Security 6: Malformed JSON secret redaction (never echo secret values).
+    let secret_marker = "TOP-SECRET-1PUX-LEAK-CHECK-999";
+    let bad_json = format!("{{\"accounts\": \"{secret_marker}\"");
+    let bad_json_zip = build_test_zip(&[TestZipEntry {
+        name: "export.data",
+        data: bad_json.as_bytes(),
+        deflate: true,
+        flags: 0,
+        override_crc: None,
+        override_uncompressed_len: None,
+    }]);
+    let json_err = preview_import(ImportFormat::OnePassword1Pux, &bad_json_zip).unwrap_err();
+    let err_str = format!("{json_err} {json_err:?}");
+    assert!(!err_str.contains(secret_marker));
+}

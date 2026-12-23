@@ -100,6 +100,17 @@ fn format_of(name: &str) -> Result<(ImportFormat, &'static str, &'static str), C
             "1Password export (CSV)",
             "csv",
         )),
+        "1password-1pux" => Ok((
+            ImportFormat::OnePassword1Pux,
+            "1Password export (.1pux)",
+            "1pux",
+        )),
+        "apple" => Ok((
+            ImportFormat::ApplePasswordsCsv,
+            "Apple Passwords / Safari export (CSV)",
+            "csv",
+        )),
+        "lastpass" => Ok((ImportFormat::LastPassCsv, "LastPass export (CSV)", "csv")),
         _ => Err(CommandError {
             code: "invalid_import",
             message: "that is not a kind of export this app reads".into(),

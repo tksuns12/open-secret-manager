@@ -203,6 +203,18 @@ fn errors_repeat_no_secret() {
             format!("name,url,username\n{MARKER},x,y").into_bytes(),
         ),
         (ImportFormat::FirefoxCsv, not_text),
+        (
+            ImportFormat::ApplePasswordsCsv,
+            format!("Title,URL,Username\n{MARKER},https://a.test,u").into_bytes(),
+        ),
+        (
+            ImportFormat::LastPassCsv,
+            format!("name,url,username\n{MARKER},https://a.test,u").into_bytes(),
+        ),
+        (
+            ImportFormat::OnePassword1Pux,
+            format!("not-a-zip-{MARKER}").into_bytes(),
+        ),
     ] {
         errors.push(preview_import(format, &bytes).unwrap_err());
     }
@@ -220,5 +232,5 @@ fn errors_repeat_no_secret() {
     for error in &errors {
         assert_hidden(&format!("{error} {error:?}"), &secrets);
     }
-    assert_eq!(errors.len(), 17);
+    assert_eq!(errors.len(), 20);
 }

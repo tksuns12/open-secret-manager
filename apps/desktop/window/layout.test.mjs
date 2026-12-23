@@ -147,7 +147,10 @@ const WORKSPACE_VIEWS = [
     await page.getByTitle("Import").click();
     await page.getByRole("button", { name: /Proton Pass \(JSON\)/ }).waitFor();
     await page.getByRole("button", { name: /Proton Pass \(CSV\)/ }).waitFor();
-    await page.getByRole("button", { name: /1Password/ }).waitFor();
+    await page.getByRole("button", { name: /1Password \(\.1pux\)/ }).waitFor();
+    await page.getByRole("button", { name: /1Password \(CSV\)/ }).waitFor();
+    await page.getByRole("button", { name: /Apple Passwords \/ Safari/ }).waitFor();
+    await page.getByRole("button", { name: /LastPass/ }).waitFor();
     await page.getByRole("button", { name: /KeePassXC/ }).waitFor();
     await page.getByRole("button", { name: /Bitwarden/ }).click();
     await page.getByLabel("What the import adds").waitFor();

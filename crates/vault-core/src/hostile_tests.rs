@@ -33,6 +33,9 @@ fn formats() -> impl Strategy<Value = ImportFormat> {
         Just(ImportFormat::FirefoxCsv),
         Just(ImportFormat::KeePassXcCsv),
         Just(ImportFormat::OnePasswordCsv),
+        Just(ImportFormat::ApplePasswordsCsv),
+        Just(ImportFormat::LastPassCsv),
+        Just(ImportFormat::OnePassword1Pux),
     ]
 }
 

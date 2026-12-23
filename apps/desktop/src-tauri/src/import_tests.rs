@@ -342,3 +342,124 @@ fn kdbx_import_stages_retries_drops_on_lock_and_imports_items_with_attachments()
         assert!(titles(&handle).await.contains(&"Hardware Vault".to_owned()));
     });
 }
+
+#[test]
+fn desktop_import_previews_and_commits_apple_lastpass_and_1pux() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let _ = Vault::create(dir.path().join("vault.sqlite3"), PASSWORD).unwrap();
+    }
+    let app = shell(dir.path());
+    let handle = app.handle().clone();
+
+    // Apple Passwords CSV
+    let apple_path = dir.path().join("apple.csv");
+    std::fs::write(
+        &apple_path,
+        "Title,URL,Username,Password,Notes,OTPAuth\n\
+         Apple Site,https://apple.example,me@apple.test,ap-pw,note,otpauth://totp/A?secret=JBSWY3DPEHPK3PXP\n",
+    )
+    .unwrap();
+
+    // LastPass CSV
+    let lp_path = dir.path().join("lastpass.csv");
+    std::fs::write(
+        &lp_path,
+        "url,username,password,totp,extra,name,grouping,fav\n\
+         https://lp.example,u@lp.test,lp-pw,,memo,LP Login,Work,1\n\
+         http://sn,,,,\"NoteType:Generic\nPrivate note\",LP Note,Personal,0\n",
+    )
+    .unwrap();
+
+    // Stored 1Password .1pux archive
+    let data = br#"{"accounts":[{"vaults":[{"attrs":{"name":"Personal"},"items":[{"categoryUuid":"001","state":"active","favIndex":1,"overview":{"title":"1P Login","url":"https://1p.example"},"details":{"loginFields":[{"designation":"username","value":"u1p"},{"designation":"password","value":"p1p"}]}}]}]}]}"#;
+    let crc = {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+            }
+        }
+        !c
+    };
+    let name = b"export.data";
+    let mut zip = Vec::new();
+    zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    zip.extend_from_slice(&20u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(name);
+    zip.extend_from_slice(data);
+    let cd_offset = zip.len() as u32;
+    let mut cd = Vec::new();
+    cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&crc.to_le_bytes());
+    cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(name);
+    let cd_size = cd.len() as u32;
+    zip.extend_from_slice(&cd);
+    zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&1u16.to_le_bytes());
+    zip.extend_from_slice(&1u16.to_le_bytes());
+    zip.extend_from_slice(&cd_size.to_le_bytes());
+    zip.extend_from_slice(&cd_offset.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    let onepux_path = dir.path().join("vault.1pux");
+    std::fs::write(&onepux_path, &zip).unwrap();
+
+    tauri::async_runtime::block_on(async move {
+        let state = handle.state::<AppState>();
+        unlock(&handle).await;
+
+        let s1 = import::preview_file(&state, &apple_path, ImportFormat::ApplePasswordsCsv)
+            .await
+            .unwrap();
+        assert_eq!(s1.items, 1);
+        assert_eq!(s1.logins, 1);
+        assert_eq!(import::confirm(&state).await.unwrap(), 1);
+
+        let s2 = import::preview_file(&state, &lp_path, ImportFormat::LastPassCsv)
+            .await
+            .unwrap();
+        assert_eq!(s2.items, 2);
+        assert_eq!(s2.logins, 1);
+        assert_eq!(s2.notes, 1);
+        assert_eq!(import::confirm(&state).await.unwrap(), 2);
+
+        let s3 = import::preview_file(&state, &onepux_path, ImportFormat::OnePassword1Pux)
+            .await
+            .unwrap();
+        assert_eq!(s3.items, 1);
+        assert_eq!(s3.logins, 1);
+        assert_eq!(import::confirm(&state).await.unwrap(), 1);
+
+        assert_eq!(
+            titles(&handle).await,
+            ["1P Login", "Apple Site", "LP Login", "LP Note"]
+        );
+    });
+}
