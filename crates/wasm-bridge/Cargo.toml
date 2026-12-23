@@ -22,5 +22,5 @@ wasm-bindgen = "0.2.128"
 zeroize = { version = "1.8.2", features = ["derive"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
 rustls-pki-types = { version = "1.15.1", default-features = false, features = ["alloc", "web"] }

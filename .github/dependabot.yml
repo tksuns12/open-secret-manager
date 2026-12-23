@@ -34,9 +34,6 @@ updates:
       day: "monday"
     open-pull-requests-limit: 3
     ignore:
-      # windows-future 0.3+ is incompatible with windows 0.61 in session/Cargo.toml.
-      - dependency-name: "windows-future"
-        versions: [">= 0.3.0"]
       - dependency-name: "windows-sys"
         versions: [">= 0.62.0"]
     groups:
