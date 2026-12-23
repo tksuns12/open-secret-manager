@@ -1,0 +1,13 @@
+# OSV-Scanner exceptions for fuzz/Cargo.lock, aligned with .cargo/audit.toml.
+# Every entry is an upstream unmaintained-crate notice (no CVE / no exploit)
+# with a 90-day review horizon.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-03-31
+reason = "chrono 0.4.x unmaintained notice (not a CVE); transitive dependency of openraft 0.9.x in vault-membership, not called directly by Open Secret Manager."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0173"
+ignoreUntil = 2027-03-31
+reason = "proc-macro-error2 unmaintained notice (not a CVE); locked only via libcrux-intrinsics cfg(hax) formal-verification extraction metadata and never compiled or linked into any target."
