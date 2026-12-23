@@ -154,10 +154,10 @@ impl ReleaseManifest {
             ));
         }
         match self.platform {
-            Platform::Desktop => {
+            Platform::Desktop | Platform::Cli => {
                 if self.android_signing_cert_sha256.is_some() {
                     return Err(VerifyError::InvalidManifest(
-                        "desktop manifest must not carry androidSigningCertSha256",
+                        "non-android manifest must not carry androidSigningCertSha256",
                     ));
                 }
             }

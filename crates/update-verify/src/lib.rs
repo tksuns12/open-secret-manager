@@ -27,7 +27,7 @@ use crate::manifest::{verify_manifest_signature, ManifestArtifact};
 use crate::sigstore::{verify_sigstore_bundle, ExpectedProvenance, VerifiedSigstore};
 use crate::trust_root::{hex_encode, TrustPolicy};
 use crate::version::{
-    expected_android_apk_name, DesktopTarget, Platform, Version, ANDROID_APK_TARGET,
+    expected_android_apk_name, CliTarget, DesktopTarget, Platform, Version, ANDROID_APK_TARGET,
     ANDROID_CONTENTS_FILENAME, ANDROID_CONTENTS_TARGET,
 };
 
@@ -241,6 +241,93 @@ pub fn verify_android_update(
         apk_size: apk.size,
         apk_contents_sha256: contents.sha256.clone(),
         signing_cert_sha256: cert_sha.to_owned(),
+        manifest_key_id: verified_manifest.key_id,
+        rekor_log_index,
+        rekor_integrated_time: integrated_time,
+    })
+}
+
+/// Cryptographically verified `osm-cli` release archive ready for owner-verified
+/// installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedCliUpdate {
+    pub version: String,
+    pub tag: String,
+    pub commit: String,
+    pub released_at: String,
+    pub release_url: String,
+    pub artifact_name: String,
+    pub artifact_sha256: String,
+    pub artifact_size: u64,
+    pub manifest_key_id: String,
+    pub rekor_log_index: u64,
+    pub rekor_integrated_time: u64,
+}
+
+/// Verifies an `osm-cli` release archive using 2-of-2 dual trust (offline
+/// hybrid `Ed25519 + ML-DSA-65` manifest signature + GitHub Actions
+/// `.github/workflows/release-cli.yml` Sigstore SLSA v1/Rekor bundle) and
+/// strict monotonic version check.
+pub fn verify_cli_update(
+    current_version: &str,
+    target: CliTarget,
+    manifest_bytes: &[u8],
+    manifest_sig_bytes: &[u8],
+    sigstore_bundle_bytes: &[u8],
+    downloaded_artifact_sha256: Option<&[u8; 32]>,
+    policy: &TrustPolicy,
+) -> Result<VerifiedCliUpdate, VerifyError> {
+    let current = Version::parse(current_version).ok_or(VerifyError::InvalidCurrentVersion)?;
+    let verified_manifest =
+        verify_manifest_signature(manifest_bytes, manifest_sig_bytes, &policy.manifest_pubkeys)?;
+
+    if verified_manifest.manifest.platform != Platform::Cli {
+        return Err(VerifyError::PlatformMismatch);
+    }
+    if verified_manifest.version <= current {
+        return Err(VerifyError::NotNewer);
+    }
+
+    let expected_name = target.expected_artifact_name(verified_manifest.version);
+    let artifact = find_canonical_artifact(
+        &verified_manifest.manifest.artifacts,
+        target.id(),
+        &expected_name,
+    )?;
+
+    if let Some(actual_hash) = downloaded_artifact_sha256 {
+        if hex_encode(actual_hash) != artifact.sha256 {
+            return Err(VerifyError::ArtifactDigestMismatch);
+        }
+    }
+
+    let provenance = ExpectedProvenance {
+        workflow_path: Platform::Cli.workflow_path(),
+        tag: &verified_manifest.manifest.tag,
+        commit: &verified_manifest.manifest.commit,
+        subject_name: &artifact.name,
+        subject_sha256: &artifact.sha256,
+    };
+    let VerifiedSigstore {
+        rekor_log_index,
+        integrated_time,
+        ..
+    } = verify_sigstore_bundle(sigstore_bundle_bytes, &provenance, policy)?;
+
+    Ok(VerifiedCliUpdate {
+        version: verified_manifest.version.to_string(),
+        tag: verified_manifest.manifest.tag,
+        commit: verified_manifest.manifest.commit,
+        released_at: verified_manifest.manifest.released_at,
+        release_url: Platform::Cli.release_url(
+            &policy.repo_owner,
+            &policy.repo_name,
+            verified_manifest.version,
+        ),
+        artifact_name: artifact.name.clone(),
+        artifact_sha256: artifact.sha256.clone(),
+        artifact_size: artifact.size,
         manifest_key_id: verified_manifest.key_id,
         rekor_log_index,
         rekor_integrated_time: integrated_time,
@@ -886,6 +973,127 @@ mod tests {
             ),
             Err(VerifyError::ArtifactMissing)
         );
+    }
+
+    #[test]
+    fn cli_targets_manifest_validation_and_platform_isolation() {
+        let v = Version(0, 1, 0);
+        assert_eq!(Platform::Cli.tag_prefix(), "cli-v");
+        assert_eq!(
+            Platform::Cli.workflow_path(),
+            ".github/workflows/release-cli.yml"
+        );
+        assert_eq!(Platform::Cli.expected_tag(v), "cli-v0.1.0");
+        assert_eq!(
+            CliTarget::from_id("macos-arm64").map(|t| t.expected_artifact_name(v)),
+            Some("osm-cli-0.1.0-macos-arm64.tar.gz".to_owned())
+        );
+        assert_eq!(
+            CliTarget::from_id("macos-x64").map(|t| t.expected_artifact_name(v)),
+            Some("osm-cli-0.1.0-macos-x64.tar.gz".to_owned())
+        );
+        assert_eq!(
+            CliTarget::from_id("linux-x64").map(|t| t.expected_artifact_name(v)),
+            Some("osm-cli-0.1.0-linux-x64.tar.gz".to_owned())
+        );
+        assert_eq!(
+            CliTarget::from_id("linux-arm64").map(|t| t.expected_artifact_name(v)),
+            Some("osm-cli-0.1.0-linux-arm64.tar.gz".to_owned())
+        );
+        assert_eq!(
+            CliTarget::from_id("windows-x64").map(|t| t.expected_artifact_name(v)),
+            Some("osm-cli-0.1.0-windows-x64.zip".to_owned())
+        );
+        assert_eq!(CliTarget::from_id("unknown"), None);
+
+        let cli_manifest = ReleaseManifest {
+            schema_version: 1,
+            platform: Platform::Cli,
+            version: "0.1.0".into(),
+            tag: "cli-v0.1.0".into(),
+            commit: "a".repeat(40),
+            released_at: "2026-12-23T00:00:00Z".into(),
+            android_signing_cert_sha256: None,
+            artifacts: CliTarget::ALL
+                .iter()
+                .enumerate()
+                .map(|(idx, target)| ManifestArtifact {
+                    name: target.expected_artifact_name(v),
+                    target: target.id().to_owned(),
+                    sha256: format!("{:064x}", idx + 1),
+                    size: 1_000_000 + idx as u64,
+                })
+                .collect(),
+        };
+        let (manifest_bytes, sig_bytes) = sign_json(&cli_manifest, &primary_key());
+        let policy = test_policy();
+
+        // Cross-platform replay: CLI manifest rejected by Desktop verifier.
+        assert_eq!(
+            verify_desktop_update(
+                "0.0.0",
+                DesktopTarget::MacosArm64,
+                &manifest_bytes,
+                &sig_bytes,
+                MACOS_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::PlatformMismatch)
+        );
+        // Desktop manifest rejected by CLI verifier.
+        let (desk_bytes, desk_sig) = sign_json(&desktop_v040_manifest(), &primary_key());
+        assert_eq!(
+            verify_cli_update(
+                "0.0.0",
+                CliTarget::MacosArm64,
+                &desk_bytes,
+                &desk_sig,
+                MACOS_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::PlatformMismatch)
+        );
+        // Downgrade / equal version rejected by CLI verifier.
+        assert_eq!(
+            verify_cli_update(
+                "0.1.0",
+                CliTarget::MacosArm64,
+                &manifest_bytes,
+                &sig_bytes,
+                MACOS_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::NotNewer)
+        );
+        // Artifact digest mismatch fails before Sigstore check.
+        assert_eq!(
+            verify_cli_update(
+                "0.0.0",
+                CliTarget::MacosArm64,
+                &manifest_bytes,
+                &sig_bytes,
+                MACOS_SIGSTORE,
+                Some(&[0xffu8; 32]),
+                &policy,
+            ),
+            Err(VerifyError::ArtifactDigestMismatch)
+        );
+        // Desktop Sigstore bundle cannot verify a CLI manifest (workflow/tag/subject mismatch).
+        assert!(matches!(
+            verify_cli_update(
+                "0.0.0",
+                CliTarget::MacosArm64,
+                &manifest_bytes,
+                &sig_bytes,
+                MACOS_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::ProvenanceMismatch(_))
+        ));
     }
 
     proptest! {
