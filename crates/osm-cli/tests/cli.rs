@@ -551,31 +551,41 @@ fn run_injects_env_and_env_file_refs_propagates_exit_code_and_redacts_secrets() 
     );
 
     #[cfg(windows)]
-    let out = run_cli_with_env(
-        &[
-            "run",
-            "--vault",
-            vault_path.to_str().unwrap(),
-            "--password-stdin",
-            "--env-file",
-            env_file.to_str().unwrap(),
-            "--",
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[IO.File]::WriteAllText($env:CAPTURE_FILE, (@($env:SVC_PASS, $env:SVC_USER, $env:SVC_TOKEN, $env:SVC_NOTES, $env:SVC_TOTP, $env:SVC_PUB, ($args -join ':')) -join \"`n\") + \"`n\"); exit 42",
-            "-p",
-            "8080",
-        ],
-        Some(&format!("{vault_pw}\n")),
-        &[
-            ("SVC_PASS", "osm://Deploy Service/password"),
-            ("SVC_USER", "osm://Deploy Service/username"),
-            ("SVC_TOTP", "osm://Deploy Service/totp"),
-            ("CAPTURE_FILE", capture_file.to_str().unwrap()),
-        ],
-    );
+    let out = {
+        let script_file = dir.path().join("capture.ps1");
+        fs::write(
+            &script_file,
+            "[IO.File]::WriteAllText($env:CAPTURE_FILE, (@($env:SVC_PASS, $env:SVC_USER, $env:SVC_TOKEN, $env:SVC_NOTES, $env:SVC_TOTP, $env:SVC_PUB, ($args -join ':')) -join \"`n\") + \"`n\")\nexit 42\n",
+        )
+        .unwrap();
+        run_cli_with_env(
+            &[
+                "run",
+                "--vault",
+                vault_path.to_str().unwrap(),
+                "--password-stdin",
+                "--env-file",
+                env_file.to_str().unwrap(),
+                "--",
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_file.to_str().unwrap(),
+                "-p",
+                "8080",
+            ],
+            Some(&format!("{vault_pw}\n")),
+            &[
+                ("SVC_PASS", "osm://Deploy Service/password"),
+                ("SVC_USER", "osm://Deploy Service/username"),
+                ("SVC_TOTP", "osm://Deploy Service/totp"),
+                ("CAPTURE_FILE", capture_file.to_str().unwrap()),
+            ],
+        )
+    };
 
     let after_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
