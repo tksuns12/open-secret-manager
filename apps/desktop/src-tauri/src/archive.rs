@@ -149,16 +149,15 @@ fn items(opened: &Opened, current: Option<&Vault>) -> Result<Vec<ArchivedItem>, 
     let current: Option<Vec<Item>> = match current.filter(|vault| vault.is_unlocked()) {
         Some(vault) => Some(
             vault
-                .list()?
-                .iter()
-                .map(|summary| vault.get(&summary.id).map(|found| found.item))
-                .collect::<Result<_, _>>()?,
+                .list_items()?
+                .into_iter()
+                .map(|found| found.item)
+                .collect(),
         ),
         None => None,
     };
     let mut listed = Vec::new();
-    for summary in opened.vault.list()? {
-        let archived = opened.vault.get(&summary.id)?;
+    for archived in opened.vault.list_items()? {
         let item = &archived.item;
         let (relation, changed) = match &current {
             None => (None, Vec::new()),

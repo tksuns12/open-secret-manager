@@ -860,18 +860,15 @@ pub struct FillAsked {
 /// Logins whose address would have the page's origin if it were written
 /// with `https://`. They cannot be filled; this only lets the app say why.
 fn not_offered(
-    vault: &Vault,
+    items: &[osm_vault_core::ItemSummary],
     origin: &str,
     meta: &osm_vault_core::VaultSlotMeta,
 ) -> Vec<NotOffered> {
     let Some(origin) = Origin::parse(origin) else {
         return Vec::new();
     };
-    let Ok(items) = vault.list() else {
-        return Vec::new();
-    };
     items
-        .into_iter()
+        .iter()
         .filter(|item| item.kind == ItemKind::Login)
         .filter_map(|item| {
             let address = item.url.trim();
@@ -899,30 +896,27 @@ fn not_offered(
 /// registrable domain, e.g. `www.example.com` vs `auth.example.com`) come
 /// first.
 fn other_logins(
-    vault: &Vault,
+    items: &[osm_vault_core::ItemSummary],
     origin: &str,
     offered: &[osm_vault_core::ItemSummary],
     meta: &osm_vault_core::VaultSlotMeta,
     session: &str,
 ) -> Vec<OtherLogin> {
-    let Ok(items) = vault.list() else {
-        return Vec::new();
-    };
     let page_site = osm_vault_core::health::registrable_site(origin);
     let offered_ids: std::collections::HashSet<&str> =
         offered.iter().map(|item| item.id.as_str()).collect();
     items
-        .into_iter()
+        .iter()
         .filter(|item| item.kind == ItemKind::Login && !offered_ids.contains(item.id.as_str()))
         .map(|item| {
             let same_site = page_site.as_ref().is_some_and(|site| {
                 osm_vault_core::health::registrable_site(&item.url).as_ref() == Some(site)
             });
             OtherLogin {
-                id: item.id,
-                title: item.title,
-                username: item.username,
-                url: item.url,
+                id: item.id.clone(),
+                title: item.title.clone(),
+                username: item.username.clone(),
+                url: item.url.clone(),
                 conflict: item.conflict,
                 same_site,
                 has_totp: item.has_totp,
@@ -968,7 +962,18 @@ pub async fn fill_request(
             locked_vault_count += 1;
             continue;
         }
-        let Some(choices) = state.browser.desk.choices(Some(vault))? else {
+        // List each unlocked slot at most once and reuse the summaries across
+        // exact origin matches, other-login suggestions, and non-HTTPS hints.
+        let prelisted = if base.passkey.is_none() {
+            Some(vault.list()?)
+        } else {
+            None
+        };
+        let Some(choices) = state
+            .browser
+            .desk
+            .choices_with_listed(Some(vault), prelisted.as_deref())?
+        else {
             return Ok(None);
         };
         if choices.request_id != base.request_id {
@@ -1005,14 +1010,16 @@ pub async fn fill_request(
             && choices.passkey.is_none()
             && choices.save.is_none()
         {
-            all_other_logins.extend(other_logins(
-                vault,
-                &choices.origin,
-                &choices.logins,
-                &meta,
-                &session,
-            ));
-            all_not_offered.extend(not_offered(vault, &choices.origin, &meta));
+            if let Some(items) = prelisted.as_deref() {
+                all_other_logins.extend(other_logins(
+                    items,
+                    &choices.origin,
+                    &choices.logins,
+                    &meta,
+                    &session,
+                ));
+                all_not_offered.extend(not_offered(items, &choices.origin, &meta));
+            }
         }
 
         if let Some(card) = choices.card {

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     card, crypto::random_array, passkey, Error, ImportFormat, ImportPreview, ImportWarning, Item,
-    ItemKind, Passkey, Result,
+    ItemKind, ItemSummary, Passkey, Result,
 };
 
 const MAX_IMPORT_BYTES: usize = 128 * 1024 * 1024;
@@ -43,6 +43,32 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
         confirmation_id: random_array(),
         attachments: Vec::new(),
     })
+}
+
+/// Counts how many `imported` entries already match an `existing` vault item
+/// by normalized `(kind, url.trim(), username.trim())` when at least one of
+/// `url` or `username` is non-empty. Runs in `O(N + M)` time via hash-set
+/// indexing instead of nested `O(N * M)` scans.
+pub fn count_existing_import_matches(existing: &[ItemSummary], imported: &[Item]) -> usize {
+    let mut index: HashSet<(ItemKind, &str, &str)> = HashSet::with_capacity(existing.len());
+    for known in existing {
+        let url = known.url.trim();
+        let username = known.username.trim();
+        if !url.is_empty() || !username.is_empty() {
+            index.insert((known.kind, url, username));
+        }
+    }
+    if index.is_empty() {
+        return 0;
+    }
+    imported
+        .iter()
+        .filter(|item| {
+            let url = item.url.trim();
+            let username = item.username.trim();
+            (!url.is_empty() || !username.is_empty()) && index.contains(&(item.kind, url, username))
+        })
+        .count()
 }
 
 struct BitwardenExport {

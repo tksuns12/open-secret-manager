@@ -146,13 +146,15 @@ impl AppState {
 
 struct HealthCache {
     session: osm_vault_core::UnlockSession,
+    all_heads: Vec<(String, String)>,
     revisions: Vec<(String, String)>,
     health: PasswordHealth,
 }
 
 /// Token bucket limiting how fast the window can query `password_health`, plus
-/// a session-scoped cache keyed by the vault's unlock session and live login
-/// revisions so unchanged reloads or non-login edits skip full vault rescans.
+/// a session-scoped cache keyed by the vault's unlock session, zero-decryption
+/// live head snapshot, and live login revisions so unchanged reloads perform
+/// zero item decryptions and non-login edits skip redundant rescans.
 struct HealthBudget {
     tokens: u32,
     last_refill: std::time::Instant,
@@ -175,6 +177,17 @@ impl HealthBudget {
         self.cached = None;
     }
 
+    fn cached_for_heads(
+        &self,
+        session: osm_vault_core::UnlockSession,
+        all_heads: &[(String, String)],
+    ) -> Option<PasswordHealth> {
+        self.cached.as_ref().and_then(|entry| {
+            (entry.session == session && entry.all_heads.as_slice() == all_heads)
+                .then(|| entry.health.clone())
+        })
+    }
+
     fn cached_for(
         &self,
         session: osm_vault_core::UnlockSession,
@@ -186,14 +199,29 @@ impl HealthBudget {
         })
     }
 
+    fn refresh_heads(
+        &mut self,
+        session: osm_vault_core::UnlockSession,
+        revisions: &[(String, String)],
+        all_heads: Vec<(String, String)>,
+    ) {
+        if let Some(entry) = self.cached.as_mut() {
+            if entry.session == session && entry.revisions.as_slice() == revisions {
+                entry.all_heads = all_heads;
+            }
+        }
+    }
+
     fn store_cache(
         &mut self,
         session: osm_vault_core::UnlockSession,
+        all_heads: Vec<(String, String)>,
         revisions: Vec<(String, String)>,
         health: PasswordHealth,
     ) {
         self.cached = Some(HealthCache {
             session,
+            all_heads,
             revisions,
             health,
         });
@@ -508,6 +536,7 @@ struct WeakPassword {
     reasons: Vec<&'static str>,
 }
 
+#[cfg(test)]
 fn login_revisions(vault: &Vault) -> Result<Vec<(String, String)>, osm_vault_core::Error> {
     let mut revisions: Vec<(String, String)> = vault
         .list()?
@@ -536,48 +565,54 @@ async fn password_health(
             message: "vault is locked".into(),
         });
     };
-    let revisions = login_revisions(vault)?;
+    // Fast path: check zero-decryption live head snapshot before touching any
+    // item ciphertext.
+    let all_heads = vault.live_head_revisions()?;
     if let Ok(budget) = slot.health_budget.lock() {
-        if let Some(hit) = budget.cached_for(session, &revisions) {
+        if let Some(hit) = budget.cached_for_heads(session, &all_heads) {
             return Ok(hit);
         }
     }
-    let allowed = slot
-        .health_budget
-        .lock()
-        .map(|mut budget| budget.take())
-        .unwrap_or(false);
-    if !allowed {
-        return Err(CommandError {
-            code: "rate_limited",
-            message: "too many password health checks; try again in a moment".into(),
-        });
-    }
-    let health = vault.password_health()?;
-    let result = PasswordHealth {
-        weak: health
-            .weak
-            .into_iter()
-            .map(|weak| WeakPassword {
-                id: weak.id,
-                reasons: weak
-                    .reasons
-                    .into_iter()
-                    .map(|reason| match reason {
-                        Weakness::TooShort => "too_short",
-                        Weakness::OneKind => "one_kind",
-                        Weakness::Common => "common",
-                        Weakness::HoldsOwnName => "holds_own_name",
-                    })
-                    .collect(),
-            })
-            .collect(),
-        reused: health.reused,
-    };
+    // Single decryption pass yields both health and login revision snapshot.
+    let (health, revisions) = vault.password_health_with_login_revisions()?;
     if let Ok(mut budget) = slot.health_budget.lock() {
-        budget.store_cache(session, revisions, result.clone());
+        if let Some(hit) = budget.cached_for(session, &revisions) {
+            budget.refresh_heads(session, &revisions, all_heads);
+            return Ok(hit);
+        }
+        if !budget.take() {
+            return Err(CommandError {
+                code: "rate_limited",
+                message: "too many password health checks; try again in a moment".into(),
+            });
+        }
+        let result = PasswordHealth {
+            weak: health
+                .weak
+                .into_iter()
+                .map(|weak| WeakPassword {
+                    id: weak.id,
+                    reasons: weak
+                        .reasons
+                        .into_iter()
+                        .map(|reason| match reason {
+                            Weakness::TooShort => "too_short",
+                            Weakness::OneKind => "one_kind",
+                            Weakness::Common => "common",
+                            Weakness::HoldsOwnName => "holds_own_name",
+                        })
+                        .collect(),
+                })
+                .collect(),
+            reused: health.reused,
+        };
+        budget.store_cache(session, all_heads, revisions, result.clone());
+        return Ok(result);
     }
-    Ok(result)
+    Err(CommandError {
+        code: "rate_limited",
+        message: "too many password health checks; try again in a moment".into(),
+    })
 }
 
 /// A new password or passphrase as `choice` asks, which is the owner's choice
@@ -2808,6 +2843,7 @@ mod tests {
         let created_login = vault.put(login.clone()).unwrap();
 
         let session = vault.unlock_session().unwrap();
+        let all_heads = vault.live_head_revisions().unwrap();
         let revs = login_revisions(&vault).unwrap();
         let mut budget = HealthBudget::new();
         let sample = PasswordHealth {
@@ -2817,25 +2853,44 @@ mod tests {
             }],
             reused: Vec::new(),
         };
-        budget.store_cache(session, revs.clone(), sample.clone());
+        budget.store_cache(session, all_heads.clone(), revs.clone(), sample.clone());
+        assert_eq!(
+            budget.cached_for_heads(session, &all_heads),
+            Some(sample.clone())
+        );
         assert_eq!(budget.cached_for(session, &revs), Some(sample.clone()));
 
-        // Adding a non-login (secure note) leaves login revisions unchanged -> cache still hits!
+        // Adding a non-login (secure note) changes all_heads but leaves login
+        // revisions unchanged -> login-revision cache still hits and refreshes
+        // the zero-decryption head snapshot.
         let mut note = Item::new("Note");
         note.kind = ItemKind::SecureNote;
         note.notes = "hello".into();
         vault.put(note).unwrap();
+        let heads_after_note = vault.live_head_revisions().unwrap();
+        assert_eq!(budget.cached_for_heads(session, &heads_after_note), None);
         let revs_after_note = login_revisions(&vault).unwrap();
-        assert_eq!(budget.cached_for(session, &revs_after_note), Some(sample));
+        assert_eq!(
+            budget.cached_for(session, &revs_after_note),
+            Some(sample.clone())
+        );
+        budget.refresh_heads(session, &revs_after_note, heads_after_note.clone());
+        assert_eq!(
+            budget.cached_for_heads(session, &heads_after_note),
+            Some(sample)
+        );
 
-        // Editing the login changes its revision -> cache misses.
+        // Editing the login changes both snapshots -> cache misses.
         login.password = "rT9#vLm2qXa!72".into();
         vault.update(login, &created_login.revision).unwrap();
+        let heads_after_login = vault.live_head_revisions().unwrap();
         let revs_after_login = login_revisions(&vault).unwrap();
+        assert_eq!(budget.cached_for_heads(session, &heads_after_login), None);
         assert_eq!(budget.cached_for(session, &revs_after_login), None);
 
         // Locking clears cache completely.
         budget.clear_cache();
+        assert_eq!(budget.cached_for_heads(session, &all_heads), None);
         assert_eq!(budget.cached_for(session, &revs), None);
     }
 
