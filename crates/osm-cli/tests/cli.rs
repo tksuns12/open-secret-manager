@@ -457,3 +457,343 @@ fn list_totp_ssh_pubkey_and_secret_redaction_invariants() {
     let bad_err = String::from_utf8(bad_argv.stderr).unwrap();
     assert!(!bad_err.contains(argv_marker));
 }
+
+fn run_cli_with_env(args: &[&str], stdin_data: Option<&str>, envs: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(bin());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn().expect("spawn osm-cli");
+    if let Some(input) = stdin_data {
+        let mut handle = child.stdin.take().expect("stdin pipe");
+        handle.write_all(input.as_bytes()).expect("write stdin");
+    }
+    child.wait_with_output().expect("wait osm-cli")
+}
+
+#[test]
+fn run_injects_env_and_env_file_refs_propagates_exit_code_and_redacts_secrets() {
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let vault_pw = test_vault_pw();
+    let (mut vault, _recovery) = Vault::create(&vault_path, &vault_pw).unwrap();
+
+    let secret_pw = ["injected", "vault", "pass", "99"].join("-");
+    let secret_custom = ["injected", "api", "token", "77"].join("-");
+    let secret_notes = ["injected", "note", "body", "55"].join("-");
+    let totp_seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let ed_key = SshKey::generate(SshKeyAlgorithm::Ed25519, "run@test", 1_797_000_000).unwrap();
+    let ed_pubkey = ed_key.summary().public_key;
+
+    let mut item = Item::new("Deploy Service");
+    item.username = "deployer@example.test".into();
+    item.password = secret_pw.clone();
+    item.url = "https://deploy.example.test".into();
+    item.notes = secret_notes.clone();
+    item.totp_secret = Some(totp_seed.into());
+    item.ssh_key = Some(ed_key);
+    item.custom_fields = BTreeMap::from([("API Token".into(), secret_custom.clone())]);
+    let item_id = item.id.clone();
+    vault.put(item).unwrap();
+    vault.lock();
+    drop(vault);
+
+    // `--env-file` overlays an env ref (and strips comments/export/quotes).
+    let env_file = dir.path().join("service.osm.env");
+    fs::write(
+        &env_file,
+        format!(
+            "# comment line\n\
+             \n\
+             export SVC_TOKEN=\"osm://{item_id}/field:API Token\"\n\
+             SVC_NOTES='osm://Deploy Service/notes'\n\
+             SVC_PUB=osm://Deploy Service/ssh-public-key\n"
+        ),
+    )
+    .unwrap();
+
+    let capture_file = dir.path().join("captured.txt");
+    let before_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    #[cfg(unix)]
+    let out = run_cli_with_env(
+        &[
+            "run",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--password-stdin",
+            "--env-file",
+            env_file.to_str().unwrap(),
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$SVC_PASS\" \"$SVC_USER\" \"$SVC_TOKEN\" \"$SVC_NOTES\" \"$SVC_TOTP\" \"$SVC_PUB\" \"$1:$2\" > \"$CAPTURE_FILE\"; exit 42",
+            "_",
+            "-p",
+            "8080",
+        ],
+        Some(&format!("{vault_pw}\n")),
+        &[
+            ("SVC_PASS", "osm://Deploy Service/password"),
+            ("SVC_USER", "osm://Deploy Service/username"),
+            ("SVC_TOTP", "osm://Deploy Service/totp"),
+            ("CAPTURE_FILE", capture_file.to_str().unwrap()),
+        ],
+    );
+
+    #[cfg(windows)]
+    let out = run_cli_with_env(
+        &[
+            "run",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--password-stdin",
+            "--env-file",
+            env_file.to_str().unwrap(),
+            "--",
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[IO.File]::WriteAllText($env:CAPTURE_FILE, (@($env:SVC_PASS, $env:SVC_USER, $env:SVC_TOKEN, $env:SVC_NOTES, $env:SVC_TOTP, $env:SVC_PUB, ($args -join ':')) -join \"`n\") + \"`n\"); exit 42",
+            "-p",
+            "8080",
+        ],
+        Some(&format!("{vault_pw}\n")),
+        &[
+            ("SVC_PASS", "osm://Deploy Service/password"),
+            ("SVC_USER", "osm://Deploy Service/username"),
+            ("SVC_TOTP", "osm://Deploy Service/totp"),
+            ("CAPTURE_FILE", capture_file.to_str().unwrap()),
+        ],
+    );
+
+    let after_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "child exit code must propagate; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    for secret in [
+        secret_pw.as_str(),
+        secret_custom.as_str(),
+        secret_notes.as_str(),
+        totp_seed,
+        vault_pw.as_str(),
+    ] {
+        assert!(!stdout.contains(secret), "secret leaked to stdout");
+        assert!(!stderr.contains(secret), "secret leaked to stderr");
+    }
+
+    let captured = fs::read_to_string(&capture_file).unwrap();
+    let lines: Vec<&str> = captured.lines().collect();
+    assert_eq!(lines.len(), 7, "captured={captured:?}");
+    assert_eq!(lines[0], secret_pw);
+    assert_eq!(lines[1], "deployer@example.test");
+    assert_eq!(lines[2], secret_custom);
+    assert_eq!(lines[3], secret_notes);
+    let expected_before = totp_code(totp_seed, before_ts).unwrap();
+    let expected_after = totp_code(totp_seed, after_ts).unwrap();
+    assert!(lines[4] == expected_before || lines[4] == expected_after);
+    assert_eq!(lines[5], ed_pubkey);
+    assert_eq!(lines[6], "-p:8080");
+}
+
+#[test]
+fn run_fails_closed_on_ambiguity_conflict_plaintext_env_file_and_secret_argv() {
+    let dir = tempdir().unwrap();
+    let vault_a_path = dir.path().join("a.sqlite3");
+    let vault_b_path = dir.path().join("b.sqlite3");
+    let vault_pw = test_vault_pw();
+    let (mut a, recovery) = Vault::create(&vault_a_path, &vault_pw).unwrap();
+
+    // Create a clean item, duplicate-title items, and a conflicted item.
+    let mut dup1 = Item::new("Shared Title");
+    dup1.password = "never-leak-dup-secret-1".into();
+    a.put(dup1).unwrap();
+    let mut dup2 = Item::new("Shared Title");
+    dup2.password = "never-leak-dup-secret-2".into();
+    a.put(dup2).unwrap();
+
+    let mut conflicted = Item::new("Conflicted Cred");
+    conflicted.password = "never-leak-conflict-base".into();
+    let base = a.put(conflicted.clone()).unwrap();
+
+    // Clone via backup to second device, edit concurrently, and merge back -> unresolved conflict.
+    let backup = dir.path().join("sync.osmbackup");
+    a.export_backup(&backup).unwrap();
+    let mut b = Vault::restore_backup(&backup, &vault_b_path, &recovery, &vault_pw).unwrap();
+    a.authorize_device(b.device_id().unwrap(), b.device_public_key().unwrap())
+        .unwrap();
+
+    let mut edit_a = conflicted.clone();
+    edit_a.password = "never-leak-conflict-a".into();
+    a.update(edit_a, &base.revision).unwrap();
+
+    let mut edit_b = conflicted.clone();
+    edit_b.password = "never-leak-conflict-b".into();
+    let rev_b = b.update(edit_b, &base.revision).unwrap();
+    let wire_b = b
+        .encrypted_revisions()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.revision_id() == rev_b.revision)
+        .unwrap();
+    a.apply_encrypted_revision(wire_b).unwrap();
+    assert!(a.get(&conflicted.id).unwrap().conflict);
+    a.lock();
+    drop(a);
+    b.lock();
+    drop(b);
+
+    let marker_file = dir.path().join("child-ran.txt");
+    #[cfg(unix)]
+    let touch_cmd = [
+        "/bin/sh",
+        "-c",
+        &format!("echo ran > '{}'", marker_file.display()),
+    ];
+    #[cfg(windows)]
+    let touch_cmd = [
+        "cmd",
+        "/C",
+        &format!("echo ran > \"{}\"", marker_file.display()),
+    ];
+
+    // 1. Ambiguous title fails closed before spawning child.
+    let mut ambig_args = vec![
+        "run",
+        "--vault",
+        vault_a_path.to_str().unwrap(),
+        "--password-stdin",
+        "--",
+    ];
+    ambig_args.extend_from_slice(&touch_cmd);
+    let ambig = run_cli_with_env(
+        &ambig_args,
+        Some(&format!("{vault_pw}\n")),
+        &[("SECRET_VAL", "osm://Shared Title/password")],
+    );
+    assert_eq!(ambig.status.code(), Some(1));
+    assert!(!marker_file.exists(), "child must not run on ambiguity");
+    let ambig_err = String::from_utf8(ambig.stderr).unwrap();
+    assert!(ambig_err.contains("multiple items match"));
+    assert!(!ambig_err.contains("never-leak-dup-secret"));
+
+    // 2. Unresolved conflict fails closed before spawning child.
+    let conflict_out = run_cli_with_env(
+        &ambig_args,
+        Some(&format!("{vault_pw}\n")),
+        &[("SECRET_VAL", "osm://Conflicted Cred/password")],
+    );
+    assert_eq!(conflict_out.status.code(), Some(1));
+    assert!(!marker_file.exists(), "child must not run on conflict");
+    let conflict_err = String::from_utf8(conflict_out.stderr).unwrap();
+    assert!(
+        conflict_err.contains("unresolved conflict"),
+        "{conflict_err}"
+    );
+    assert!(!conflict_err.contains("never-leak-conflict"));
+
+    // 3. Plaintext secret in `--env-file` fails closed with exit 2 and zero echo.
+    let bad_env = dir.path().join("bad.env");
+    let plaintext_marker = "PLAINTEXT-SECRET-MUST-NEVER-BE-ECHOED";
+    fs::write(&bad_env, format!("API_KEY={plaintext_marker}\n")).unwrap();
+    let mut bad_env_args = vec![
+        "run",
+        "--vault",
+        vault_a_path.to_str().unwrap(),
+        "--password-stdin",
+        "--env-file",
+        bad_env.to_str().unwrap(),
+        "--",
+    ];
+    bad_env_args.extend_from_slice(&touch_cmd);
+    let bad_env_out = run_cli_with_env(&bad_env_args, Some(&format!("{vault_pw}\n")), &[]);
+    assert_eq!(bad_env_out.status.code(), Some(2));
+    assert!(
+        !marker_file.exists(),
+        "child must not run on plaintext env-file"
+    );
+    let bad_env_err = String::from_utf8(bad_env_out.stderr).unwrap();
+    assert!(!bad_env_err.contains(plaintext_marker));
+
+    // 4. Secret flag BEFORE `--` is still rejected (exit 2) without echoing secret.
+    let bad_flag = run_cli(&["run", "-p", "forbidden-argv-pw", "--", "true"], None);
+    assert_eq!(bad_flag.status.code(), Some(2));
+    assert!(!String::from_utf8(bad_flag.stderr)
+        .unwrap()
+        .contains("forbidden-argv-pw"));
+}
+
+#[test]
+fn completions_emits_static_scripts_for_bash_zsh_fish_and_rejects_unknown() {
+    for (shell, expected_marker) in [
+        ("bash", "_osm_cli_completions"),
+        ("zsh", "#compdef osm-cli"),
+        ("fish", "complete -c osm-cli"),
+    ] {
+        let out = run_cli(&["completions", shell], None);
+        assert!(
+            out.status.success(),
+            "completions {shell} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let script = String::from_utf8(out.stdout).unwrap();
+        assert!(script.contains(expected_marker));
+        for subcmd in [
+            "verify-backup",
+            "list",
+            "totp",
+            "ssh-pubkey",
+            "run",
+            "completions",
+        ] {
+            assert!(
+                script.contains(subcmd),
+                "{shell} completion missing subcommand `{subcmd}`"
+            );
+        }
+        #[cfg(unix)]
+        if shell == "bash" && std::path::Path::new("/bin/bash").is_file() {
+            let mut check = Command::new("/bin/bash")
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn bash -n");
+            check
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+            let res = check.wait_with_output().unwrap();
+            assert!(
+                res.status.success(),
+                "bash -n rejected completion script: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    let bad = run_cli(&["completions", "powershell"], None);
+    assert_eq!(bad.status.code(), Some(2));
+}

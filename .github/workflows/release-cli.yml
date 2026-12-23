@@ -1,0 +1,199 @@
+# Builds signed/attested `osm-cli` release archives for macOS (arm64 & x64),
+# Linux (x64 & arm64), and Windows (x64) in parallel on request: run it on a
+# release tag,
+#
+#   gh workflow run release-cli.yml --ref cli-v<version>
+#
+# No static signing keys live in CI. Each archive receives a Sigstore SLSA v1
+# build provenance attestation via GitHub OIDC (`actions/attest-build-provenance`,
+# saved as `<archive>.sigstore.json` for offline verification), alongside
+# SHA-256 checksums and `build-info-*.txt`. The maintainer then downloads the
+# five artifacts and runs `osm-release-sign sign-cli` offline with the hybrid
+# Ed25519 + ML-DSA-65 key (ADR-0003) before publishing the GitHub Release.
+name: CLI release builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS (arm64)
+            runs_on: macos-15
+            target_id: macos-arm64
+            rust_target: aarch64-apple-darwin
+          - label: macOS (x64)
+            runs_on: macos-15
+            target_id: macos-x64
+            rust_target: x86_64-apple-darwin
+          - label: Linux (x64)
+            runs_on: ubuntu-22.04
+            target_id: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
+          - label: Linux (arm64)
+            runs_on: ubuntu-22.04-arm
+            target_id: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust 1.95.0 toolchain and target
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustup target add "$RUST_TARGET"
+          rustc --version
+          cargo --version
+      - name: Build, package, and checksum osm-cli
+        env:
+          CARGO_INCREMENTAL: '0'
+          TARGET_ID: ${{ matrix.target_id }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          cargo build --release --locked -p osm-cli --target "$RUST_TARGET"
+          version=$(awk '
+            /^\[workspace\.package\]$/ { in_ws = 1; next }
+            /^\[/ { in_ws = 0 }
+            in_ws && /^version = / { gsub(/"/, "", $3); print $3; exit }
+          ' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "Could not read workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+          bin="target/${RUST_TARGET}/release/osm-cli"
+          if [ ! -x "$bin" ]; then
+            echo "Expected binary missing: $bin" >&2
+            exit 1
+          fi
+          stage="stage/osm-cli-${version}-${TARGET_ID}"
+          mkdir -p "$stage" out
+          cp "$bin" "$stage/osm-cli"
+          chmod 0755 "$stage/osm-cli"
+          cp LICENSE "$stage/LICENSE"
+          archive="osm-cli-${version}-${TARGET_ID}.tar.gz"
+          tar -C stage -czf "out/${archive}" "osm-cli-${version}-${TARGET_ID}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd out && sha256sum -- "$archive" > "SHA256SUMS-${TARGET_ID}")
+          else
+            (cd out && shasum -a 256 -- "$archive" > "SHA256SUMS-${TARGET_ID}")
+          fi
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "ref: $GITHUB_REF"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "target: $RUST_TARGET"
+            echo "rustc: $(rustc --version)"
+            echo "cargo: $(cargo --version)"
+            while IFS= read -r line; do
+              echo "sha256: $line"
+            done < "out/SHA256SUMS-${TARGET_ID}"
+          } > "out/build-info-${TARGET_ID}.txt"
+          cat "out/build-info-${TARGET_ID}.txt"
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/osm-cli-*.tar.gz
+      - name: Save Sigstore provenance bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          archive=$(find out -maxdepth 1 -type f -name 'osm-cli-*.tar.gz' -print)
+          count=$(printf '%s\n' "$archive" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then echo "expected one .tar.gz, found $count" >&2; exit 1; fi
+          cp "$BUNDLE_PATH" "${archive}.sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osm-cli-${{ matrix.target_id }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust 1.95.0 toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+      - name: Build, package, and checksum osm-cli
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo build --release --locked -p osm-cli --target x86_64-pc-windows-msvc
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not read workspace version from Cargo.toml"
+          }
+          $version = $Matches[1]
+          $bin = "target/x86_64-pc-windows-msvc/release/osm-cli.exe"
+          if (-not (Test-Path $bin)) { throw "Expected binary missing: $bin" }
+          $dirName = "osm-cli-$version-windows-x64"
+          $stage = "stage/$dirName"
+          New-Item -ItemType Directory -Force $stage, out | Out-Null
+          Copy-Item $bin "$stage/osm-cli.exe"
+          Copy-Item LICENSE "$stage/LICENSE"
+          $archive = "$dirName.zip"
+          Compress-Archive -Path $stage -DestinationPath "out/$archive" -Force
+          $sum = (Get-FileHash "out/$archive" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$PWD/out/SHA256SUMS-windows-x64", "$sum  $archive`n")
+          $info = @(
+            "commit: $env:GITHUB_SHA",
+            "ref: $env:GITHUB_REF",
+            "run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
+            "runner image: $env:ImageOS $env:ImageVersion",
+            "target: x86_64-pc-windows-msvc",
+            "rustc: $(rustc --version)",
+            "cargo: $(cargo --version)",
+            "sha256: $sum  $archive"
+          )
+          [System.IO.File]::WriteAllText("$PWD/out/build-info-windows-x64.txt", ($info -join "`n") + "`n")
+          Get-Content out/build-info-windows-x64.txt
+      - name: Attest Windows build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/osm-cli-*.zip
+      - name: Save Sigstore provenance bundle
+        shell: pwsh
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          $zip = Get-ChildItem out -Filter osm-cli-*.zip
+          if ($zip.Count -ne 1) { throw "expected one .zip, found $($zip.Count)" }
+          Copy-Item $env:BUNDLE_PATH "$($zip[0].FullName).sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osm-cli-windows-x64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7

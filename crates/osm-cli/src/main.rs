@@ -11,6 +11,6 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let code = osm_cli::run(&args, &mut stdout, &mut stderr);
-    process::exit(code as i32);
+    let code = osm_cli::run_with_status(&args, &mut stdout, &mut stderr);
+    process::exit(code);
 }

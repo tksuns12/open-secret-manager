@@ -29,10 +29,10 @@ use osm_update_verify::trust_root::{
     PinnedManifestKey, TrustPolicy, PINNED_ANDROID_SIGNING_CERT_SHA256,
 };
 use osm_update_verify::version::{
-    expected_android_apk_name, DesktopTarget, Platform, Version, ANDROID_APK_TARGET,
+    expected_android_apk_name, CliTarget, DesktopTarget, Platform, Version, ANDROID_APK_TARGET,
     ANDROID_CONTENTS_FILENAME, ANDROID_CONTENTS_TARGET,
 };
-use osm_update_verify::{verify_android_update, verify_desktop_update};
+use osm_update_verify::{verify_android_update, verify_cli_update, verify_desktop_update};
 
 const KEY_FILE_SCHEMA_VERSION: u32 = 1;
 const KEY_WRAP_AAD: &[u8] = b"osm-release-hybrid-key-v1\0";
@@ -90,8 +90,10 @@ fn run() -> Result<(), String> {
         "keygen" => cmd_keygen(rest),
         "sign-desktop" => cmd_sign_desktop(rest),
         "sign-android" => cmd_sign_android(rest),
+        "sign-cli" => cmd_sign_cli(rest),
         "verify-desktop" => cmd_verify_desktop(rest),
         "verify-android" => cmd_verify_android(rest),
+        "verify-cli" => cmd_verify_cli(rest),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -109,8 +111,10 @@ fn print_usage() {
          osm-release-sign keygen --out <key-file> [--pub-out <pub-json>]\n  \
          osm-release-sign sign-desktop --version <X.Y.Z> --commit <40-hex> --released-at <RFC3339-UTC> --dir <release-dir> --key <key-file> [--out-dir <dir>]\n  \
          osm-release-sign sign-android --version <X.Y.Z> --commit <40-hex> --released-at <RFC3339-UTC> --dir <android-dir> --key <key-file> [--sigstore <bundle>] [--out-dir <dir>]\n  \
+         osm-release-sign sign-cli --version <X.Y.Z> --commit <40-hex> --released-at <RFC3339-UTC> --dir <cli-dir> --key <key-file> [--out-dir <dir>]\n  \
          osm-release-sign verify-desktop --current <X.Y.Z> --target <macos-arm64|linux-amd64|linux-amd64-appimage|windows-x64> --dir <release-dir> [--pub-file <pub-json>]\n  \
-         osm-release-sign verify-android --current <X.Y.Z> --dir <android-dir> --sigstore <bundle> [--pub-file <pub-json>]\n\n\
+         osm-release-sign verify-android --current <X.Y.Z> --dir <android-dir> --sigstore <bundle> [--pub-file <pub-json>]\n  \
+         osm-release-sign verify-cli --current <X.Y.Z> --target <macos-arm64|macos-x64|linux-x64|linux-arm64|windows-x64> --dir <cli-dir> [--pub-file <pub-json>]\n\n\
          Passphrase is read exclusively from environment variable {PASS_ENV}."
     );
 }
@@ -500,6 +504,84 @@ fn cmd_sign_android(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_sign_cli(args: &[String]) -> Result<(), String> {
+    let version_str = require_flag(args, "--version")?;
+    let version = Version::parse(version_str).ok_or("invalid --version (expected X.Y.Z)")?;
+    let commit = require_flag(args, "--commit")?.to_owned();
+    let released_at = require_flag(args, "--released-at")?.to_owned();
+    let dir = PathBuf::from(require_flag(args, "--dir")?);
+    let key_path = PathBuf::from(require_flag(args, "--key")?);
+    let out_dir = optional_flag(args, "--out-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.clone());
+
+    let mut artifacts = Vec::with_capacity(CliTarget::ALL.len());
+    let mut hashes = Vec::with_capacity(CliTarget::ALL.len());
+    for target in CliTarget::ALL {
+        let name = target.expected_artifact_name(version);
+        let path = dir.join(&name);
+        let (digest, size) = sha256_file(&path)?;
+        artifacts.push(ManifestArtifact {
+            name,
+            target: target.id().to_owned(),
+            sha256: hex_encode(&digest),
+            size,
+        });
+        hashes.push((target, digest));
+    }
+
+    let manifest = ReleaseManifest {
+        schema_version: 1,
+        platform: Platform::Cli,
+        version: version.to_string(),
+        tag: Platform::Cli.expected_tag(version),
+        commit,
+        released_at,
+        android_signing_cert_sha256: None,
+        artifacts,
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    let signing_key = load_signing_key(&key_path)?;
+    let mut sign_rng = Zeroizing::new([0u8; 32]);
+    getrandom::fill(sign_rng.as_mut()).map_err(|e| format!("rng failed: {e}"))?;
+    let sig =
+        sign_manifest_bytes(&manifest_bytes, &signing_key, *sign_rng).map_err(|e| e.to_string())?;
+    let sig_bytes = serde_json::to_vec_pretty(&sig).map_err(|e| e.to_string())?;
+
+    // Self-verify all 5 platform Sigstore bundles before writing outputs.
+    let policy = TrustPolicy::with_manifest_pubkeys(vec![signing_key.public_key()]);
+    for (target, digest) in hashes {
+        let bundle_path = dir.join(target.expected_sigstore_bundle_name(version));
+        let bundle_bytes = fs::read(&bundle_path)
+            .map_err(|e| format!("missing Sigstore bundle {}: {e}", bundle_path.display()))?;
+        let verified = verify_cli_update(
+            "0.0.0",
+            target,
+            &manifest_bytes,
+            &sig_bytes,
+            &bundle_bytes,
+            Some(&digest),
+            &policy,
+        )
+        .map_err(|e| format!("self-verification failed for {}: {e}", target.id()))?;
+        println!(
+            "verified {}: rekor_index={} key_id={}",
+            target.id(),
+            verified.rekor_log_index,
+            verified.manifest_key_id
+        );
+    }
+
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("release-manifest.json"), &manifest_bytes).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("release-manifest.json.sig"), &sig_bytes).map_err(|e| e.to_string())?;
+    println!(
+        "wrote release-manifest.json and release-manifest.json.sig to {}",
+        out_dir.display()
+    );
+    Ok(())
+}
+
 fn cmd_verify_desktop(args: &[String]) -> Result<(), String> {
     let current = require_flag(args, "--current")?;
     let target_str = require_flag(args, "--target")?;
@@ -556,6 +638,46 @@ fn cmd_verify_android(args: &[String]) -> Result<(), String> {
     let verified =
         verify_android_update(current, &manifest_bytes, &sig_bytes, &bundle_bytes, &policy)
             .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&verified).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn cmd_verify_cli(args: &[String]) -> Result<(), String> {
+    let current = require_flag(args, "--current")?;
+    let target_str = require_flag(args, "--target")?;
+    let target = CliTarget::from_id(target_str)
+        .ok_or_else(|| format!("unknown cli target: {target_str}"))?;
+    let dir = PathBuf::from(require_flag(args, "--dir")?);
+    let policy = policy_from_args(args)?;
+
+    let manifest_bytes = fs::read(dir.join("release-manifest.json"))
+        .map_err(|e| format!("cannot read release-manifest.json: {e}"))?;
+    let sig_bytes = fs::read(dir.join("release-manifest.json.sig"))
+        .map_err(|e| format!("cannot read release-manifest.json.sig: {e}"))?;
+    let (_, version) =
+        osm_update_verify::manifest::parse_manifest(&manifest_bytes).map_err(|e| e.to_string())?;
+    let bundle_bytes = fs::read(dir.join(target.expected_sigstore_bundle_name(version)))
+        .map_err(|e| format!("cannot read Sigstore bundle: {e}"))?;
+    let archive_path = dir.join(target.expected_artifact_name(version));
+    let actual_digest = if archive_path.exists() {
+        Some(sha256_file(&archive_path)?.0)
+    } else {
+        None
+    };
+
+    let verified = verify_cli_update(
+        current,
+        target,
+        &manifest_bytes,
+        &sig_bytes,
+        &bundle_bytes,
+        actual_digest.as_ref(),
+        &policy,
+    )
+    .map_err(|e| e.to_string())?;
     println!(
         "{}",
         serde_json::to_string_pretty(&verified).map_err(|e| e.to_string())?

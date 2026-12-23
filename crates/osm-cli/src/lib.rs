@@ -11,13 +11,16 @@
 //! - Never prints vault passwords, TOTP seeds, notes, card numbers, custom
 //!   fields, or SSH private keys in stdout, stderr, or error messages.
 
+use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use osm_vault_core::{
-    BackupVerification, Error as VaultError, ItemKind, ItemSummary, RecoveryKey, Vault,
+    BackupVerification, Error as VaultError, Item, ItemKind, ItemSummary, RecoveryKey, Vault,
     VaultSshKey, VAULT_FILE_NAME,
 };
 use serde::Serialize;
@@ -25,6 +28,18 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Upper bound on bytes read for a single password or recovery key line.
 const MAX_SECRET_LINE_BYTES: u64 = 4096;
+
+/// Upper bound on bytes read for a single `--env-file` passed to `osm-cli run`.
+const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Maximum number of `--env-file` flags accepted by `osm-cli run`.
+const MAX_ENV_FILES: usize = 16;
+
+/// Maximum number of `osm://` environment references resolved in a single `run`.
+const MAX_ENV_REFS: usize = 256;
+
+/// Prefix marking a vault reference inside an environment variable or `--env-file`.
+const OSM_REF_PREFIX: &str = "osm://";
 
 /// Environment variable overriding the default vault path when `--vault` is omitted.
 pub const VAULT_PATH_ENV: &str = "OSM_VAULT_PATH";
@@ -342,6 +357,9 @@ fn read_secret(
 
 fn check_no_secret_in_argv(args: &[String]) -> Result<(), CliError> {
     for arg in args {
+        if arg == "--" {
+            break;
+        }
         let flag = arg.split('=').next().unwrap_or(arg.as_str());
         let attached_short_secret =
             (flag.starts_with("-p") || flag.starts_with("-k")) && !flag.starts_with("--");
@@ -494,12 +512,14 @@ fn unix_now() -> Result<u64, CliError> {
 fn print_root_usage(out: &mut dyn Write) {
     let _ = writeln!(
         out,
-        "osm-cli — read-only command-line utility for Open Secret Manager\n\n\
+        "osm-cli — read-only command-line utility and secret-env runner for Open Secret Manager\n\n\
          Usage:\n  \
            osm-cli verify-backup <file.osmbackup> [--recovery-key-stdin | --vault <path> [--password-stdin]] [--json]\n  \
            osm-cli list [--vault <path>] [--password-stdin] [--tag <tag>] [--kind <login|card|identity|secure_note>] [--json]\n  \
            osm-cli totp <item-id-or-title> [--vault <path>] [--password-stdin] [--json]\n  \
-           osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--password-stdin] [--json]\n\n\
+           osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--password-stdin] [--json]\n  \
+           osm-cli run [--vault <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]\n  \
+           osm-cli completions <bash|zsh|fish>\n\n\
          Security:\n  \
            Vault passwords and recovery keys are never accepted on the command line.\n  \
            Provide them at the hidden TTY prompt or via --password-stdin / --recovery-key-stdin.\n\n\
@@ -1009,42 +1029,611 @@ fn cmd_ssh_pubkey(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
     Ok(())
 }
 
-/// Dispatches CLI arguments (excluding argv[0]) and returns an exit code.
-pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OsmField {
+    Password,
+    Username,
+    Url,
+    Notes,
+    Totp,
+    SshPublicKey,
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OsmReference {
+    selector: String,
+    field: OsmField,
+}
+
+fn parse_osm_reference(env_key: &str, raw: &str) -> Result<OsmReference, CliError> {
+    let body = raw.strip_prefix(OSM_REF_PREFIX).ok_or_else(|| {
+        CliError::usage(format!(
+            "environment variable `{env_key}` must start with `{OSM_REF_PREFIX}`"
+        ))
+    })?;
+    let (selector, field_raw) = body.split_once('/').ok_or_else(|| {
+        CliError::usage(format!(
+            "invalid reference for `{env_key}` (expected `osm://<item-id-or-title>/<field>`)"
+        ))
+    })?;
+    let selector = selector.trim();
+    if selector.is_empty() || selector.contains('\0') {
+        return Err(CliError::usage(format!(
+            "invalid item selector in reference for `{env_key}`"
+        )));
+    }
+    let field = match field_raw {
+        "password" => OsmField::Password,
+        "username" => OsmField::Username,
+        "url" => OsmField::Url,
+        "notes" => OsmField::Notes,
+        "totp" => OsmField::Totp,
+        "ssh-public-key" | "ssh_public_key" => OsmField::SshPublicKey,
+        other => {
+            if let Some(custom) = other.strip_prefix("field:") {
+                if custom.is_empty() || custom.contains('\0') {
+                    return Err(CliError::usage(format!(
+                        "custom field name in reference for `{env_key}` cannot be empty"
+                    )));
+                }
+                OsmField::Custom(custom.to_owned())
+            } else {
+                return Err(CliError::usage(format!(
+                    "unsupported field in reference for `{env_key}` (expected password, username, url, notes, totp, ssh-public-key, or field:<name>)"
+                )));
+            }
+        }
+    };
+    Ok(OsmReference {
+        selector: selector.to_owned(),
+        field,
+    })
+}
+
+fn is_valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('=')
+        && !name.contains('\0')
+        && !name.chars().any(char::is_whitespace)
+}
+
+fn parse_env_file_contents(
+    path: &Path,
+    contents: &str,
+    out: &mut BTreeMap<String, OsmReference>,
+) -> Result<(), CliError> {
+    for (idx, raw_line) in contents.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let stripped = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        let Some((raw_key, raw_val)) = stripped.split_once('=') else {
+            return Err(CliError::usage(format!(
+                "invalid line {line_no} in `{}` (expected KEY=osm://<item>/<field>)",
+                path.display()
+            )));
+        };
+        let key = raw_key.trim();
+        if !is_valid_env_name(key) {
+            return Err(CliError::usage(format!(
+                "invalid variable name on line {line_no} of `{}`",
+                path.display()
+            )));
+        }
+        let val_trimmed = raw_val.trim();
+        let unquoted = if val_trimmed.len() >= 2
+            && ((val_trimmed.starts_with('"') && val_trimmed.ends_with('"'))
+                || (val_trimmed.starts_with('\'') && val_trimmed.ends_with('\'')))
+        {
+            &val_trimmed[1..val_trimmed.len() - 1]
+        } else {
+            val_trimmed
+        };
+        if !unquoted.starts_with(OSM_REF_PREFIX) {
+            // Never echo `unquoted`: the owner may have accidentally written a
+            // literal secret in an env file.
+            return Err(CliError::usage(format!(
+                "refusing plaintext value for `{key}` on line {line_no} of `{}`: --env-file entries must use `osm://<item>/<field>` references",
+                path.display()
+            )));
+        }
+        let parsed = parse_osm_reference(key, unquoted)?;
+        out.insert(key.to_owned(), parsed);
+        if out.len() > MAX_ENV_REFS {
+            return Err(CliError::usage(format!(
+                "too many osm:// references (maximum {MAX_ENV_REFS})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded_env_file(path: &Path) -> Result<String, CliError> {
+    let file = fs::File::open(path)
+        .map_err(|err| CliError::failure(format!("cannot open env file: {}", err.kind())))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| CliError::failure(format!("cannot stat env file: {}", err.kind())))?;
+    if !meta.is_file() {
+        return Err(CliError::usage("env file path must be a regular file"));
+    }
+    if meta.len() > MAX_ENV_FILE_BYTES {
+        return Err(CliError::usage("env file exceeds maximum allowed size"));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_ENV_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|err| CliError::failure(format!("cannot read env file: {}", err.kind())))?;
+    if raw.len() as u64 > MAX_ENV_FILE_BYTES {
+        return Err(CliError::usage("env file exceeds maximum allowed size"));
+    }
+    String::from_utf8(raw).map_err(|_| CliError::usage("env file must be valid UTF-8"))
+}
+
+fn resolve_osm_references(
+    vault_path: &Path,
+    password_stdin: bool,
+    refs: &BTreeMap<String, OsmReference>,
+) -> Result<Vec<(String, Zeroizing<String>)>, CliError> {
+    let unlocked = open_and_unlock_vault(vault_path, password_stdin)?;
+    let entries = unlocked
+        .0
+        .list()
+        .map_err(|e| CliError::failure(format_vault_error(&e)))?;
+
+    let mut item_cache: HashMap<String, Item> = HashMap::new();
+    let mut resolved: Vec<(String, Zeroizing<String>)> = Vec::with_capacity(refs.len());
+
+    for (env_key, reference) in refs {
+        let matched = resolve_item_summary(&entries, &reference.selector)?;
+        if matched.conflict {
+            return Err(CliError::failure(format!(
+                "cannot inject `{env_key}`: item `{}` has an unresolved conflict; resolve it in the Desktop app first",
+                matched.id
+            )));
+        }
+        let item_id = matched.id.clone();
+
+        let value = match &reference.field {
+            OsmField::Totp => {
+                let now = unix_now()?;
+                let totp = unlocked.0.item_totp_with_ttl(&item_id, now).map_err(|e| {
+                    CliError::failure(format!(
+                        "cannot resolve TOTP for `{env_key}`: {}",
+                        format_vault_error(&e)
+                    ))
+                })?;
+                Zeroizing::new(totp.code.clone())
+            }
+            other => {
+                if !item_cache.contains_key(&item_id) {
+                    let fetched = unlocked
+                        .0
+                        .get(&item_id)
+                        .map_err(|e| CliError::failure(format_vault_error(&e)))?;
+                    if fetched.conflict {
+                        return Err(CliError::failure(format!(
+                            "cannot inject `{env_key}`: item `{item_id}` has an unresolved conflict; resolve it in the Desktop app first"
+                        )));
+                    }
+                    item_cache.insert(item_id.clone(), fetched.item);
+                }
+                let item = &item_cache[&item_id];
+                let raw = match other {
+                    OsmField::Password => {
+                        if item.password.is_empty() {
+                            return Err(CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no password"
+                            )));
+                        }
+                        item.password.clone()
+                    }
+                    OsmField::Username => {
+                        if item.username.is_empty() {
+                            return Err(CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no username"
+                            )));
+                        }
+                        item.username.clone()
+                    }
+                    OsmField::Url => {
+                        if item.url.is_empty() {
+                            return Err(CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no URL"
+                            )));
+                        }
+                        item.url.clone()
+                    }
+                    OsmField::Notes => {
+                        if item.notes.is_empty() {
+                            return Err(CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no notes"
+                            )));
+                        }
+                        item.notes.clone()
+                    }
+                    OsmField::SshPublicKey => item
+                        .ssh_key
+                        .as_ref()
+                        .map(|k| k.summary().public_key)
+                        .ok_or_else(|| {
+                            CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no SSH key"
+                            ))
+                        })?,
+                    OsmField::Custom(name) => match item.custom_fields.get(name) {
+                        Some(val) if !val.is_empty() => val.clone(),
+                        _ => {
+                            return Err(CliError::failure(format!(
+                                "cannot resolve `{env_key}`: item `{item_id}` has no custom field `{name}`"
+                            )));
+                        }
+                    },
+                    OsmField::Totp => unreachable!("handled above"),
+                };
+                Zeroizing::new(raw)
+            }
+        };
+        resolved.push((env_key.clone(), value));
+    }
+
+    // Drop cached items and lock the vault explicitly before returning so the
+    // vault is always locked before any child process spawns or runs.
+    drop(item_cache);
+    drop(unlocked);
+    Ok(resolved)
+}
+
+fn cmd_run(args: &[String], out: &mut dyn Write) -> Result<i32, CliError> {
+    let sep = args.iter().position(|arg| arg == "--");
+    let (own_args, child_args) = match sep {
+        Some(idx) => (&args[..idx], &args[idx + 1..]),
+        None => (args, &[][..]),
+    };
+
+    check_no_secret_in_argv(own_args)?;
+
+    let mut vault_path: Option<PathBuf> = None;
+    let mut password_stdin = false;
+    let mut env_files: Vec<PathBuf> = Vec::new();
+
+    let mut i = 0;
+    while i < own_args.len() {
+        match own_args[i].as_str() {
+            "-h" | "--help" => {
+                let _ = writeln!(
+                    out,
+                    "Usage: osm-cli run [--vault <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]"
+                );
+                return Ok(ExitCode::Ok as i32);
+            }
+            "--vault" => {
+                if vault_path.is_some() {
+                    return Err(CliError::usage("--vault may only be specified once"));
+                }
+                vault_path = Some(PathBuf::from(require_flag_value(
+                    own_args, &mut i, "--vault",
+                )?));
+            }
+            "--password-stdin" => password_stdin = true,
+            "--env-file" => {
+                if env_files.len() >= MAX_ENV_FILES {
+                    return Err(CliError::usage(format!(
+                        "too many --env-file flags (maximum {MAX_ENV_FILES})"
+                    )));
+                }
+                env_files.push(PathBuf::from(require_flag_value(
+                    own_args,
+                    &mut i,
+                    "--env-file",
+                )?));
+            }
+            other => {
+                return Err(CliError::usage(format!(
+                    "unexpected argument `{other}` before `--` (usage: osm-cli run [flags] -- <command> [args...])"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let Some((program, program_args)) = child_args.split_first() else {
+        return Err(CliError::usage(
+            "run requires `-- <command> [args...]` after osm-cli options",
+        ));
+    };
+    if program.is_empty() {
+        return Err(CliError::usage("command name after `--` cannot be empty"));
+    }
+
+    // Collect `osm://` references from current environment first, then apply
+    // `--env-file` overlays in order (which strictly reject plaintext values).
+    let mut refs: BTreeMap<String, OsmReference> = BTreeMap::new();
+    for (key, value) in env::vars() {
+        if value.starts_with(OSM_REF_PREFIX) {
+            let parsed = parse_osm_reference(&key, &value)?;
+            refs.insert(key, parsed);
+            if refs.len() > MAX_ENV_REFS {
+                return Err(CliError::usage(format!(
+                    "too many osm:// references (maximum {MAX_ENV_REFS})"
+                )));
+            }
+        }
+    }
+    for env_file in &env_files {
+        let contents = read_bounded_env_file(env_file)?;
+        parse_env_file_contents(env_file, &contents, &mut refs)?;
+    }
+
+    // Resolve and immediately lock/drop the vault before spawning the child.
+    let resolved: Vec<(String, Zeroizing<String>)> = if refs.is_empty() {
+        Vec::new()
+    } else {
+        let resolved_path = resolve_vault_path(vault_path)?;
+        resolve_osm_references(&resolved_path, password_stdin, &refs)?
+    };
+
+    let mut command = Command::new(program);
+    command
+        .args(program_args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    for (key, val) in &resolved {
+        command.env(key, val.as_str());
+    }
+
+    let mut child = command.spawn().map_err(|err| {
+        CliError::failure(format!("failed to execute `{program}`: {}", err.kind()))
+    })?;
+    drop(resolved);
+
+    let status = child.wait().map_err(|err| {
+        CliError::failure(format!("failed waiting on `{program}`: {}", err.kind()))
+    })?;
+    Ok(status.code().unwrap_or(ExitCode::Failure as i32))
+}
+
+const BASH_COMPLETIONS: &str = r#"_osm_cli_completions() {
+    local cur prev subcmd
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    if [[ ${COMP_CWORD} -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "verify-backup list totp ssh-pubkey run completions help --help --version" -- "${cur}") )
+        return 0
+    fi
+
+    subcmd="${COMP_WORDS[1]}"
+    case "${prev}" in
+        --vault|--env-file)
+            COMPREPLY=( $(compgen -f -- "${cur}") )
+            return 0
+            ;;
+        --kind)
+            COMPREPLY=( $(compgen -W "login card identity secure_note" -- "${cur}") )
+            return 0
+            ;;
+    esac
+
+    case "${subcmd}" in
+        verify-backup)
+            COMPREPLY=( $(compgen -W "--recovery-key-stdin --vault --password-stdin --json --help" -- "${cur}") )
+            ;;
+        list)
+            COMPREPLY=( $(compgen -W "--vault --password-stdin --tag --kind --json --help" -- "${cur}") )
+            ;;
+        totp|ssh-pubkey)
+            COMPREPLY=( $(compgen -W "--vault --password-stdin --json --help" -- "${cur}") )
+            ;;
+        run)
+            COMPREPLY=( $(compgen -W "--vault --password-stdin --env-file --help --" -- "${cur}") )
+            ;;
+        completions)
+            COMPREPLY=( $(compgen -W "bash zsh fish --help" -- "${cur}") )
+            ;;
+    esac
+}
+complete -F _osm_cli_completions osm-cli
+"#;
+
+const ZSH_COMPLETIONS: &str = r#"#compdef osm-cli
+
+_osm_cli() {
+    local -a commands
+    commands=(
+        'verify-backup:Cryptographically verify a v4 or v5 .osmbackup archive'
+        'list:List live vault items (metadata only)'
+        'totp:Compute the current RFC 6238 one-time code for an item'
+        'ssh-pubkey:Print OpenSSH public keys from the vault'
+        'run:Inject osm:// secret references into a child command environment'
+        'completions:Generate static shell completion scripts'
+        'help:Show usage information'
+    )
+
+    _arguments -C \
+        '(-h --help)'{-h,--help}'[Show usage information]' \
+        '(-V --version)'{-V,--version}'[Show osm-cli version]' \
+        '1:command:->cmd' \
+        '*::arg:->args'
+
+    case "$state" in
+        cmd)
+            _describe -t commands 'osm-cli command' commands
+            ;;
+        args)
+            case "${words[1]}" in
+                verify-backup)
+                    _arguments \
+                        '--recovery-key-stdin[Read recovery key from stdin]' \
+                        '--vault[Vault file or directory path]:vault:_files' \
+                        '--password-stdin[Read vault password from stdin]' \
+                        '--json[Emit JSON output]' \
+                        '(-h --help)'{-h,--help}'[Show command usage]' \
+                        '1:backup file:_files -g "*.osmbackup"'
+                    ;;
+                list)
+                    _arguments \
+                        '--vault[Vault file or directory path]:vault:_files' \
+                        '--password-stdin[Read vault password from stdin]' \
+                        '*--tag[Filter by tag]:tag:' \
+                        '--kind[Filter by item kind]:kind:(login card identity secure_note)' \
+                        '--json[Emit JSON output]' \
+                        '(-h --help)'{-h,--help}'[Show command usage]'
+                    ;;
+                totp|ssh-pubkey)
+                    _arguments \
+                        '--vault[Vault file or directory path]:vault:_files' \
+                        '--password-stdin[Read vault password from stdin]' \
+                        '--json[Emit JSON output]' \
+                        '(-h --help)'{-h,--help}'[Show command usage]'
+                    ;;
+                run)
+                    _arguments \
+                        '--vault[Vault file or directory path]:vault:_files' \
+                        '--password-stdin[Read vault password from stdin]' \
+                        '*--env-file[Env file with osm:// references only]:env file:_files' \
+                        '(-h --help)'{-h,--help}'[Show command usage]'
+                    ;;
+                completions)
+                    _arguments \
+                        '(-h --help)'{-h,--help}'[Show command usage]' \
+                        '1:shell:(bash zsh fish)'
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+compdef _osm_cli osm-cli
+"#;
+
+const FISH_COMPLETIONS: &str = r#"complete -c osm-cli -f
+complete -c osm-cli -n '__fish_use_subcommand' -a 'verify-backup' -d 'Verify a v4 or v5 .osmbackup archive'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'list' -d 'List live vault items (metadata only)'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'totp' -d 'Generate a current RFC 6238 TOTP code'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'ssh-pubkey' -d 'Print OpenSSH public keys'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'run' -d 'Inject osm:// env references into a child command'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'completions' -d 'Generate static shell completion scripts'
+complete -c osm-cli -n '__fish_use_subcommand' -a 'help' -d 'Show usage information'
+complete -c osm-cli -n '__fish_use_subcommand' -s h -l help -d 'Show usage information'
+complete -c osm-cli -n '__fish_use_subcommand' -s V -l version -d 'Show osm-cli version'
+
+complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l recovery-key-stdin -d 'Read recovery key from stdin'
+complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l password-stdin -d 'Read vault password from stdin'
+complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l json -d 'Emit JSON output'
+
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l password-stdin -d 'Read vault password from stdin'
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l tag -r -d 'Filter by tag'
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l kind -r -a 'login card identity secure_note' -d 'Filter by item kind'
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l json -d 'Emit JSON output'
+
+complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l password-stdin -d 'Read vault password from stdin'
+complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l json -d 'Emit JSON output'
+
+complete -c osm-cli -n '__fish_seen_subcommand_from run' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from run' -l password-stdin -d 'Read vault password from stdin'
+complete -c osm-cli -n '__fish_seen_subcommand_from run' -l env-file -r -F -d 'Env file with osm:// references only'
+
+complete -c osm-cli -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'Target shell'
+"#;
+
+fn cmd_completions(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
+    check_no_secret_in_argv(args)?;
+    let mut shell: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                let _ = writeln!(out, "Usage: osm-cli completions <bash|zsh|fish>");
+                return Ok(());
+            }
+            flag if flag.starts_with('-') => {
+                return Err(CliError::usage(format!("unknown flag: {flag}")));
+            }
+            positional => {
+                if shell.is_some() {
+                    return Err(CliError::usage(
+                        "expected a single shell name (bash, zsh, or fish)",
+                    ));
+                }
+                shell = Some(positional);
+            }
+        }
+    }
+    let script = match shell {
+        Some("bash") => BASH_COMPLETIONS,
+        Some("zsh") => ZSH_COMPLETIONS,
+        Some("fish") => FISH_COMPLETIONS,
+        Some(other) => {
+            return Err(CliError::usage(format!(
+                "unsupported shell `{other}` (expected bash, zsh, or fish)"
+            )));
+        }
+        None => {
+            return Err(CliError::usage(
+                "completions requires a shell name: bash, zsh, or fish",
+            ));
+        }
+    };
+    let _ = write!(out, "{script}");
+    Ok(())
+}
+
+/// Dispatches CLI arguments (excluding argv[0]) and returns an OS exit status
+/// code (propagating child exit codes for `osm-cli run`).
+pub fn run_with_status(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if let Err(cli_err) = check_no_secret_in_argv(args) {
         let _ = writeln!(err, "error: {}", cli_err.message);
-        return cli_err.code;
+        return cli_err.code as i32;
     }
 
     let Some(command) = args.first().map(String::as_str) else {
         print_root_usage(err);
-        return ExitCode::Usage;
+        return ExitCode::Usage as i32;
     };
 
-    let result = match command {
+    let result: Result<i32, CliError> = match command {
         "-h" | "--help" | "help" => {
             print_root_usage(out);
-            return ExitCode::Ok;
+            return ExitCode::Ok as i32;
         }
         "-V" | "--version" => {
             let _ = writeln!(out, "osm-cli {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::Ok;
+            return ExitCode::Ok as i32;
         }
-        "verify-backup" => cmd_verify_backup(&args[1..], out),
-        "list" => cmd_list(&args[1..], out),
-        "totp" => cmd_totp(&args[1..], out),
-        "ssh-pubkey" => cmd_ssh_pubkey(&args[1..], out),
+        "verify-backup" => cmd_verify_backup(&args[1..], out).map(|()| ExitCode::Ok as i32),
+        "list" => cmd_list(&args[1..], out).map(|()| ExitCode::Ok as i32),
+        "totp" => cmd_totp(&args[1..], out).map(|()| ExitCode::Ok as i32),
+        "ssh-pubkey" => cmd_ssh_pubkey(&args[1..], out).map(|()| ExitCode::Ok as i32),
+        "run" => cmd_run(&args[1..], out),
+        "completions" => cmd_completions(&args[1..], out).map(|()| ExitCode::Ok as i32),
         other => Err(CliError::usage(format!(
             "unknown subcommand `{other}` (run `osm-cli --help` for usage)"
         ))),
     };
 
     match result {
-        Ok(()) => ExitCode::Ok,
+        Ok(code) => code,
         Err(cli_err) => {
             let _ = writeln!(err, "error: {}", cli_err.message);
-            cli_err.code
+            cli_err.code as i32
         }
+    }
+}
+
+/// Dispatches CLI arguments (excluding argv[0]) and returns a coarse [`ExitCode`].
+pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
+    match run_with_status(args, out, err) {
+        0 => ExitCode::Ok,
+        2 => ExitCode::Usage,
+        _ => ExitCode::Failure,
     }
 }
 

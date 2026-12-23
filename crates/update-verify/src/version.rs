@@ -46,6 +46,7 @@ fn parse_segment(segment: &str) -> Option<u64> {
 pub enum Platform {
     Desktop,
     Android,
+    Cli,
 }
 
 impl Platform {
@@ -53,6 +54,7 @@ impl Platform {
         match self {
             Self::Desktop => "desktop-v",
             Self::Android => "android-v",
+            Self::Cli => "cli-v",
         }
     }
 
@@ -60,6 +62,7 @@ impl Platform {
         match self {
             Self::Desktop => ".github/workflows/release-desktop.yml",
             Self::Android => ".github/workflows/attest-android.yml",
+            Self::Cli => ".github/workflows/release-cli.yml",
         }
     }
 
@@ -128,4 +131,59 @@ pub const ANDROID_CONTENTS_SIGSTORE_FILENAME: &str = "apk-contents.sha256.sigsto
 
 pub fn expected_android_apk_name(version: Version) -> String {
     format!("Open-Secret-Manager-{version}-android-arm64.apk")
+}
+
+/// Target archive platform for `osm-cli` releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CliTarget {
+    MacosArm64,
+    MacosX64,
+    LinuxX64,
+    LinuxArm64,
+    WindowsX64,
+}
+
+impl CliTarget {
+    pub const ALL: [Self; 5] = [
+        Self::MacosArm64,
+        Self::MacosX64,
+        Self::LinuxX64,
+        Self::LinuxArm64,
+        Self::WindowsX64,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::MacosArm64 => "macos-arm64",
+            Self::MacosX64 => "macos-x64",
+            Self::LinuxX64 => "linux-x64",
+            Self::LinuxArm64 => "linux-arm64",
+            Self::WindowsX64 => "windows-x64",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "macos-arm64" => Some(Self::MacosArm64),
+            "macos-x64" => Some(Self::MacosX64),
+            "linux-x64" => Some(Self::LinuxX64),
+            "linux-arm64" => Some(Self::LinuxArm64),
+            "windows-x64" => Some(Self::WindowsX64),
+            _ => None,
+        }
+    }
+
+    pub fn expected_artifact_name(self, version: Version) -> String {
+        match self {
+            Self::MacosArm64 => format!("osm-cli-{version}-macos-arm64.tar.gz"),
+            Self::MacosX64 => format!("osm-cli-{version}-macos-x64.tar.gz"),
+            Self::LinuxX64 => format!("osm-cli-{version}-linux-x64.tar.gz"),
+            Self::LinuxArm64 => format!("osm-cli-{version}-linux-arm64.tar.gz"),
+            Self::WindowsX64 => format!("osm-cli-{version}-windows-x64.zip"),
+        }
+    }
+
+    pub fn expected_sigstore_bundle_name(self, version: Version) -> String {
+        format!("{}.sigstore.json", self.expected_artifact_name(version))
+    }
 }
