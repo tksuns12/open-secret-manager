@@ -654,7 +654,8 @@ impl WasmStandaloneVault {
 
     /// Creates or updates an item from JSON draft with write-only keep-if-omitted semantics.
     pub fn put_item_json(&mut self, draft_json: &str) -> Result<String, JsError> {
-        let draft: ItemDraftDto = serde_json::from_str(draft_json).map_err(to_js_err)?;
+        let draft: ItemDraftDto =
+            serde_json::from_slice(draft_json.as_bytes()).map_err(to_js_err)?;
         let ts = now_unix();
         let (mut item, expected_rev) = match (&draft.id, &draft.expected_revision) {
             (Some(id), Some(expected)) => {
@@ -842,7 +843,8 @@ impl WasmStandaloneVault {
         revision_id: &str,
         expected_heads_json: &str,
     ) -> Result<String, JsError> {
-        let heads: Vec<String> = serde_json::from_str(expected_heads_json).map_err(to_js_err)?;
+        let heads: Vec<String> =
+            serde_json::from_slice(expected_heads_json.as_bytes()).map_err(to_js_err)?;
         let info = self
             .inner
             .restore(item_id, revision_id, &heads, now_unix())
@@ -851,7 +853,8 @@ impl WasmStandaloneVault {
     }
 
     pub fn dismiss_deleted(&mut self, item_id: &str, heads_json: &str) -> Result<String, JsError> {
-        let heads: Vec<String> = serde_json::from_str(heads_json).map_err(to_js_err)?;
+        let heads: Vec<String> =
+            serde_json::from_slice(heads_json.as_bytes()).map_err(to_js_err)?;
         let info = self
             .inner
             .dismiss_deleted(item_id, &heads, now_unix())
@@ -1409,7 +1412,8 @@ struct PassphrasePolicyDto {
 /// Generates a random password from a JSON password policy.
 #[wasm_bindgen]
 pub fn generate_password_json(policy_json: &str) -> Result<String, JsError> {
-    let dto: PasswordPolicyDto = serde_json::from_str(policy_json).map_err(to_js_err)?;
+    let dto: PasswordPolicyDto =
+        serde_json::from_slice(policy_json.as_bytes()).map_err(to_js_err)?;
     let policy = PasswordPolicy {
         length: dto.length,
         lowercase: dto.lowercase,
@@ -1424,7 +1428,8 @@ pub fn generate_password_json(policy_json: &str) -> Result<String, JsError> {
 /// Generates a random multi-word passphrase from a JSON passphrase policy.
 #[wasm_bindgen]
 pub fn generate_passphrase_json(policy_json: &str) -> Result<String, JsError> {
-    let dto: PassphrasePolicyDto = serde_json::from_str(policy_json).map_err(to_js_err)?;
+    let dto: PassphrasePolicyDto =
+        serde_json::from_slice(policy_json.as_bytes()).map_err(to_js_err)?;
     let policy = PassphrasePolicy {
         words: dto.words,
         separator: dto.separator,

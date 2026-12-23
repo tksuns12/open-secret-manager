@@ -16,6 +16,7 @@ pub mod kdbx;
 mod kdbx_xml;
 mod model;
 pub mod passkey;
+mod psl_table;
 #[cfg(feature = "sqlite")]
 pub mod registry;
 mod shared;

@@ -90,7 +90,7 @@ Windows browser testing.
 ## Building and loading
 
 With Rust (`wasm32-unknown-unknown` target), `wasm-bindgen-cli 0.2.130`,
-Node 24, and npm:
+Node 24, and npm (plus optional Binaryen `wasm-opt` for `-Oz` post-processing):
 
 ```text
 # From the repository root (or unpacked AMO source archive root):
@@ -100,6 +100,13 @@ cd apps/browser-extension
 npm ci
 OSM_REQUIRE_WASM=1 OSM_REQUIRE_WASM_VAULT=1 npm run build   # dist/chromium and dist/firefox
 ```
+
+`scripts/build-extension-wasm.sh` builds both WebAssembly modules with the
+size-optimized `wasm-release` profile (keeping Argon2id/BLAKE2/ChaCha20 hot
+loops at `opt-level = 3`), runs `wasm-opt -Oz` automatically when Binaryen is
+installed (set `OSM_REQUIRE_WASM_OPT=1` to fail closed if missing), and
+`apps/browser-extension/build.mjs` enforces uncompressed WASM size budgets on
+both binaries.
 
 Without building the two WebAssembly modules first, `npm run build` still
 produces a thin desktop-only bundle (with Track 1 remote mode and Track 2

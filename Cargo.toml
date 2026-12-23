@@ -42,5 +42,20 @@ codegen-units = 1
 
 [profile.wasm-release]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# Keep Argon2id and ChaCha20-Poly1305 hot loops speed-optimized under the
+# size-focused WASM profile so browser extension unlock latency does not
+# regress.
+[profile.wasm-release.package.argon2]
+opt-level = 3
+
+[profile.wasm-release.package.blake2]
+opt-level = 3
+
+[profile.wasm-release.package.chacha20]
+opt-level = 3
