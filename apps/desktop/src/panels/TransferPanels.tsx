@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import { useState } from "react";
-import { CircleAlert, HardDriveDownload, KeyRound, ShieldCheck } from "lucide-react";
+import { CircleAlert, HardDriveDownload, KeyRound, Printer, ShieldCheck } from "lucide-react";
 import { bridge } from "../bridge";
 import { tStatic, useI18n } from "../i18n";
 import type { MessageKey } from "../locales/ko";
 import { commandMessage } from "../uiHelpers";
-import type { ExportedCxf, ImportFormat, ImportSummary, Restored, SavedBackup, VerifiedBackup } from "../types";
+import type { ExportedCxf, ImportFormat, ImportSummary, RecoveryKitData, Restored, SavedBackup, VerifiedBackup } from "../types";
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
   { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
@@ -366,5 +366,79 @@ export function ResetPasswordPanel({ onCancel, onReset, onNotice }: { onCancel: 
     <div className="unlock-form"><input aria-label={t("New device password")} type="password" placeholder={t("New password for this device")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
     <div className="unlock-form"><input aria-label={t("New device password again")} type="password" placeholder={t("The new password again")} value={again} disabled={working} onChange={(event) => setAgain(event.target.value)} /></div>
     <div className="form-actions join-actions"><button className="secondary" disabled={working} onClick={onCancel}>{t("Cancel")}</button><button className="generate-button" disabled={working || !recoveryKey.trim() || !password || !again} onClick={() => void reset()}>{working ? t("Unlocking…") : t("Set the new password")}</button></div>
+  </div>;
+}
+
+/** Ephemeral printable offline Emergency Recovery Kit sheet. Rendered strictly
+ * from memory-only Rust data and wiped from DOM/state on close, confirm, lock,
+ * or vault switch. Never writes temporary files to disk. */
+export function RecoveryKitPanel({
+  kit,
+  onClose,
+  onConfirmStored,
+}: {
+  kit: RecoveryKitData;
+  onClose: () => void;
+  onConfirmStored: () => void;
+}) {
+  const { t } = useI18n();
+  return <div className="recovery-kit-wrap">
+    <p className="review-hint no-print">{t("Generated in memory only and never saved to disk. Print directly to paper and store it offline away from your devices and encrypted backups.")}</p>
+    <section className="recovery-kit-sheet" data-testid="recovery-kit-sheet" aria-label={t("Printable emergency recovery sheet")}>
+      <header className="recovery-kit-header">
+        <div>
+          <p className="recovery-kit-brand">Open Secret Manager</p>
+          <h3>{t("Emergency Recovery Kit")}</h3>
+        </div>
+        <dl className="recovery-kit-meta">
+          <div><dt>{t("Vault")}</dt><dd>{kit.vaultName}</dd></div>
+          <div><dt>{t("Vault ID")}</dt><dd><code>{kit.vaultIdPrefix}</code></dd></div>
+          <div><dt>{t("Created")}</dt><dd>{kit.createdDate}</dd></div>
+        </dl>
+      </header>
+      <div className="recovery-kit-secret-grid">
+        <div className="recovery-kit-key-block">
+          <span className="recovery-kit-label">{t("Recovery key")}</span>
+          <code className="recovery-kit-key" data-testid="recovery-kit-key">{kit.recoveryKey}</code>
+          <p className="recovery-kit-caption">{t("Keep this sheet offline. Anyone with this recovery key and an encrypted backup (.osmbackup) or device vault file can read the vault.")}</p>
+        </div>
+        <div className="recovery-kit-qr-block">
+          <svg
+            className="recovery-kit-qr"
+            data-testid="recovery-kit-qr"
+            viewBox={`0 0 ${kit.qr.side} ${kit.qr.side}`}
+            shapeRendering="crispEdges"
+            role="img"
+            aria-label={t("QR code of the recovery key")}
+          >
+            <rect width={kit.qr.side} height={kit.qr.side} fill="#ffffff" />
+            <path d={kit.qr.path} fill="#000000" />
+          </svg>
+        </div>
+      </div>
+      <div className="recovery-kit-notes">
+        <div className="recovery-kit-write-field">
+          <span className="recovery-kit-label">{t("Device password hint (write by hand — never write the password itself)")}</span>
+          <div className="recovery-kit-write-line" aria-hidden="true" />
+        </div>
+        <div className="recovery-kit-write-field">
+          <span className="recovery-kit-label">{t("Encrypted backup (.osmbackup) location (write by hand)")}</span>
+          <div className="recovery-kit-write-line" aria-hidden="true" />
+        </div>
+      </div>
+      <div className="recovery-kit-steps">
+        <h4>{t("Offline recovery instructions")}</h4>
+        <ol>
+          <li><strong>{t("Forgot a device's password:")}</strong> {t("On its lock screen, choose “Forgot the password? Use the recovery key”, then enter this key and a new password for that device.")}</li>
+          <li><strong>{t("Lost every device:")}</strong> {t("Install Open Secret Manager on a new computer, choose “Restore from a backup instead”, pick your latest .osmbackup file, and enter this recovery key with a new password.")}</li>
+          <li><strong>{t("Separate key and backups:")}</strong> {t("Store this paper sheet apart from your computers, phones, and backup drives. Restoring or starting over creates a new vault with a new recovery key.")}</li>
+        </ol>
+      </div>
+    </section>
+    <div className="form-actions no-print">
+      <button type="button" className="secondary" onClick={onClose}>{t("Close")}</button>
+      <button type="button" className="secondary" onClick={onConfirmStored}>{t("I stored it")}</button>
+      <button type="button" className="generate-button" onClick={() => window.print()}><Printer size={14} aria-hidden="true" /> {t("Print…")}</button>
+    </div>
   </div>;
 }

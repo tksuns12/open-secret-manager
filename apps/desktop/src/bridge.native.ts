@@ -5,7 +5,7 @@
 // sample data, mock state, or URL query parameter switches (CWE-489).
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, FillAsked, HeldChange, HistoryEntry, ImportSummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, FillAsked, HeldChange, HistoryEntry, ImportSummary, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -110,6 +110,7 @@ export const bridge: DesktopBridge = {
     return Boolean(await call("recovery_status"));
   },
   pendingRecoveryKey: () => call<string | null>("pending_recovery_key"),
+  recoveryKitData: () => call<RecoveryKitData | null>("recovery_kit_data"),
   confirmRecoveryKey: () => call<void>("confirm_recovery_key"),
   async rowsChanged() {
     return Boolean(await call("rows_changed"));

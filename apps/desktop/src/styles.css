@@ -1770,6 +1770,13 @@ button.history-note:hover {
   box-shadow: var(--shadow-md);
 }
 
+.recovery-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .recovery-card button {
   width: fit-content;
   padding: 7px 12px;
@@ -1782,6 +1789,16 @@ button.history-note:hover {
 
 .recovery-card button:hover {
   background-color: var(--primary-hover);
+}
+
+.recovery-card button.recovery-secondary-btn {
+  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid var(--surface-border);
+}
+
+.recovery-card button.recovery-secondary-btn:hover {
+  background-color: var(--surface-subtle);
 }
 
 .footer-bar {
@@ -3320,5 +3337,256 @@ button.history-note:hover {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ────────────────────────────── Printable Offline Emergency Recovery Kit (#97) ────────────────────────────── */
+
+.recovery-kit-wrap {
+  display: grid;
+  gap: 14px;
+}
+
+.recovery-kit-sheet {
+  padding: 20px 22px;
+  border: 1.5px solid #1c1917;
+  border-radius: var(--radius-md);
+  background-color: #ffffff;
+  color: #000000;
+  color-scheme: light;
+  display: grid;
+  gap: 16px;
+}
+
+.recovery-kit-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1.5px solid #1c1917;
+}
+
+.recovery-kit-brand {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #000000;
+}
+
+.recovery-kit-header h3 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: #000000;
+}
+
+.recovery-kit-meta {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 6px 18px;
+}
+
+.recovery-kit-meta dt {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #3f3f46;
+}
+
+.recovery-kit-meta dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #000000;
+}
+
+.recovery-kit-meta code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #000000;
+}
+
+.recovery-kit-secret-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+}
+
+.recovery-kit-key-block {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.recovery-kit-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #18181b;
+}
+
+.recovery-kit-key {
+  display: block;
+  padding: 12px 14px;
+  border: 1.5px solid #000000;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #000000;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.recovery-kit-caption {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #27272a;
+}
+
+.recovery-kit-qr-block {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.recovery-kit-qr {
+  width: 148px;
+  height: 148px;
+  border: 1px solid #000000;
+  background-color: #ffffff;
+  display: block;
+}
+
+.recovery-kit-notes {
+  display: grid;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.recovery-kit-write-field {
+  display: grid;
+  gap: 16px;
+}
+
+.recovery-kit-write-line {
+  height: 18px;
+  border-bottom: 1.25px dashed #000000;
+}
+
+.recovery-kit-steps {
+  padding-top: 10px;
+  border-top: 1px solid #000000;
+}
+
+.recovery-kit-steps h4 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #000000;
+}
+
+.recovery-kit-steps ol {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #000000;
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+    size: auto;
+  }
+
+  :root,
+  html,
+  body,
+  #root {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .app-shell {
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .sidebar,
+  .content-pane,
+  .skip-link,
+  .recovery-overlay,
+  .toast,
+  .modal-head,
+  .no-print {
+    display: none !important;
+  }
+
+  .modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+  }
+
+  .recovery-kit-modal {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+  }
+
+  .recovery-kit-sheet {
+    border: 1.5px solid #000000 !important;
+    border-radius: 0 !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  .recovery-kit-sheet *,
+  .recovery-kit-meta dt,
+  .recovery-kit-caption {
+    color: #000000 !important;
+    border-color: #000000 !important;
   }
 }

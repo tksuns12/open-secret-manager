@@ -80,6 +80,19 @@ impl AppState {
             .active()
     }
 
+    pub(crate) fn active_slot_with_name(&self) -> (Arc<workspaces::VaultSlot>, String) {
+        let workspaces = self.workspaces.read().unwrap_or_else(|e| e.into_inner());
+        let slot = workspaces.active();
+        let name = workspaces
+            .registry
+            .slots()
+            .iter()
+            .find(|meta| meta.slot_id == slot.slot_id)
+            .map(|meta| meta.name.clone())
+            .unwrap_or_else(|| osm_vault_core::DEFAULT_VAULT_NAME.to_owned());
+        (slot, name)
+    }
+
     pub(crate) fn slot(&self, slot_id: &str) -> Result<Arc<workspaces::VaultSlot>, CommandError> {
         self.workspaces
             .read()
@@ -2176,6 +2189,26 @@ async fn recovery_status(state: tauri::State<'_, AppState>) -> Result<bool, Comm
     Ok(enabled)
 }
 
+/// Ephemeral, memory-only Emergency Recovery Kit payload derived strictly from
+/// the active unlocked vault's unconfirmed recovery key. Never written to disk.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryKitData {
+    pub(crate) vault_name: String,
+    pub(crate) vault_id_prefix: String,
+    pub(crate) created_date: String,
+    pub(crate) recovery_key: String,
+    pub(crate) qr: qr::QrInfo,
+}
+
+impl Drop for RecoveryKitData {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.recovery_key.zeroize();
+        self.qr.path.zeroize();
+    }
+}
+
 /// The recovery key of a vault made on this device that the owner has not
 /// yet confirmed storing. It is shown after each unlock until then.
 #[tauri::command]
@@ -2191,6 +2224,39 @@ async fn pending_recovery_key(
     Ok(vault
         .unconfirmed_recovery_key()?
         .map(|recovery| recovery.to_string()))
+}
+
+/// Builds the printable Emergency Recovery Kit payload (QR SVG path + vault
+/// metadata) strictly in memory from the active unlocked vault's pending
+/// recovery key. Returns `None` once the owner has confirmed storing the key,
+/// and never writes temporary files to disk.
+#[tauri::command]
+async fn recovery_kit_data(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<RecoveryKitData>, CommandError> {
+    let (slot, vault_name) = state.active_slot_with_name();
+    let vault = slot.vault.lock().await;
+    let vault = vault
+        .as_ref()
+        .filter(|vault| vault.is_unlocked())
+        .ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+    let Some(recovery) = vault.unconfirmed_recovery_key()? else {
+        return Ok(None);
+    };
+    let recovery_str = zeroize::Zeroizing::new(recovery.to_string());
+    let qr = qr::qr_of(&recovery_str)?;
+    let vault_id = vault.vault_id();
+    let vault_id_prefix = network::hex(&vault_id[..8]);
+    Ok(Some(RecoveryKitData {
+        vault_name,
+        vault_id_prefix,
+        created_date: backup::today(),
+        recovery_key: (*recovery_str).clone(),
+        qr,
+    }))
 }
 
 /// Whether the last unlock found records taken out of the vault's file,
@@ -2381,6 +2447,7 @@ pub fn run() {
             discard_held,
             recovery_status,
             pending_recovery_key,
+            recovery_kit_data,
             confirm_recovery_key,
             rows_changed,
             rows_unchecked,

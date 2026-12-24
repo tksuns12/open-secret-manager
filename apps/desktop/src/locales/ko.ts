@@ -1229,6 +1229,30 @@ export const KO_MESSAGES = {
   "Matches this vault": "현재 볼트와 일치합니다",
   "Belongs to another vault (valid with the recovery key provided)": "다른 볼트의 백업입니다 (입력한 복구 키로 유효함)",
   "The backup could not be verified": "백업을 검증할 수 없습니다",
+
+  // Printable offline Emergency Recovery Kit (#97)
+  "EMERGENCY RECOVERY KIT": "비상 복구 키트",
+  "Print Emergency Recovery Kit": "비상 복구 키트 인쇄",
+  "Print Emergency Recovery Kit…": "비상 복구 키트 인쇄…",
+  "Could not prepare the emergency recovery kit": "비상 복구 키트를 준비할 수 없습니다",
+  "Generated in memory only and never saved to disk. Print directly to paper and store it offline away from your devices and encrypted backups.": "메모리에서만 생성되며 디스크에 절대 저장되지 않습니다. 종이로 바로 인쇄해 기기 및 암호화 백업과 분리해 오프라인으로 보관하세요.",
+  "Printable emergency recovery sheet": "인쇄용 비상 복구 시트",
+  "Emergency Recovery Kit": "비상 복구 키트",
+  "Vault": "볼트",
+  "Vault ID": "볼트 ID",
+  "Created": "생성일",
+  "Keep this sheet offline. Anyone with this recovery key and an encrypted backup (.osmbackup) or device vault file can read the vault.": "이 문서를 오프라인으로 보관하세요. 이 복구 키와 암호화 백업(.osmbackup) 또는 기기의 볼트 파일을 함께 가지면 볼트를 열 수 있습니다.",
+  "QR code of the recovery key": "복구 키 QR 코드",
+  "Device password hint (write by hand — never write the password itself)": "기기 비밀번호 힌트 (직접 손으로 적으세요 — 비밀번호 자체는 절대 적지 마세요)",
+  "Encrypted backup (.osmbackup) location (write by hand)": "암호화 백업(.osmbackup) 보관 위치 (직접 손으로 적으세요)",
+  "Offline recovery instructions": "오프라인 복구 절차",
+  "Forgot a device's password:": "기기 비밀번호를 잊은 경우:",
+  "On its lock screen, choose “Forgot the password? Use the recovery key”, then enter this key and a new password for that device.": "잠금 화면에서 “비밀번호를 잊으셨나요? 복구 키 사용”을 선택한 뒤 이 복구 키와 새 비밀번호를 입력하세요.",
+  "Lost every device:": "모든 기기를 분실한 경우:",
+  "Install Open Secret Manager on a new computer, choose “Restore from a backup instead”, pick your latest .osmbackup file, and enter this recovery key with a new password.": "새 컴퓨터에 Open Secret Manager를 설치하고 “대신 백업에서 복원”을 선택한 뒤 최신 .osmbackup 파일과 이 복구 키, 새 비밀번호를 입력하세요.",
+  "Separate key and backups:": "복구 키와 백업 분리 보관:",
+  "Store this paper sheet apart from your computers, phones, and backup drives. Restoring or starting over creates a new vault with a new recovery key.": "이 인쇄본을 컴퓨터·휴대폰·백업 드라이브와 떨어뜨려 보관하세요. 백업에서 복원하거나 새로 시작하면 새 복구 키가 발급됩니다.",
+  "Print…": "인쇄…",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;
