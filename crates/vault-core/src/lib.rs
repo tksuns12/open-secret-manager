@@ -64,8 +64,9 @@ pub use shared::{
     CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
 };
 pub use ssh::{
-    SshAgentIdentity, SshAgentRequest, SshAgentResponse, SshKey, SshKeyAlgorithm, SshKeySummary,
-    SshSignContext, VaultSshKey,
+    format_allowed_signers_entry, validate_allowed_signers_principal, SshAgentIdentity,
+    SshAgentRequest, SshAgentResponse, SshKey, SshKeyAlgorithm, SshKeySummary, SshSignContext,
+    VaultSshKey, MAX_ALLOWED_SIGNERS_PRINCIPAL_CHARS,
 };
 pub use standalone::{
     StandaloneCardFill, StandaloneIdentityFill, StandaloneVault, WebAuthnPrfDescriptor,

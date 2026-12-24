@@ -211,6 +211,9 @@ export const bridge: DesktopBridge = {
   denySshSign: (requestId) => call<void>("deny_ssh_sign", { requestId }),
   copySshAgentConfig: () => call<void>("copy_ssh_agent_config"),
   copySshPublicKey: (id) => call<void>("copy_ssh_public_key", { id }),
+  copySshAllowedSigners: (id, principal) => call<void>("copy_ssh_allowed_signers", { id, principal }),
+  exportSshAllowedSigners: (id, principal) => call<string | null>("export_ssh_allowed_signers", { id, principal }),
+  copyGitSigningConfig: (id) => call<void>("copy_git_signing_config", { id }),
   generateSshKey: (id, expectedRevision, algorithm: SshKeyAlgorithm, comment: string) =>
     call<SshKeyUpdateResult>("generate_ssh_key", { id, expectedRevision, algorithm, comment }),
   importSshKey: (id, expectedRevision, comment) =>

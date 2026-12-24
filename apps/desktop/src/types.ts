@@ -88,6 +88,8 @@ export type SshSignAsked = {
   comment: string;
   operationKind: "userauth" | "sshsig" | "unknown";
   operationDetail: string;
+  /** Verified `SSHSIG` hash algorithm (`"sha256"` or `"sha512"`), when `operationKind === "sshsig"`. */
+  hashAlgorithm?: string | null;
   secondsLeft: number;
 };
 
@@ -1039,6 +1041,9 @@ export type DesktopBridge = {
   denySshSign: (requestId: string) => Promise<void>;
   copySshAgentConfig: () => Promise<void>;
   copySshPublicKey: (id: string) => Promise<void>;
+  copySshAllowedSigners: (id: string, principal: string) => Promise<void>;
+  exportSshAllowedSigners: (id: string, principal: string) => Promise<string | null>;
+  copyGitSigningConfig: (id: string) => Promise<void>;
   generateSshKey: (id: string, expectedRevision: string, algorithm: SshKeyAlgorithm, comment: string) => Promise<SshKeyUpdateResult>;
   importSshKey: (id: string, expectedRevision: string, comment?: string) => Promise<SshKeyImportResult | null>;
   completeSshKeyImport: (passphrase: string) => Promise<SshKeyUpdateResult>;
