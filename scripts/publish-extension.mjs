@@ -49,8 +49,8 @@ export const KEYCHAIN_SERVICE = "osm-extension-publish";
 // Keep it as apps/browser-extension/store-listing.md says it.
 export const REVIEWER_NOTES =
   "Rust (with `wasm32-unknown-unknown` target), `wasm-bindgen-cli` 0.2.130, " +
-  "Node 24, and npm: from the unpacked archive root, run " +
-  "`sh scripts/build-extension-wasm.sh`, then in `apps/browser-extension` run " +
+  "`wasm-opt` (Binaryen 134), Node 24, and npm: from the unpacked archive root, " +
+  "run `sh scripts/build-extension-wasm.sh`, then in `apps/browser-extension` run " +
   "`npm ci && OSM_REQUIRE_WASM=1 OSM_REQUIRE_WASM_VAULT=1 npm run build`; " +
   "`apps/browser-extension/dist/firefox` is the add-on. See `apps/browser-extension/README.md`.";
 

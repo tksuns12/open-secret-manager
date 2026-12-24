@@ -1,0 +1,1 @@
+보안 및 성능 업데이트: APK의 Guava를 33.7.2-android로 고정해 취약점 경고를 해소하고, SQLite 단일 쿼리 조회·중복 복호화 제거·O(N+M) 임포트 매칭으로 대형 볼트 성능을 개선했습니다. Apple Passwords CSV·LastPass CSV·1Password .1pux 코어 임포터 추가, 컴팩트 PSL 테이블 교체, UniFFI 0.33.0 업그레이드를 포함합니다.

@@ -1,0 +1,1 @@
+Security and performance update: pins Guava 33.7.2-android in the APK to eliminate CVE alerts; optimizes SQLite vault listing, item counting, password health, and O(N+M) import matching; adds Apple Passwords CSV, LastPass CSV, and bounded 1Password .1pux core importers; replaces code-generated psl with a compact Public Suffix List data table; and upgrades UniFFI to 0.33.0.
