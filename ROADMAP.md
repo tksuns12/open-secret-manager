@@ -69,26 +69,23 @@ surface. The project explicitly does **not** intend to:
    Windows desktop, live Touch ID on a packaged macOS `.app`, physical Linux
    desktop session locking/clipboard hints (Wayland + X11), external RFC 10024
    `X25519MLKEM768` TLS interop, and live Safari/app WebAuthn passkeys on a
-   physical iPhone (iOS codebase is at `0.8.1` feature parity with Android
-   `0.8.1`, including multi-vault workspaces, encrypted attachments, encrypted
+   physical iPhone (iOS codebase is at `0.8.2` feature parity with Android
+   `0.8.2`, including multi-vault workspaces, encrypted attachments, encrypted
    `.osmbackup` export and offline verification, opt-in HIBP k-Anonymity check,
    SSH public key display, and opt-in 2-of-2 verified update checks).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
    initial publication (`#493509`, all 10 validation checks + CLA passed,
-   awaiting moderator merge) and submit updated release manifests (`0.7.1`);
+   awaiting moderator merge) and submit updated release manifests (`0.8.0`);
    reopen F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks
    passed, paused for F-Droid's 3-month active development rule) after
-   `2026-12-30` with `0.8.1+`; cut the initial signed `cli-v*` release and
-   publish the `osm-cli` Homebrew formula (cross-platform signed release
-   workflow `.github/workflows/release-cli.yml`, `osm-release-sign
-   sign-cli`/`verify-cli`, and `packaging/homebrew/osm-cli.rb` shipped in
-   #91/#131); and expand Linux packaging alongside the shipped `.deb`,
-   `.AppImage`, and minimal-permission Flatpak manifest/AppStream package (#54)
-   with community AUR & NixOS templates (#60). Package-manager-aware Desktop
-   update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and WinGet; #87),
-   Homebrew Cask (`0.7.1`), and Browser Extension (`0.3.2` live on Firefox
-   Add-ons; `0.3.2` submitted for review on Chrome Web Store with `0.3.1` live)
-   are implemented / live.
+   `2026-12-30` with `0.8.2+`; and expand Linux packaging alongside the shipped
+   `.deb`, `.AppImage`, and minimal-permission Flatpak manifest/AppStream
+   package (#54) with community AUR & NixOS templates (#60).
+   Package-manager-aware Desktop update handoff (Homebrew Cask, Flatpak,
+   `.deb`/`.AppImage`, and WinGet; #87), Homebrew Cask (`0.8.0`), signed
+   `osm-cli` (`cli-v0.1.0`) and its Homebrew Formula (`tksuns12/tap/osm-cli`,
+   #91/#131), and Browser Extension (`0.3.3` live on both Firefox Add-ons and
+   Chrome Web Store) are implemented / live.
 6. **UI/UX design system overhaul (#80):** Rework visual hierarchy, typography,
    spacing, iconography, and sidebar layout across Desktop, Mobile (Android &
    iOS), and Browser Extension (#80; Draft PR #88 is currently paused / on hold

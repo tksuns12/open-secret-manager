@@ -43,14 +43,13 @@ cargo run --locked -p osm-update-verify --features cli --bin osm-release-sign --
 
 ### Homebrew (macOS & Linux)
 
-A Homebrew Formula template lives in
-[`packaging/homebrew/osm-cli.rb`](../packaging/homebrew/osm-cli.rb) (which
-also installs `bash`, `zsh`, and `fish` completions automatically once a
-`cli-v<version>` release is published to `tksuns12/homebrew-tap`):
+The Homebrew Formula lives in
+[`packaging/homebrew/osm-cli.rb`](../packaging/homebrew/osm-cli.rb) and is
+published to `tksuns12/homebrew-tap` (`Formula/osm-cli.rb`, installing `bash`,
+`zsh`, and `fish` completions automatically):
 
 ```sh
-brew tap tksuns12/tap
-brew install osm-cli
+brew install tksuns12/tap/osm-cli
 ```
 
 ### Building from source
