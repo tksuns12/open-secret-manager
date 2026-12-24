@@ -458,6 +458,7 @@ fn draft(title: &str, username: &str, password: Option<&str>) -> ItemDraft {
         kind: ItemKind::Login,
         username: username.into(),
         url: format!("https://{}.example.test", title.to_lowercase()),
+        extra_urls: Vec::new(),
         notes: String::new(),
         favorite: false,
         tags: Vec::new(),

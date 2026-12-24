@@ -1010,6 +1010,13 @@ struct InsertField: Identifiable, Equatable {
         if detail.hasPassword { fields.append(InsertField(key: "Password", label: L("Password"), source: .password)) }
         if detail.hasOneTimeCode { fields.append(InsertField(key: "One-time code", label: L("One-time code"), source: .oneTimeCode)) }
         if !detail.url.isEmpty { fields.append(InsertField(key: "Website", label: L("Website"), source: .shown(detail.url))) }
+        for (index, extraUrl) in detail.extraUrls.enumerated() where !extraUrl.isEmpty {
+            fields.append(InsertField(
+                key: "Additional website \(index + 1)",
+                label: L("Additional website %@", String(index + 1)),
+                source: .shown(extraUrl)
+            ))
+        }
         fields += detail.fields.map { InsertField(key: $0, label: $0, source: .field($0)) }
         if !detail.notes.isEmpty { fields.append(InsertField(key: "Notes", label: L("Notes"), source: .shown(detail.notes))) }
         return fields

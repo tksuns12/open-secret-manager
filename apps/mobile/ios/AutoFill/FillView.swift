@@ -173,6 +173,7 @@ private struct Logins: View {
                     query.isEmpty || entry.item.title.localizedCaseInsensitiveContains(query)
                         || entry.item.username.localizedCaseInsensitiveContains(query)
                         || entry.item.url.localizedCaseInsensitiveContains(query)
+                        || entry.item.extraUrls.contains { $0.localizedCaseInsensitiveContains(query) }
                 }, showVaultBadge: model.multiVault, onChoose: model.fillChosen)
             } else if case .app = model.requester {
                 Button(model.offered.isEmpty ? L("Choose a login for this app…") : L("Choose another login…")) {
@@ -315,6 +316,7 @@ private struct InsertChoices: View {
                     query.isEmpty || entry.item.title.localizedCaseInsensitiveContains(query)
                         || entry.item.username.localizedCaseInsensitiveContains(query)
                         || entry.item.url.localizedCaseInsensitiveContains(query)
+                        || entry.item.extraUrls.contains { $0.localizedCaseInsensitiveContains(query) }
                 }) { entry in
                     let item = entry.item
                     Button { model.chooseToInsert(entry) } label: {

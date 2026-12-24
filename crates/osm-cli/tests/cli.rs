@@ -220,6 +220,10 @@ fn list_totp_ssh_pubkey_and_secret_redaction_invariants() {
     github.username = "octocat".into();
     github.password = hidden_login_value.clone();
     github.url = "https://github.com".into();
+    github.extra_urls = vec![
+        "https://gist.github.com".into(),
+        "https://api.github.com".into(),
+    ];
     github.notes = hidden_note_body.into();
     github.favorite = true;
     github.tags = vec!["Work".into(), "Dev".into()];
@@ -274,6 +278,9 @@ fn list_totp_ssh_pubkey_and_secret_redaction_invariants() {
     let list_stderr = String::from_utf8(list_out.stderr).unwrap();
     assert!(list_stdout.contains("GitHub"));
     assert!(list_stdout.contains("octocat"));
+    assert!(
+        list_stdout.contains("https://github.com,https://gist.github.com,https://api.github.com")
+    );
     assert!(list_stdout.contains("Prod SSH Key"));
     for forbidden in [
         hidden_login_value.as_str(),
@@ -316,6 +323,10 @@ fn list_totp_ssh_pubkey_and_secret_redaction_invariants() {
     let arr = filtered_json.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], github_id);
+    assert_eq!(
+        arr[0]["extraUrls"],
+        serde_json::json!(["https://gist.github.com", "https://api.github.com"])
+    );
     assert_eq!(arr[0]["hasTotp"], true);
     assert_eq!(arr[0]["hasSshKey"], true);
 

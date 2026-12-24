@@ -1287,7 +1287,7 @@ class AutofillTest {
                 other.createItem(
                     ItemDraft(
                         title = "Codes", kind = ItemKind.LOGIN, username = "code user",
-                        url = "https://codes.example.test", notes = "", favorite = false, password = "x",
+                        url = "https://codes.example.test", extraUrls = emptyList(), notes = "", favorite = false, password = "x",
                         oneTimeCodeSecret = BANK_CODE_SECRET,
                         card = null,
                         identity = null,
@@ -1388,6 +1388,7 @@ class AutofillTest {
                         kind = ItemKind.IDENTITY,
                         username = "",
                         url = "",
+                        extraUrls = emptyList(),
                         notes = "",
                         favorite = false,
                         tags = emptyList(),

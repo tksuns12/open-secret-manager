@@ -447,6 +447,7 @@ private struct Items: View {
                 || item.title.localizedCaseInsensitiveContains(query)
                 || item.username.localizedCaseInsensitiveContains(query)
                 || item.url.localizedCaseInsensitiveContains(query)
+                || item.extraUrls.contains { $0.localizedCaseInsensitiveContains(query) }
                 || item.tags.contains { $0.localizedCaseInsensitiveContains(query) }
             return filter.admits(item, attention: model.attention) && matchesTag && matchesQuery
         }
@@ -1057,6 +1058,9 @@ private struct Detail: View {
                     OneTimeCodeRow(model: model, id: detail.id, revision: detail.revision)
                 }
                 if !detail.url.isEmpty { Field(label: L("Website"), value: detail.url) {} }
+                if !detail.extraUrls.isEmpty {
+                    Field(label: L("Additional websites"), value: detail.extraUrls.joined(separator: "\n"), identifier: "detail-extra-urls") {}
+                }
                 if !detail.tags.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L("Tags")).font(.caption).foregroundStyle(.secondary)
@@ -1837,6 +1841,11 @@ private struct DocumentExportSheet: UIViewControllerRepresentable {
     }
 }
 
+private struct EditableExtraUrl: Identifiable {
+    let id = UUID()
+    var value: String = ""
+}
+
 private struct EditableCustomField: Identifiable {
     let id = UUID()
     var name: String
@@ -1855,6 +1864,7 @@ private struct ItemEditor: View {
     @State private var title: String
     @State private var username: String
     @State private var url: String
+    @State private var extraUrls: [EditableExtraUrl]
     @State private var password: String
     @State private var showPassword: Bool
     /// The password the generator made, which the field holds until the owner types over it.
@@ -1911,6 +1921,7 @@ private struct ItemEditor: View {
         _title = State(initialValue: draft?.title ?? detail?.title ?? "")
         _username = State(initialValue: draft?.username ?? detail?.username ?? "")
         _url = State(initialValue: draft?.url ?? detail?.url ?? "")
+        _extraUrls = State(initialValue: (draft?.extraUrls ?? detail?.extraUrls ?? []).map { EditableExtraUrl(value: $0) })
         _password = State(initialValue: draft?.password ?? editor.generated ?? "")
         let made = draft == nil ? editor.generated : nil
         _made = State(initialValue: made)
@@ -1974,6 +1985,7 @@ private struct ItemEditor: View {
             kind: kind,
             username: login ? username : "",
             url: login ? url : "",
+            extraUrls: login ? extraUrls.map { $0.value.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } : [],
             notes: notes,
             favorite: favorite,
             tags: tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
@@ -2062,6 +2074,28 @@ private struct ItemEditor: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("edit-url")
+                    }
+                    ForEach(Array($extraUrls.enumerated()), id: \.element.id) { index, $row in
+                        HStack {
+                            TextField(L("Additional website %@", String(index + 1)), text: $row.value)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("edit-extra-url-\(index)")
+                            Button(role: .destructive) {
+                                extraUrls.removeAll { $0.id == row.id }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                            }
+                            .accessibilityLabel(L("Remove"))
+                            .accessibilityIdentifier("remove-extra-url-\(index)")
+                        }
+                    }
+                    if extraUrls.count < 20 {
+                        Button(L("Add website")) {
+                            extraUrls.append(EditableExtraUrl())
+                        }
+                        .accessibilityIdentifier("add-extra-url")
                     }
                 }
                 Section {

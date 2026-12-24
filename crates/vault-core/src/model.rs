@@ -54,6 +54,11 @@ pub struct Item {
     /// identically to earlier builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_key: Option<SshKey>,
+    /// Additional website URLs/origins associated with a login (for example
+    /// SSO, country portals, or alternate subdomains). Omitted when empty so
+    /// items without extra URLs serialize identically to earlier frozen formats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_urls: Vec<String>,
     /// The fields of a later build that this one does not know, as they
     /// were read, so that an edit here writes them back rather than drops
     /// them. Empty in an item this build made. None may have the name of a
@@ -64,7 +69,7 @@ pub struct Item {
 
 /// This build's names for an item's fields, which an unknown field may not
 /// take.
-const KNOWN_FIELDS: [&str; 15] = [
+const KNOWN_FIELDS: [&str; 16] = [
     "id",
     "title",
     "kind",
@@ -79,6 +84,7 @@ const KNOWN_FIELDS: [&str; 15] = [
     "passkeys",
     "attachments",
     "ssh_key",
+    "extra_urls",
     SAVED_AT,
 ];
 
@@ -162,7 +168,10 @@ impl Item {
             (before.kind != self.kind, "type"),
             (before.username != self.username, "username"),
             (before.password != self.password, "password"),
-            (before.url != self.url, "website"),
+            (
+                before.url != self.url || before.extra_urls != self.extra_urls,
+                "website",
+            ),
             (before.totp_secret != self.totp_secret, "one-time code"),
             (before.notes != self.notes, "notes"),
             (before.custom_fields != self.custom_fields, "other fields"),
@@ -195,6 +204,10 @@ impl Drop for Item {
         self.username.zeroize();
         self.password.zeroize();
         self.url.zeroize();
+        for extra in &mut self.extra_urls {
+            extra.zeroize();
+        }
+        self.extra_urls.clear();
         self.notes.zeroize();
         self.totp_secret.zeroize();
         for (mut name, mut value) in std::mem::take(&mut self.custom_fields) {
@@ -243,6 +256,7 @@ impl Default for Item {
             passkeys: Vec::new(),
             attachments: Vec::new(),
             ssh_key: None,
+            extra_urls: Vec::new(),
             unknown_fields: BTreeMap::new(),
         }
     }
@@ -253,6 +267,27 @@ impl Item {
         let mut item = Self::default();
         item.title = title.into();
         item
+    }
+
+    /// Yields the primary URL (if non-empty) followed by all non-empty extra URLs.
+    pub fn all_urls(&self) -> impl Iterator<Item = &str> {
+        let primary = (!self.url.is_empty()).then_some(self.url.as_str());
+        primary.into_iter().chain(
+            self.extra_urls
+                .iter()
+                .map(String::as_str)
+                .filter(|value| !value.is_empty()),
+        )
+    }
+
+    /// Whether this item is a login whose primary or additional URLs match
+    /// `origin` under strict exact HTTPS origin comparison (no wildcard or
+    /// parent-domain matching).
+    pub fn matches_origin(&self, origin: &crate::Origin) -> bool {
+        self.kind == ItemKind::Login
+            && self
+                .all_urls()
+                .any(|address| crate::Origin::of_url(address).as_ref() == Some(origin))
     }
 
     pub(crate) fn validate(&self) -> crate::Result<()> {
@@ -292,6 +327,28 @@ impl Item {
             return Err(crate::Error::InvalidItem(format!(
                 "an item may have at most {MAX_ATTACHMENTS_PER_ITEM} attachments"
             )));
+        }
+        if self.extra_urls.len() > MAX_EXTRA_URLS {
+            return Err(crate::Error::InvalidItem(format!(
+                "an item may have at most {MAX_EXTRA_URLS} additional URLs"
+            )));
+        }
+        for extra in &self.extra_urls {
+            if extra.trim().is_empty() {
+                return Err(crate::Error::InvalidItem(
+                    "additional URL must not be empty".into(),
+                ));
+            }
+            if extra.chars().count() > MAX_EXTRA_URL_CHARS {
+                return Err(crate::Error::InvalidItem(format!(
+                    "additional URL must be at most {MAX_EXTRA_URL_CHARS} characters"
+                )));
+            }
+            if extra.chars().any(char::is_control) {
+                return Err(crate::Error::InvalidItem(
+                    "additional URL must not contain control characters".into(),
+                ));
+            }
         }
         if let Some(ref ssh_key) = self.ssh_key {
             ssh_key.validate()?;
@@ -531,6 +588,42 @@ pub fn normalize_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// Maximum number of additional URLs stored on a login item.
+pub const MAX_EXTRA_URLS: usize = 20;
+/// Maximum character length of one additional URL.
+pub const MAX_EXTRA_URL_CHARS: usize = 2_048;
+
+/// Trims whitespace, drops blank or control-character or overlong entries
+/// (never truncating a URL, which could alter its origin), removes duplicates
+/// of `primary_url` or earlier entries while preserving order, and caps the
+/// result at [`MAX_EXTRA_URLS`].
+pub fn normalize_extra_urls(
+    primary_url: &str,
+    extra_urls: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let primary = primary_url.trim();
+    let mut seen = std::collections::HashSet::new();
+    if !primary.is_empty() {
+        seen.insert(primary.to_owned());
+    }
+    let mut out = Vec::new();
+    for mut raw in extra_urls {
+        let trimmed = raw.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.chars().count() <= MAX_EXTRA_URL_CHARS
+            && !trimmed.chars().any(char::is_control);
+        if valid && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_EXTRA_URLS {
+                raw.zeroize();
+                break;
+            }
+        }
+        raw.zeroize();
+    }
+    out
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemSummary {
@@ -539,6 +632,8 @@ pub struct ItemSummary {
     pub kind: ItemKind,
     pub username: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_urls: Vec<String>,
     pub favorite: bool,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -574,6 +669,28 @@ impl fmt::Debug for ItemSummary {
     }
 }
 
+impl ItemSummary {
+    /// Yields the primary URL (if non-empty) followed by all non-empty extra URLs.
+    pub fn all_urls(&self) -> impl Iterator<Item = &str> {
+        let primary = (!self.url.is_empty()).then_some(self.url.as_str());
+        primary.into_iter().chain(
+            self.extra_urls
+                .iter()
+                .map(String::as_str)
+                .filter(|value| !value.is_empty()),
+        )
+    }
+
+    /// Whether this item summary represents a login whose primary or extra URLs
+    /// match `origin` under strict exact HTTPS origin comparison.
+    pub fn matches_origin(&self, origin: &crate::Origin) -> bool {
+        self.kind == ItemKind::Login
+            && self
+                .all_urls()
+                .any(|address| crate::Origin::of_url(address).as_ref() == Some(origin))
+    }
+}
+
 impl From<VaultItem> for ItemSummary {
     fn from(value: VaultItem) -> Self {
         let VaultItem {
@@ -593,6 +710,7 @@ impl From<VaultItem> for ItemSummary {
             kind: item.kind,
             username: item.username.clone(),
             url: item.url.clone(),
+            extra_urls: item.extra_urls.clone(),
             favorite: item.favorite,
             tags: item.tags.clone(),
             revision,

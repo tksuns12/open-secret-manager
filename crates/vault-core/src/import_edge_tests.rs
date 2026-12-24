@@ -671,13 +671,7 @@ fn onepassword_1pux_imports_structured_items_and_blocks_zip_bombs_traversal_and_
             login.totp_secret.as_deref(),
             Some("otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP")
         );
-        assert_eq!(
-            login
-                .custom_fields
-                .get("Additional URL 2")
-                .map(String::as_str),
-            Some("https://ghe.example.test")
-        );
+        assert_eq!(login.extra_urls, vec!["https://ghe.example.test"]);
         assert_eq!(
             login
                 .custom_fields

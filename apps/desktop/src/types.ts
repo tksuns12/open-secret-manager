@@ -24,6 +24,7 @@ export type VaultEntry = {
   kind: EntryKind;
   username?: string;
   url?: string;
+  extraUrls?: string[];
   favorite?: boolean;
   conflict?: boolean;
   revision?: string;
@@ -152,6 +153,7 @@ export type EntryDetail = {
   kind: EntryKind;
   username: string;
   url: string;
+  extraUrls?: string[];
   notes: string;
   favorite: boolean;
   hasPassword: boolean;
@@ -426,6 +428,7 @@ export type EntryInput = {
   kind: EntryKind;
   username: string;
   url: string;
+  extraUrls?: string[];
   notes: string;
   favorite: boolean;
   password?: string;

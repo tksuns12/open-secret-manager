@@ -794,7 +794,7 @@ function App() {
     const queryNeedle = query.toLowerCase();
     const selectedTagLower = selectedTag?.toLowerCase() ?? null;
     return entries.filter((entry) => {
-      const matchesQuery = !queryNeedle || `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase().includes(queryNeedle);
+      const matchesQuery = !queryNeedle || `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${(entry.extraUrls ?? []).join(" ")} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase().includes(queryNeedle);
       const matchesTag = !selectedTagLower || (entry.tags ?? []).some((tag) => tag.toLowerCase() === selectedTagLower);
       return matchesQuery && matchesTag && inFilter(entry, filter, attention);
     });
@@ -2902,6 +2902,7 @@ function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, on
     detail?.hasPassword ? <RecordField key="password" label={t("Password")} value="••••••••••••" masked onCopy={() => onCopy("password")} /> : null,
     detail?.hasTotp ? <TotpLiveField key={`totp:${detail.id}:${detail.revision}`} itemId={detail.id} revision={detail.revision} onCopy={() => onCopy("code")} /> : null,
     entry.url ? <RecordField key="url" label={t("Website")} value={entry.url} /> : null,
+    (detail?.extraUrls ?? entry.extraUrls ?? []).length > 0 ? <div key="extra-urls" className="record-field"><label>{t("Additional websites")}</label><div className="extra-urls-view">{(detail?.extraUrls ?? entry.extraUrls ?? []).map((extraUrl, index) => <span key={`${index}:${extraUrl}`}>{extraUrl}</span>)}</div></div> : null,
     ...(detail?.fields ?? []).map((name) => <RecordField key={`field:${name}`} label={name} value="••••••••" masked onCopy={() => onCopy("field", name, name)} />),
   ].filter(Boolean);
   return <>{fields.length > 0 && <div className="record-card">{fields}</div>}{tags.length > 0 && <div className="record-card record-tags"><div className="record-field"><label>{t("Tags")}</label><div className="tag-list">{tags.map((tag) => <button key={tag} type="button" className="tag-chip" onClick={() => onSelectTag(tag)}>#{tag}</button>)}</div></div></div>}{detail?.passkeys && detail.passkeys.length > 0 && <PasskeyList passkeys={detail.passkeys} onRemove={onRemovePasskey} />}{detail?.sshKey && <SshKeyCard key={`${detail.id}:${detail.sshKey.fingerprint}`} sshKey={detail.sshKey} defaultPrincipal={entry.username || detail.sshKey.comment} onCopyPublicKey={onCopySshPublicKey} onCopyAllowedSigners={onCopySshAllowedSigners} onExportAllowedSigners={onExportSshAllowedSigners} onCopyGitSigningConfig={onCopyGitSigningConfig} onRemove={onRemoveSshKey} />}{detail?.attachments && detail.attachments.length > 0 && <AttachmentList attachments={detail.attachments} onSave={onSaveAttachment} onCopyText={onCopyAttachmentText} onRemove={onRemoveAttachment} />}{detail?.notes && <div className="record-card record-notes"><div className="record-field"><label>{t("Notes")}</label><p>{detail.notes}</p></div></div>}</>;
@@ -3232,6 +3233,10 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
   const [kind, setKind] = useState<EntryKind>(detail?.kind ?? "login");
   const [username, setUsername] = useState(detail?.username ?? "");
   const [url, setUrl] = useState(detail?.url ?? "");
+  const nextExtraUrlKey = useRef(0);
+  const [extraUrls, setExtraUrls] = useState<{ key: string; value: string }[]>(() =>
+    (detail?.extraUrls ?? []).map((value, index) => ({ key: `existing-url-${index}`, value })),
+  );
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   // The password the generator made, until the owner types over it.
@@ -3314,7 +3319,9 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
     if (!title.trim() || saving) return;
     setSaving(true);
     await onSave({
-      title: title.trim(), kind, username, url: url.trim(), notes, favorite,
+      title: title.trim(), kind, username, url: url.trim(),
+      extraUrls: kind === "login" ? extraUrls.map((row) => row.value.trim()).filter(Boolean) : [],
+      notes, favorite,
       tags: tagsText.split(",").map((tag) => tag.trim()).filter(Boolean),
       // Blank password/TOTP fields keep the stored value. Only a login
       // editor submits a password now.
@@ -3346,6 +3353,20 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
       removeAttachments: removedAttachmentIds.length > 0 ? removedAttachmentIds : undefined,
     });
     setSaving(false);
+  }
+
+  function addExtraUrl() {
+    if (extraUrls.length >= 20) return;
+    nextExtraUrlKey.current += 1;
+    setExtraUrls((rows) => [...rows, { key: `new-url-${nextExtraUrlKey.current}`, value: "" }]);
+  }
+
+  function updateExtraUrl(key: string, value: string) {
+    setExtraUrls((rows) => rows.map((row) => row.key === key ? { ...row, value } : row));
+  }
+
+  function removeExtraUrl(key: string) {
+    setExtraUrls((rows) => rows.filter((row) => row.key !== key));
   }
 
   function addCustomField() {
@@ -3437,6 +3458,16 @@ function EntryEditor({ detail, generator, onGeneratorChoice, onCancel, onSave, o
     {kind === "login" && <>
       <label>{t("Username")}<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" /></label>
       <label>{t("Website")}<input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://" autoComplete="off" /></label>
+      <div className="custom-fields-section">
+        <div className="custom-fields-head">
+          <span>{t("Additional websites")}</span>
+          <button type="button" className="secondary" disabled={extraUrls.length >= 20} onClick={addExtraUrl}><Plus size={13} /> {t("Add website")}</button>
+        </div>
+        {extraUrls.length > 0 && <div className="custom-fields-list">{extraUrls.map((row, index) => <div key={row.key} className="field-row">
+          <input aria-label={t("Additional website {index}", { index: index + 1 })} value={row.value} onChange={(event) => updateExtraUrl(row.key, event.target.value)} placeholder="https://" autoComplete="off" />
+          <button type="button" className="icon-button" aria-label={t("Remove website {index}", { index: index + 1 })} title={t("Remove website")} onClick={() => removeExtraUrl(row.key)}><X size={15} aria-hidden="true" /></button>
+        </div>)}</div>}
+      </div>
       <label>{t("Password")}<div className="field-row"><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPasswordTo(event.target.value, false)} placeholder={detail?.hasPassword ? t("Unchanged") : ""} autoComplete="new-password" /><button type="button" className="icon-button" title={showPassword ? t("Hide") : t("Show")} aria-label={showPassword ? t("Hide") : t("Show")} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}</button>{password && <button type="button" className="icon-button" title={t("Clear")} aria-label={t("Clear")} onClick={() => setPasswordTo("", false)}><Eraser size={15} aria-hidden="true" /></button>}<button type="button" className="icon-button" title={t("Generate")} aria-label={t("Generate")} onClick={() => void generate()} disabled={!generator}><Sparkles size={15} aria-hidden="true" /></button><button type="button" className="icon-button" title={t("Generator options")} aria-label={t("Generator options")} aria-expanded={generatorOpen} onClick={() => setGeneratorOpen(!generatorOpen)} disabled={!generator}><SlidersHorizontal size={15} aria-hidden="true" /></button></div></label>
       {made && <p className="field-note">{t("Made for this item with the generator's choice. Type over it, or clear it.")}</p>}
       {generatorOpen && generator && <Generator choice={generator} onChoice={onGeneratorChoice} onUse={(value) => { setPasswordTo(value, true); setGeneratorOpen(false); }} />}

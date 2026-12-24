@@ -250,6 +250,8 @@
   "vaultFieldUsername": { "message": "Username or email" },
   "vaultFieldPassword": { "message": "Password" },
   "vaultFieldUrl": { "message": "Website URL (https://...)" },
+  "vaultFieldExtraUrls": { "message": "Additional website URLs (one per line)" },
+  "vaultExtraUrlsLabel": { "message": "Additional websites" },
   "vaultFieldTotp": { "message": "One-time code secret (Base32 or otpauth://)" },
   "vaultTotpLabel": { "message": "One-time code" },
   "vaultFieldCardNumber": { "message": "Card number" },

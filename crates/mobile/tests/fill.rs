@@ -38,6 +38,7 @@ fn login(device: &Device, title: &str, url: &str, username: &str) -> String {
             kind: ItemKind::Login,
             username: username.into(),
             url: url.into(),
+            extra_urls: Vec::new(),
             notes: String::new(),
             favorite: false,
             tags: Vec::new(),
@@ -250,6 +251,7 @@ fn an_app_is_filled_only_a_login_the_owner_chose_for_it_and_this_phone_remembers
         kind: ItemKind::SecureNote,
         username: String::new(),
         url: String::new(),
+        extra_urls: Vec::new(),
         notes: "one".into(),
         favorite: false,
         tags: Vec::new(),
@@ -459,6 +461,7 @@ fn a_form_is_filled_only_what_it_asks_for_and_a_code_only_where_its_login_would_
         kind: ItemKind::Login,
         username: "account 42".into(),
         url: String::new(),
+        extra_urls: Vec::new(),
         notes: String::new(),
         favorite: false,
         tags: Vec::new(),
@@ -497,6 +500,7 @@ fn any_requester_is_offered_and_filled_the_cards_not_in_conflict() {
             kind: ItemKind::Card,
             username: String::new(),
             url: String::new(),
+            extra_urls: Vec::new(),
             notes: String::new(),
             favorite: false,
             tags: Vec::new(),
@@ -684,6 +688,7 @@ fn a_save_goes_only_into_a_login_the_same_form_could_be_filled_with() {
             kind: ItemKind::SecureNote,
             username: String::new(),
             url: "https://bank.example.test:8443".into(),
+            extra_urls: Vec::new(),
             notes: "one".into(),
             favorite: false,
             tags: Vec::new(),
@@ -844,6 +849,7 @@ fn any_requester_is_offered_and_filled_the_identities_not_in_conflict_without_go
             password: None,
             one_time_code_secret: None,
             url: String::new(),
+            extra_urls: Vec::new(),
             notes: String::new(),
             favorite: false,
             tags: vec![],
@@ -892,4 +898,81 @@ fn any_requester_is_offered_and_filled_the_identities_not_in_conflict_without_go
     let debug = format!("{filled:?}");
     assert!(!debug.contains("Ada"));
     assert!(!debug.contains("ada@example.test"));
+}
+
+#[test]
+fn extra_urls_match_exact_https_origins_for_autofill_and_save_candidates() {
+    let (_dir, _folder, device) = device();
+    let id = device
+        .create_item(ItemDraft {
+            title: "Multi SSO".into(),
+            kind: ItemKind::Login,
+            username: "ada@corp.example".into(),
+            url: "https://app.corp.example".into(),
+            extra_urls: vec![
+                "https://sso.corp.example/oauth".into(),
+                "https://eu.corp.example:8443".into(),
+                "https://*.corp.example".into(),
+                "http://insecure.corp.example".into(),
+            ],
+            notes: String::new(),
+            favorite: false,
+            tags: Vec::new(),
+            password: Some("multi-url-secret-1".into()),
+            one_time_code_secret: Some(TOTP.into()),
+            card: None,
+            identity: None,
+            custom_fields: None,
+        })
+        .unwrap();
+
+    // Primary and extra exact HTTPS origins are offered, filled (login + TOTP), and accept saves.
+    for allowed in [
+        "https://app.corp.example",
+        "https://sso.corp.example",
+        "https://eu.corp.example:8443",
+    ] {
+        let req = page(&[allowed]);
+        assert_eq!(offered(&device, req.clone(), Asks::Login).0, ["Multi SSO"]);
+        let filled = device
+            .fill(req.clone(), id.clone(), Asks::LoginAndOneTimeCode)
+            .unwrap();
+        assert_eq!(filled.credentials.unwrap().username, "ada@corp.example");
+        assert!(filled.one_time_code.is_some());
+        let candidates = device
+            .save_candidates_for(req, "ada@corp.example".into(), "multi-url-secret-1".into())
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].has_this_password);
+    }
+
+    // Parent domain, sibling subdomain, child subdomain, mismatched port, HTTP/wildcard are strictly refused.
+    for rejected in [
+        "https://corp.example",
+        "https://other.corp.example",
+        "https://sub.sso.corp.example",
+        "https://eu.corp.example",
+        "https://insecure.corp.example",
+    ] {
+        let req = page(&[rejected]);
+        assert!(
+            offered(&device, req.clone(), Asks::Login).0.is_empty(),
+            "must not offer for {rejected}"
+        );
+        assert!(matches!(
+            device.fill(req.clone(), id.clone(), Asks::Login),
+            Err(MobileError::NotForThisPage)
+        ));
+        assert!(device
+            .save_candidates_for(req, "ada@corp.example".into(), "x".into())
+            .unwrap()
+            .is_empty());
+    }
+
+    // Linked app domain suggestion also matches an extra URL's host.
+    let corp_app = Requester::App {
+        key: "org.example.corp:9988".into(),
+        linked_domains: vec!["sso.corp.example".into()],
+    };
+    assert_eq!(offered(&device, corp_app, Asks::Login).1, ["Multi SSO"]);
 }

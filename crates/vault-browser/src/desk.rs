@@ -315,10 +315,7 @@ impl Desk {
             match prelisted {
                 Some(items) => Ok(items
                     .iter()
-                    .filter(|item| {
-                        item.kind == ItemKind::Login
-                            && Origin::of_url(&item.url).as_ref() == Some(&pending.origin)
-                    })
+                    .filter(|item| item.matches_origin(&pending.origin))
                     .cloned()
                     .collect()),
                 None => vault.logins_for_origin(&pending.origin),
@@ -627,8 +624,10 @@ impl Desk {
         let into_revision = match into {
             Some(id) => {
                 let found = vault.get(id).map_err(vault_refused)?;
-                let matches_rp = Origin::of_url(&found.item.url).is_some_and(|login_origin| {
-                    passkey::rp_id_allowed(&registering.rp_id, &login_origin)
+                let matches_rp = found.item.all_urls().any(|address| {
+                    Origin::of_url(address).is_some_and(|login_origin| {
+                        passkey::rp_id_allowed(&registering.rp_id, &login_origin)
+                    })
                 });
                 if found.item.kind != ItemKind::Login || found.conflict || !matches_rp {
                     return Err(Refused::NotForThisPage);
@@ -1010,10 +1009,7 @@ impl Desk {
             osm_vault_core::Error::NotFound => Refused::NotForThisPage,
             other => Refused::Vault(other),
         })?;
-        if found.item.kind != ItemKind::Login
-            || found.conflict
-            || Origin::of_url(&found.item.url).as_ref() != Some(&origin)
-        {
+        if found.conflict || !found.item.matches_origin(&origin) {
             return Err(Refused::NotForThisPage);
         }
         let username = found.item.username.clone();
@@ -1136,10 +1132,7 @@ impl Desk {
             osm_vault_core::Error::NotFound => Refused::NotForThisPage,
             other => Refused::Vault(other),
         })?;
-        if found.item.kind != ItemKind::Login
-            || found.conflict
-            || Origin::of_url(&found.item.url).as_ref() != Some(&origin)
-        {
+        if found.conflict || !found.item.matches_origin(&origin) {
             return Err(Refused::NotForThisPage);
         }
         let mut updated = found.item;

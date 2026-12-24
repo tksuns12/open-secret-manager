@@ -133,6 +133,7 @@ const itemUsernameInput = document.getElementById("item-username") as HTMLInputE
 const itemPasswordInput = document.getElementById("item-password") as HTMLInputElement;
 const itemGenPwBtn = document.getElementById("item-gen-pw-btn") as HTMLButtonElement;
 const itemUrlInput = document.getElementById("item-url") as HTMLInputElement;
+const itemExtraUrlsInput = document.getElementById("item-extra-urls") as HTMLTextAreaElement;
 const itemTotpInput = document.getElementById("item-totp") as HTMLInputElement;
 
 const cardHolderInput = document.getElementById("card-holder") as HTMLInputElement;
@@ -593,6 +594,15 @@ function openItemDetail(itemId: string) {
     if (detail.username) appendKvRow(kv, msg("vaultFieldUsername", "Username"), detail.username);
     if (detail.hasPassword) appendKvRow(kv, msg("vaultFieldPassword", "Password"), createSecretControl(detail.id, "password", msg("vaultFieldPassword", "password")));
     if (detail.url) appendKvRow(kv, msg("vaultFieldUrl", "Website"), detail.url);
+    if (detail.extraUrls && detail.extraUrls.length > 0) {
+      const list = document.createElement("div");
+      for (const extraUrl of detail.extraUrls) {
+        const line = document.createElement("div");
+        line.textContent = extraUrl;
+        list.appendChild(line);
+      }
+      appendKvRow(kv, msg("vaultExtraUrlsLabel", "Additional websites"), list);
+    }
 
     if (detail.hasTotp) {
       const totpWrap = document.createElement("div");
@@ -729,6 +739,7 @@ function openItemForm(existing: ItemDetailDto | null) {
   itemPasswordInput.value = "";
   itemPasswordInput.placeholder = existing?.hasPassword ? msg("vaultLeaveBlankKeep", "Leave blank to keep stored secret") : "";
   itemUrlInput.value = existing?.url ?? "";
+  itemExtraUrlsInput.value = (existing?.extraUrls ?? []).join("\n");
   itemTotpInput.value = "";
   itemTotpInput.placeholder = existing?.hasTotp ? msg("vaultLeaveBlankKeep", "Leave blank to keep stored secret") : "";
 
@@ -785,6 +796,9 @@ itemForm.addEventListener("submit", (event) => {
     kind,
     username: kind === "login" ? itemUsernameInput.value.trim() : "",
     url: kind === "login" ? itemUrlInput.value.trim() : "",
+    extraUrls: kind === "login"
+      ? itemExtraUrlsInput.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      : [],
     notes: itemNotesInput.value,
     favorite: itemFavoriteInput.checked,
     tags: itemTagsInput.value.split(",").map((s) => s.trim()).filter(Boolean),

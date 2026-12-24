@@ -46,10 +46,11 @@ pub use kdbx::{
     MAX_KDBX_BYTES, MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,
 };
 pub use model::{
-    normalize_tags, BackupCheck, BackupVerification, DeletedItem, FillCredentials, ForkReport,
-    HistoryVersion, ImportFormat, ImportPreview, ImportWarning, IngressReport, Item, ItemKind,
-    ItemSummary, ItemVersion, PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo,
-    StageOutcome, UnlockSession, VaultItem, MAX_TAGS, MAX_TAG_CHARS,
+    normalize_extra_urls, normalize_tags, BackupCheck, BackupVerification, DeletedItem,
+    FillCredentials, ForkReport, HistoryVersion, ImportFormat, ImportPreview, ImportWarning,
+    IngressReport, Item, ItemKind, ItemSummary, ItemVersion, PassphrasePolicy, PasswordPolicy,
+    QuarantinedRevision, RevisionInfo, StageOutcome, UnlockSession, VaultItem, MAX_EXTRA_URLS,
+    MAX_EXTRA_URL_CHARS, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
@@ -126,6 +127,8 @@ mod import_edge_tests;
 mod ingress_batch_tests;
 #[cfg(test)]
 mod kdbx_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod multi_url_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod passkey_tests;
 #[cfg(test)]

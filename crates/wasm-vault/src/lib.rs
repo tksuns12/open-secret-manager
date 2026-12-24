@@ -22,9 +22,9 @@ use osm_peer_tls::is_valid_relay_ws_url;
 use osm_vault_core::{
     card,
     health::{PasswordHealth, Weakness},
-    identity, normalize_tags, passkey, preview_import, CxfExportOptions, ImportFormat,
-    ImportPreview, Item, ItemKind, Origin, PassphrasePolicy, PasswordPolicy, RecoveryKey,
-    StandaloneVault,
+    identity, normalize_extra_urls, normalize_tags, passkey, preview_import, CxfExportOptions,
+    ImportFormat, ImportPreview, Item, ItemKind, Origin, PassphrasePolicy, PasswordPolicy,
+    RecoveryKey, StandaloneVault, MAX_EXTRA_URLS, MAX_EXTRA_URL_CHARS,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -90,6 +90,8 @@ struct ItemDetailDto {
     kind: ItemKind,
     username: String,
     url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_urls: Vec<String>,
     notes: String,
     favorite: bool,
     tags: Vec<String>,
@@ -173,6 +175,8 @@ struct ItemDraftDto {
     password: Option<String>,
     #[serde(default)]
     url: String,
+    #[serde(default)]
+    extra_urls: Vec<String>,
     #[serde(default)]
     notes: String,
     /// `None` keeps existing TOTP secret on edit; `Some("")` removes it.
@@ -411,6 +415,7 @@ fn item_to_detail(v: osm_vault_core::VaultItem) -> ItemDetailDto {
         kind: item.kind,
         username: item.username.clone(),
         url: item.url.clone(),
+        extra_urls: item.extra_urls.clone(),
         notes: item.notes.clone(),
         favorite: item.favorite,
         tags: item.tags.clone(),
@@ -680,6 +685,29 @@ impl WasmStandaloneVault {
             item.password = pw;
         }
         item.url = draft.url;
+        if draft.extra_urls.len() > MAX_EXTRA_URLS {
+            return Err(JsError::new(&format!(
+                "at most {MAX_EXTRA_URLS} additional URLs are allowed"
+            )));
+        }
+        for candidate in &draft.extra_urls {
+            let trimmed = candidate.trim();
+            if trimmed.chars().count() > MAX_EXTRA_URL_CHARS {
+                return Err(JsError::new(&format!(
+                    "additional URL must be at most {MAX_EXTRA_URL_CHARS} characters"
+                )));
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err(JsError::new(
+                    "additional URL must not contain control characters",
+                ));
+            }
+        }
+        item.extra_urls = if item.kind == ItemKind::Login {
+            normalize_extra_urls(&item.url, draft.extra_urls)
+        } else {
+            Vec::new()
+        };
         item.notes = draft.notes;
         if let Some(totp) = draft.totp_secret {
             let trimmed = totp.trim();

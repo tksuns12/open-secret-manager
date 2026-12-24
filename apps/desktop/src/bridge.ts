@@ -472,11 +472,14 @@ function recordPreviewVersion(entry: VaultEntry, input: EntryInput, previous?: E
   const nextFields = input.customFields !== undefined
     ? [...new Set(input.customFields.map((field) => field.name.trim()).filter(Boolean))].sort()
     : previous?.fields ?? [];
+  const nextExtraUrls = input.kind === "login"
+    ? (input.extraUrls !== undefined ? normalizePreviewExtraUrls(input.url, input.extraUrls) : previous?.extraUrls ?? [])
+    : [];
   const changed = previous ? [
     previous.title !== input.title ? "title" : "",
     previous.username !== input.username ? "username" : "",
     input.password !== undefined ? "password" : "",
-    previous.url !== input.url ? "website" : "",
+    previous.url !== input.url || JSON.stringify(previous.extraUrls ?? []) !== JSON.stringify(nextExtraUrls) ? "website" : "",
     previous.notes !== input.notes ? "notes" : "",
     JSON.stringify(previous.fields) !== JSON.stringify(nextFields) || input.customFields?.some((field) => field.value !== undefined) ? "other fields" : "",
     JSON.stringify(previous.tags) !== JSON.stringify(nextTags) ? "tags" : "",
@@ -576,9 +579,24 @@ function getPreviewAutoBackup(slotId: string): AutoBackupStatus {
   };
 }
 
+function normalizePreviewExtraUrls(primaryUrl: string, extraUrls: string[]): string[] {
+  const seen = new Set<string>();
+  const primary = primaryUrl.trim();
+  if (primary) seen.add(primary);
+  const out: string[] = [];
+  for (const raw of extraUrls) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 function previewDetail(entry: VaultEntry): EntryDetail {
   const details = activePreviewSlot().details;
-  return details.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], sshKey: entry.hasSshKey ? { ...PREVIEW_SSH_KEY } : null, tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
+  return details.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", extraUrls: [...(entry.extraUrls ?? [])], notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], sshKey: entry.hasSshKey ? { ...PREVIEW_SSH_KEY } : null, tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
 }
 
 /** A card's fields after `input`, as the shell would store them, keeping of the number only its last four digits. */
@@ -644,8 +662,11 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
   }
   const attachments = [...keptAttachments, ...addedAttachments];
   if (attachments.length > 16) throw { code: "invalid_item", message: "an item may have at most 16 attachments" };
+  const extraUrls = input.kind === "login"
+    ? (input.extraUrls !== undefined ? normalizePreviewExtraUrls(input.url, input.extraUrls) : [...(previous?.extraUrls ?? [])])
+    : [];
   const detail: EntryDetail = {
-    id, title: input.title, kind: input.kind, username: input.username, url: input.url, notes: input.notes, favorite: input.favorite,
+    id, title: input.title, kind: input.kind, username: input.username, url: input.url, extraUrls, notes: input.notes, favorite: input.favorite,
     hasPassword: input.password !== undefined ? input.password.length > 0 : Boolean(previous?.hasPassword),
     hasTotp: input.totpSecret !== undefined ? input.totpSecret.trim().length > 0 : Boolean(previous?.hasTotp),
     fields,
@@ -658,7 +679,7 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     revision,
   };
   activePreviewSlot().details.set(id, detail);
-  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, hasSshKey: Boolean(detail.sshKey), tags };
+  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, extraUrls: extraUrls.length > 0 ? extraUrls : undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, hasSshKey: Boolean(detail.sshKey), tags };
   recordPreviewVersion(entry, input, previous);
   previewEntries = [entry, ...previewEntries.filter((existing) => existing.id !== id)];
   syncActivePreviewEntries();

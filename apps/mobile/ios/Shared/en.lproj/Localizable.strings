@@ -212,6 +212,9 @@
 "License number" = "License number";
 "Username" = "Username";
 "Website" = "Website";
+"Additional websites" = "Additional websites";
+"Add website" = "Add website";
+"Additional website %@" = "Additional website %@";
 "Passkey for %@" = "Passkey for %@";
 "Remove" = "Remove";
 "Tags" = "Tags";

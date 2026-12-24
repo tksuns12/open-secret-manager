@@ -1022,6 +1022,56 @@ fn repeated_binary_ref_enforces_caps_before_cloning() {
     assert!(big_preview.warnings()[0].message.contains("10 MiB"));
 }
 
+#[test]
+fn kdbx4_import_maps_kp2a_and_additional_urls_to_extra_urls() {
+    let inner_key = [0x33u8; 32];
+    let xml = concat!(
+        "<KeePassFile><Meta/><Root><Group><Name>Root</Name><Entry>",
+        "<String><Key>Title</Key><Value>Corp SSO</Value></String>",
+        "<String><Key>UserName</Key><Value>ada</Value></String>",
+        "<String><Key>URL</Key><Value>https://app.corp.example</Value></String>",
+        "<String><Key>KP2A_URL_1</Key><Value>https://sso.corp.example</Value></String>",
+        "<String><Key>KP2A_URL_2</Key><Value>https://app.corp.example</Value></String>",
+        "<String><Key>Additional URL 2</Key><Value>https://eu.corp.example</Value></String>",
+        "<String><Key>URL_3</Key><Value>https://jp.corp.example</Value></String>",
+        "<String><Key>URL</Key><Value>https://admin.corp.example</Value></String>",
+        "<String><Key>Department</Key><Value>Security</Value></String>",
+        "</Entry></Group></Root></KeePassFile>"
+    );
+    let db = build_kdbx4_sample(
+        "kdbx-multi-url",
+        None,
+        Algorithm::Argon2id,
+        true,
+        true,
+        64 * 1024,
+        1,
+        1,
+        &[],
+        xml,
+        &inner_key,
+    );
+    let preview = preview_kdbx_import(&db, "kdbx-multi-url", None).unwrap();
+    assert_eq!(preview.items().len(), 1);
+    let item = &preview.items()[0];
+    assert_eq!(item.kind, ItemKind::Login);
+    assert_eq!(item.url, "https://app.corp.example");
+    assert_eq!(
+        item.extra_urls,
+        vec![
+            "https://sso.corp.example",
+            "https://eu.corp.example",
+            "https://jp.corp.example",
+            "https://admin.corp.example",
+        ]
+    );
+    assert_eq!(
+        item.custom_fields.get("Department").map(String::as_str),
+        Some("Security")
+    );
+    assert!(!item.custom_fields.contains_key("KP2A_URL_1"));
+}
+
 /// Regenerates the deterministic KDBX fixtures on disk when run explicitly with
 /// `cargo test -p osm-vault-core write_kdbx_fixtures -- --ignored`.
 #[test]

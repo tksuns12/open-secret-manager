@@ -40,8 +40,8 @@ use crate::{
     crypto::{new_uuid_v4, random_array},
     kdbx_xml::{parse_xml, XmlNode},
     model::StagedImportAttachment,
-    normalize_tags, validate_totp_input, Error, ImportPreview, ImportWarning, Item, ItemKind,
-    Result,
+    normalize_extra_urls, normalize_tags, validate_totp_input, Error, ImportPreview, ImportWarning,
+    Item, ItemKind, Result,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1640,6 +1640,7 @@ fn walk_entry(
     let mut username = String::new();
     let mut password = Zeroizing::new(String::new());
     let mut url = String::new();
+    let mut raw_extra_urls: Vec<String> = Vec::new();
     let mut notes = Zeroizing::new(String::new());
     let mut otp_uri: Option<Zeroizing<String>> = None;
     let mut time_otp_secret: Option<Zeroizing<String>> = None;
@@ -1673,7 +1674,16 @@ fn walk_entry(
                     "Title" => title = value.to_string(),
                     "UserName" => username = value.to_string(),
                     "Password" => password = value,
-                    "URL" => url = value.to_string(),
+                    "URL" => {
+                        let candidate = value.trim();
+                        if !candidate.is_empty() {
+                            if url.trim().is_empty() {
+                                url = candidate.to_owned();
+                            } else {
+                                raw_extra_urls.push(candidate.to_owned());
+                            }
+                        }
+                    }
                     "Notes" => notes = value,
                     "otp" => {
                         let trimmed = value.trim();
@@ -1697,6 +1707,9 @@ fn walk_entry(
                         }
                     }
                     "TOTP Settings" => totp_settings = Some(value.trim().to_owned()),
+                    other if is_kdbx_extra_url_key(other) && !value.trim().is_empty() => {
+                        raw_extra_urls.push(value.trim().to_owned());
+                    }
                     other if !other.is_empty() && !value.is_empty() => {
                         custom_fields.insert(other.to_owned(), value.to_string());
                     }
@@ -1871,9 +1884,15 @@ fn walk_entry(
         }
     }
 
+    if url.trim().is_empty() && !raw_extra_urls.is_empty() {
+        url = raw_extra_urls.remove(0);
+    }
+    let extra_urls = normalize_extra_urls(&url, raw_extra_urls);
+
     let has_login_fields = !username.trim().is_empty()
         || !password.is_empty()
         || !url.trim().is_empty()
+        || !extra_urls.is_empty()
         || totp_secret.is_some();
     let has_any_content = has_login_fields
         || !title.trim().is_empty()
@@ -1958,10 +1977,39 @@ fn walk_entry(
         passkeys: Vec::new(),
         attachments: Vec::new(),
         ssh_key: None,
+        extra_urls: if kind == ItemKind::Login {
+            extra_urls
+        } else {
+            Vec::new()
+        },
         unknown_fields: BTreeMap::new(),
     };
     ctx.items.push(item);
     Ok(())
+}
+
+/// Recognizes common KeePass ecosystem additional-URL string field names
+/// (`KP2A_URL`, `KP2A_URL_*`, `Additional URL`, `Additional URL *`,
+/// `URL_<digits>`, `URL <digits>`).
+fn is_kdbx_extra_url_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.eq_ignore_ascii_case("KP2A_URL") || trimmed.eq_ignore_ascii_case("Additional URL") {
+        return true;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("KP2A_URL_") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = upper.strip_prefix("ADDITIONAL URL ") {
+        return !rest.trim().is_empty();
+    }
+    if let Some(rest) = upper
+        .strip_prefix("URL_")
+        .or_else(|| upper.strip_prefix("URL "))
+    {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
 }
 
 fn read_value_node(node: &XmlNode, stream: &mut InnerStreamCipher) -> Result<Zeroizing<String>> {
