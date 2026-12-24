@@ -2,12 +2,33 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { hasNativeBridge } from "./bridge";
-import { KO_MESSAGES, type MessageKey } from "./locales/ko";
+import type { MessageKey } from "./locales/ko";
 
 export type Locale = "en" | "ko";
 export type LocalePreference = "auto" | Locale;
+type MessageCatalog = Record<MessageKey, string>;
 
 export const LOCALE_STORAGE_KEY = "osm.locale";
+
+let koMessages: MessageCatalog | null = null;
+let koLoadPromise: Promise<MessageCatalog> | null = null;
+
+/** Dynamically loads a non-English locale catalog chunk on demand. */
+export function loadLocale(locale: Locale): Promise<void> {
+  if (locale === "en" || koMessages !== null) return Promise.resolve();
+  if (!koLoadPromise) {
+    koLoadPromise = import("./locales/ko")
+      .then((mod) => {
+        koMessages = mod.KO_MESSAGES;
+        return mod.KO_MESSAGES;
+      })
+      .catch((error) => {
+        koLoadPromise = null;
+        throw error;
+      });
+  }
+  return koLoadPromise.then(() => undefined);
+}
 
 export function normalizeLocaleTag(tag: string | null | undefined): Locale | null {
   if (!tag) return null;
@@ -48,7 +69,7 @@ export function resolveLocale(options: {
 }
 
 export function translate(locale: Locale, key: MessageKey, vars?: Record<string, string | number>): string {
-  const template: string = locale === "ko" ? KO_MESSAGES[key] : key;
+  const template: string = locale === "ko" && koMessages ? koMessages[key] : key;
   if (!vars) return template;
   return template.replace(/\{(\w+)\}/g, (_, name: string) => (name in vars ? String(vars[name]) : `{${name}}`));
 }
@@ -81,6 +102,10 @@ if (typeof document !== "undefined") {
   document.documentElement.lang = activeLocale;
 }
 
+export function ensureInitialLocaleLoaded(): Promise<void> {
+  return loadLocale(activeLocale);
+}
+
 export function getActiveLocale(): Locale {
   return activeLocale;
 }
@@ -109,6 +134,7 @@ const I18nContext = createContext<I18nValue>({
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<LocalePreference>(() => readStoredPreference());
+  const [catalogRevision, setCatalogRevision] = useState(() => (koMessages ? 1 : 0));
   const locale = useMemo(() => computeInitialLocale(preference), [preference]);
 
   // Synchronously keep helper functions aligned with the current render.
@@ -116,12 +142,32 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    if (locale === "ko" && koMessages === null) {
+      let active = true;
+      void loadLocale("ko")
+        .then(() => {
+          if (active) setCatalogRevision((n) => n + 1);
+        })
+        .catch(() => {});
+      return () => { active = false; };
+    }
+    return undefined;
   }, [locale]);
 
   const setPreference = (next: LocalePreference) => {
     const resolved = computeInitialLocale(next);
     setActiveLocale(resolved);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = resolved;
+    }
     setPreferenceState(next);
+    if (resolved === "ko" && koMessages === null) {
+      void loadLocale("ko")
+        .then(() => {
+          setCatalogRevision((n) => n + 1);
+        })
+        .catch(() => {});
+    }
     try {
       if (next === "auto") window.localStorage.removeItem(LOCALE_STORAGE_KEY);
       else window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
@@ -135,7 +181,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     preference,
     setPreference,
     t: (key, vars) => translate(locale, key, vars),
-  }), [locale, preference]);
+  }), [locale, preference, catalogRevision]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

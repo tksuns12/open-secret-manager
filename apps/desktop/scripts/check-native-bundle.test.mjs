@@ -67,6 +67,29 @@ test("build:native omits browser preview fixtures and URL query switches from bu
     const previewJs = readBuiltJs(previewOutDir);
     assert.ok(previewJs.includes("preview-conflict-here"), "standard preview build should still include browser preview fixtures");
     assert.ok(nativeJs.length < previewJs.length, `expected native bundle (${nativeJs.length}) to be smaller than preview bundle (${previewJs.length})`);
+
+    // Regression guard (#109): non-English locale catalogs and secondary
+    // workspace panels must stay code-split out of the initial entry chunk.
+    const nativeAssetsDir = path.join(nativeOutDir, "assets");
+    const nativeFiles = readdirSync(nativeAssetsDir).filter((file) => file.endsWith(".js"));
+    const entryFile = nativeFiles.find((file) => file.startsWith("index-"));
+    const koFile = nativeFiles.find((file) => file.startsWith("ko-"));
+    assert.ok(entryFile, `expected entry index-*.js chunk in ${nativeAssetsDir}`);
+    assert.ok(koFile, `expected lazy Korean locale ko-*.js chunk in ${nativeAssetsDir}`);
+    for (const prefix of ["SettingsPanel-", "DevicesPanel-", "TransferPanels-", "VaultAuxPanels-"]) {
+      assert.ok(
+        nativeFiles.some((file) => file.startsWith(prefix)),
+        `expected lazy panel chunk starting with ${prefix} in ${nativeAssetsDir}`,
+      );
+    }
+    const entryJs = readFileSync(path.join(nativeAssetsDir, entryFile), "utf8");
+    const koJs = readFileSync(path.join(nativeAssetsDir, koFile), "utf8");
+    assert.equal(entryJs.includes("이 컴퓨터 설정"), false, "entry chunk must not eagerly bundle the Korean locale catalog");
+    assert.ok(koJs.includes("이 컴퓨터 설정"), "lazy ko-*.js chunk must contain the Korean locale catalog");
+    assert.ok(
+      Buffer.byteLength(entryJs, "utf8") < 400 * 1024,
+      `expected native entry chunk < 400 KiB after code-splitting, got ${Buffer.byteLength(entryJs, "utf8")} bytes`,
+    );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
