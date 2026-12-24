@@ -74,8 +74,8 @@ surface. The project explicitly does **not** intend to:
    `.osmbackup` export and offline verification, opt-in HIBP k-Anonymity check,
    SSH public key display, and opt-in 2-of-2 verified update checks).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
-   initial publication (`#493509`, all 10 validation checks + CLA passed,
-   awaiting moderator merge) and submit updated release manifests (`0.8.0`);
+   initial publication (`#493509`, updated in-place to `0.8.0`, CLA passed,
+   Azure validation pipeline running / awaiting moderator merge);
    reopen F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks
    passed, paused for F-Droid's 3-month active development rule) after
    `2026-12-30` with `0.8.2+`; and expand Linux packaging alongside the shipped
