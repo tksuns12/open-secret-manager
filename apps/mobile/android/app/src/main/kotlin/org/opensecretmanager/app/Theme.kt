@@ -31,10 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.opensecretmanager.vault.ItemKind
 
-// Unified Open Secret Manager warm theme across Desktop, Browser Extension,
-// Android, and iOS: Warm Paper (#FAF7F0) in light mode and Warm Obsidian
-// (#11100E) in dark mode, with Amber (#DDA45B / #7A4E1A) accents tuned for
-// WCAG 2.1 AA contrast. System fonts only: nothing is downloaded or bundled.
+// Unified Open Secret Manager design system across Desktop, Browser Extension,
+// Android, and iOS: Porcelain (#EEEDE9 / #FFFFFF) in light mode and Pure
+// Neutral Graphite (#0E0E10 / #19191C) in dark mode, with Terracotta brand
+// accents tuned for WCAG 2.1 AA (>= 4.5:1) contrast and curated mineral
+// pigment item avatars. System fonts only: nothing is downloaded or bundled.
 
 /** User-chosen theme mode stored locally on this phone. */
 enum class AppThemeMode(val code: String) {
@@ -75,77 +76,77 @@ object AppTheme {
     }
 }
 
-private val Amber = Color(0xFFDDA45B)
-private val AmberDeep = Color(0xFF7A4E1A)
+private val TerracottaLight = Color(0xFFA84426) // >= 5.1:1 on #EEEDE9, >= 5.9:1 with #FFFFFF
+private val TerracottaDark = Color(0xFFED9676) // >= 7.7:1 on #19191C, >= 8.2:1 with #1A0F0A
 
 private val Dark = darkColorScheme(
-    primary = Amber,
-    onPrimary = Color(0xFF17130E),
-    primaryContainer = Color(0xFF33281C),
-    onPrimaryContainer = Color(0xFFF2C683),
-    secondary = Color(0xFFB8AD9C),
-    onSecondary = Color(0xFF17130E),
-    secondaryContainer = Color(0xFF2A261F),
-    onSecondaryContainer = Color(0xFFE6DDCE),
-    tertiary = Color(0xFFE5AD63),
-    onTertiary = Color(0xFF17130E),
-    tertiaryContainer = Color(0xFF281F14),
-    onTertiaryContainer = Color(0xFFF2C683),
-    background = Color(0xFF11100E),
-    onBackground = Color(0xFFF4F0E7),
-    surface = Color(0xFF11100E),
-    onSurface = Color(0xFFF4F0E7),
-    surfaceVariant = Color(0xFF1D1B18),
-    onSurfaceVariant = Color(0xFFB4ACA1),
-    surfaceContainerLowest = Color(0xFF0D0C0A),
-    surfaceContainerLow = Color(0xFF161512),
-    surfaceContainer = Color(0xFF1C1A16),
-    surfaceContainerHigh = Color(0xFF24211C),
-    surfaceContainerHighest = Color(0xFF2B2721),
-    outline = Color(0xFF6F685D),
-    outlineVariant = Color(0xFF312D26),
-    inverseSurface = Color(0xFFEDE5D6),
-    inverseOnSurface = Color(0xFF191612),
-    inversePrimary = AmberDeep,
-    error = Color(0xFFF4B7A2),
-    onError = Color(0xFF26140F),
-    errorContainer = Color(0xFF2D1E1A),
-    onErrorContainer = Color(0xFFF4B7A2),
+    primary = TerracottaDark,
+    onPrimary = Color(0xFF1A0F0A),
+    primaryContainer = Color(0xFF33221C),
+    onPrimaryContainer = Color(0xFFF5B197),
+    secondary = Color(0xFFD2D2D6),
+    onSecondary = Color(0xFF141416),
+    secondaryContainer = Color(0xFF242428),
+    onSecondaryContainer = Color(0xFFF4F4F5),
+    tertiary = Color(0xFFF4CA7C),
+    onTertiary = Color(0xFF1A140A),
+    tertiaryContainer = Color(0xFF251E13),
+    onTertiaryContainer = Color(0xFFF4CA7C),
+    background = Color(0xFF0E0E10),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF0E0E10),
+    onSurface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFF1D1D20),
+    onSurfaceVariant = Color(0xFF9C9CA3),
+    surfaceContainerLowest = Color(0xFF0B0B0D),
+    surfaceContainerLow = Color(0xFF151517),
+    surfaceContainer = Color(0xFF19191C),
+    surfaceContainerHigh = Color(0xFF222226),
+    surfaceContainerHighest = Color(0xFF2A2A2F),
+    outline = Color(0xFF52525A),
+    outlineVariant = Color(0xFF2A2A2E),
+    inverseSurface = Color(0xFFF4F4F5),
+    inverseOnSurface = Color(0xFF161514),
+    inversePrimary = TerracottaLight,
+    error = Color(0xFFFF8E84),
+    onError = Color(0xFF2B100E),
+    errorContainer = Color(0xFF2B1917),
+    onErrorContainer = Color(0xFFFF8E84),
 )
 
 private val Light = lightColorScheme(
-    primary = AmberDeep,
+    primary = TerracottaLight,
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFF5E2C1),
-    onPrimaryContainer = Color(0xFF5E380E),
-    secondary = Color(0xFF544D42),
+    primaryContainer = Color(0xFFF7E6DF),
+    onPrimaryContainer = Color(0xFF8C351A),
+    secondary = Color(0xFF383735),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFEFE8D8),
-    onSecondaryContainer = Color(0xFF2B2418),
-    tertiary = Color(0xFF7A4B15),
+    secondaryContainer = Color(0xFFEAE9E5),
+    onSecondaryContainer = Color(0xFF161514),
+    tertiary = Color(0xFF754406),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFF6E7CE),
-    onTertiaryContainer = Color(0xFF663D0F),
-    background = Color(0xFFFAF7F0),
-    onBackground = Color(0xFF191612),
-    surface = Color(0xFFFAF7F0),
-    onSurface = Color(0xFF191612),
-    surfaceVariant = Color(0xFFEFE8D8),
-    onSurfaceVariant = Color(0xFF544D42),
+    tertiaryContainer = Color(0xFFFEF4DE),
+    onTertiaryContainer = Color(0xFF754406),
+    background = Color(0xFFEEEDE9),
+    onBackground = Color(0xFF161514),
+    surface = Color(0xFFEEEDE9),
+    onSurface = Color(0xFF161514),
+    surfaceVariant = Color(0xFFF3F2EF),
+    onSurfaceVariant = Color(0xFF5E5D59),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF6F1E6),
+    surfaceContainerLow = Color(0xFFFAFAF9),
     surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFEFE8D8),
-    surfaceContainerHighest = Color(0xFFE5DDCB),
-    outline = Color(0xFF8C8478),
-    outlineVariant = Color(0xFFDBD1BE),
-    inverseSurface = Color(0xFF241E17),
-    inverseOnSurface = Color(0xFFFAF5EC),
-    inversePrimary = Amber,
-    error = Color(0xFF8C2314),
+    surfaceContainerHigh = Color(0xFFF3F2EF),
+    surfaceContainerHighest = Color(0xFFEAE9E5),
+    outline = Color(0xFF8B8A84),
+    outlineVariant = Color(0xFFE5E4E0),
+    inverseSurface = Color(0xFF222220),
+    inverseOnSurface = Color(0xFFFAFAF9),
+    inversePrimary = TerracottaDark,
+    error = Color(0xFF8F2214),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFAE5E0),
-    onErrorContainer = Color(0xFF8C2314),
+    errorContainer = Color(0xFFFBE9E5),
+    onErrorContainer = Color(0xFF8F2214),
 )
 
 private val Type = Typography().let { base ->
@@ -154,29 +155,32 @@ private val Type = Typography().let { base ->
         displaySmall = base.displaySmall.tight(FontWeight.Bold, -0.5),
         headlineMedium = base.headlineMedium.tight(FontWeight.Bold, -0.4),
         headlineSmall = base.headlineSmall.tight(FontWeight.Bold, -0.3),
-        titleLarge = base.titleLarge.tight(FontWeight.Bold, -0.2),
-        titleMedium = base.titleMedium.tight(FontWeight.SemiBold),
+        titleLarge = base.titleLarge.tight(FontWeight.Bold, -0.25),
+        titleMedium = base.titleMedium.tight(FontWeight.SemiBold, -0.1),
         titleSmall = base.titleSmall.tight(FontWeight.SemiBold),
         bodyLarge = base.bodyLarge,
         bodyMedium = base.bodyMedium,
         bodySmall = base.bodySmall,
         labelLarge = base.labelLarge.tight(FontWeight.SemiBold),
-        labelMedium = base.labelMedium.tight(FontWeight.SemiBold, 0.4),
-        labelSmall = base.labelSmall.tight(FontWeight.SemiBold, 0.8),
+        labelMedium = base.labelMedium.tight(FontWeight.SemiBold),
+        labelSmall = base.labelSmall.tight(FontWeight.SemiBold),
     )
 }
 
 private val Round = Shapes(
-    extraSmall = RoundedCornerShape(12.dp), // text fields
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(22.dp),
 )
 
-/** What the theme adds to Material's own: item-kind palettes, warm status accents, and mono face. */
+/** What the theme adds to Material's own: mineral avatar pigments, semantic status accents, and mono face. */
 @Immutable
 class OsmExtras(
+    val dark: Boolean,
+    val cta: Color,
+    val onCta: Color,
     val login: Color,
     val loginTint: Color,
     val note: Color,
@@ -185,30 +189,64 @@ class OsmExtras(
     val cardTint: Color,
     val identity: Color,
     val identityTint: Color,
+    val avatarRing: Color,
+    val favorite: Color,
+    val attentionBadge: Color,
+    val onAttentionBadge: Color,
     val good: Color,
     val warnBorder: Color,
     val errorBorder: Color,
     val mono: FontFamily = FontFamily.Monospace,
 )
 
+private val DarkMineralPigments = listOf(
+    Color(0xFF2A223D) to Color(0xFFC7B8F0), // violet
+    Color(0xFF33221C) to Color(0xFFF0A486), // clay
+    Color(0xFF1D293B) to Color(0xFF9EC5EF), // cobalt
+    Color(0xFF1C2C24) to Color(0xFF96D4B3), // forest
+    Color(0xFF232732) to Color(0xFFB8C7E0), // slate
+    Color(0xFF1A2C2C) to Color(0xFF8AD3CF), // teal
+)
+
+private val LightMineralPigments = listOf(
+    Color(0xFFEFEAF8) to Color(0xFF523B8C), // violet
+    Color(0xFFF7EAE4) to Color(0xFF94391C), // clay
+    Color(0xFFE7EFF9) to Color(0xFF1D4D82), // cobalt
+    Color(0xFFE6F2EB) to Color(0xFF1B5C3B), // forest
+    Color(0xFFEBEDF2) to Color(0xFF2F3B52), // slate
+    Color(0xFFE5F2F1) to Color(0xFF175C58), // teal
+)
+
 private val DarkExtras = OsmExtras(
-    login = Color(0xFFE6B46E), loginTint = Color(0xFF342A1E),
-    note = Color(0xFF9CC2B6), noteTint = Color(0xFF222C29),
-    card = Color(0xFF9CC5E3), cardTint = Color(0xFF1D2B36),
-    identity = Color(0xFFC1B3DE), identityTint = Color(0xFF29233B),
-    good = Color(0xFF86B768),
-    warnBorder = Color(0xFF694B2D),
-    errorBorder = Color(0xFF6C3D32),
+    dark = true,
+    cta = Color(0xFFB44B2C), onCta = Color(0xFFFFFFFF), // fired terracotta CTA (>= 5.2:1 with white)
+    login = Color(0xFFF0A486), loginTint = Color(0xFF33221C),
+    note = Color(0xFF96D4B3), noteTint = Color(0xFF1C2C24),
+    card = Color(0xFF9EC5EF), cardTint = Color(0xFF1D293B),
+    identity = Color(0xFFC7B8F0), identityTint = Color(0xFF2A223D),
+    avatarRing = Color(0x14FFFFFF),
+    favorite = Color(0xFFE8B84B),
+    attentionBadge = Color(0xFFE0A43B),
+    onAttentionBadge = Color(0xFF141414),
+    good = Color(0xFF51C878),
+    warnBorder = Color(0xFF5A4421),
+    errorBorder = Color(0xFF8F423B),
 )
 
 private val LightExtras = OsmExtras(
-    login = Color(0xFF6B4111), loginTint = Color(0xFFF5E2C1),
-    note = Color(0xFF224F42), noteTint = Color(0xFFDCEBE4),
-    card = Color(0xFF1D496B), cardTint = Color(0xFFDBEAF5),
-    identity = Color(0xFF4B3878), identityTint = Color(0xFFE7DFF5),
-    good = Color(0xFF267847),
-    warnBorder = Color(0xFFD4B07C),
-    errorBorder = Color(0xFFDFA497),
+    dark = false,
+    cta = Color(0xFFA84426), onCta = Color(0xFFFFFFFF), // deep terracotta CTA (>= 5.9:1 with white)
+    login = Color(0xFF94391C), loginTint = Color(0xFFF7EAE4),
+    note = Color(0xFF1B5C3B), noteTint = Color(0xFFE6F2EB),
+    card = Color(0xFF1D4D82), cardTint = Color(0xFFE7EFF9),
+    identity = Color(0xFF523B8C), identityTint = Color(0xFFEFEAF8),
+    avatarRing = Color(0x0F000000),
+    favorite = Color(0xFF946200),
+    attentionBadge = Color(0xFFA36200),
+    onAttentionBadge = Color(0xFFFFFFFF),
+    good = Color(0xFF20884E),
+    warnBorder = Color(0xFFE4C17A),
+    errorBorder = Color(0xFFE4ACA1),
 )
 
 val LocalOsm = staticCompositionLocalOf { DarkExtras }
@@ -225,6 +263,26 @@ fun kindColors(kind: ItemKind): Pair<Color, Color> {
         ItemKind.SECURE_NOTE -> osm.noteTint to osm.note
         ItemKind.CARD -> osm.cardTint to osm.card
         ItemKind.IDENTITY -> osm.identityTint to osm.identity
+    }
+}
+
+/** Deterministic curated mineral pigment (tint to ink) matching Desktop and iOS. */
+@Composable
+fun avatarColors(title: String, kind: ItemKind): Pair<Color, Color> {
+    val osm = MaterialTheme.osm
+    return when (kind) {
+        ItemKind.SECURE_NOTE -> osm.noteTint to osm.note
+        ItemKind.CARD -> osm.cardTint to osm.card
+        ItemKind.IDENTITY -> osm.identityTint to osm.identity
+        ItemKind.LOGIN -> {
+            val key = title.trim().lowercase()
+            var hash = 5381
+            for (ch in key) {
+                hash = hash * 31 + ch.code
+            }
+            val palette = if (osm.dark) DarkMineralPigments else LightMineralPigments
+            palette[(hash.toUInt() % palette.size.toUInt()).toInt()]
+        }
     }
 }
 

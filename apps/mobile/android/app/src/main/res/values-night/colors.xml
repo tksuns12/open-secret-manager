@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The same, as Material's dark scheme. -->
-    <color name="autofill_background">#FF2B2930</color>
-    <color name="autofill_text">#FFE6E1E5</color>
-    <color name="autofill_secondary">#FFCAC4D0</color>
+    <!-- The same, matching Neutral Graphite dark theme. -->
+    <color name="autofill_background">#FF1D1D20</color>
+    <color name="autofill_text">#FFF4F4F5</color>
+    <color name="autofill_secondary">#FF9C9CA3</color>
 </resources>

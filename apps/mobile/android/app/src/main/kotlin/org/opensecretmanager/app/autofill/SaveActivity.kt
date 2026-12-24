@@ -5,6 +5,8 @@ package org.opensecretmanager.app.autofill
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
+import org.opensecretmanager.app.OsmButton
+import org.opensecretmanager.app.OsmOutlinedButton
 import org.opensecretmanager.app.OsmTheme
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.horizontalScroll
@@ -18,12 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -225,7 +225,7 @@ internal fun SaveChoices(
                 modifier = Modifier.testTag("already-saved"),
             )
             if (multiVault) VaultBadge(already.vaultName, already.badgeColor)
-            Button(onClick = { onSaved(null) }, modifier = Modifier.testTag("done")) { Text(tr("Done")) }
+            OsmButton(onClick = { onSaved(null) }, modifier = Modifier.testTag("done")) { Text(tr("Done")) }
             return@Column
         }
         if (shown.isNotEmpty()) {
@@ -233,7 +233,7 @@ internal fun SaveChoices(
             Text(if (made) tr("A new password for a login") else tr("Update a login"), style = MaterialTheme.typography.titleMedium)
             shown.forEach { entry ->
                 val candidate = entry.candidate
-                OutlinedButton(
+                OsmOutlinedButton(
                     onClick = {
                         session.updateSavedInSlot(entry.slotId, requester.asked(), candidate, username, password) { saved ->
                             if (saved) onSaved(trText("Password updated in {title}", "title" to candidate.title)) else reads++
@@ -287,7 +287,7 @@ internal fun SaveChoices(
             },
             style = MaterialTheme.typography.bodySmall,
         )
-        Button(
+        OsmButton(
             onClick = {
                 session.saveNewInSlot(targetSlotId, requester.asked(), title, username, password) {
                     onSaved(

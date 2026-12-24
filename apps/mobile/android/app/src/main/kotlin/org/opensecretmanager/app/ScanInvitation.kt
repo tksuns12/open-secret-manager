@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -130,7 +129,7 @@ private fun ScanQrCode(
                 modifier = Modifier.testTag(invalidTag),
             )
         }
-        OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("scan-cancel")) { Text(tr("Cancel")) }
+        OsmOutlinedButton(onClick = onCancel, modifier = Modifier.testTag("scan-cancel")) { Text(tr("Cancel")) }
     }
     DisposableEffect(lifecycleOwner) {
         val main = ContextCompat.getMainExecutor(context)

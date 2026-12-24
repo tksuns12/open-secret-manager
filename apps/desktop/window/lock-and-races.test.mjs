@@ -381,7 +381,7 @@ describe("Issue #102 lock-cleanup and multi-vault async race regressions", () =>
 
     // Open inline item editor so `editor` draft state is populated behind Settings too.
     await page.getByRole("button", { name: /Edit/ }).click();
-    await page.getByText("EDIT ITEM").waitFor();
+    await page.locator(".inline-editor").waitFor();
 
     // Open Settings -> Check for updates -> Download verified installer.
     await page.getByRole("button", { name: "Settings" }).click();
@@ -419,7 +419,7 @@ describe("Issue #102 lock-cleanup and multi-vault async race regressions", () =>
     assert.equal((await page.content()).includes("Personal routing notes"), false);
     assert.equal(await page.getByRole("button", { name: "Lock all" }).isVisible(), false);
     // All 4 vault slots now show Locked icons instead of stale item counts.
-    assert.equal(await switcher.locator(".vault-slot-row .vault-slot-meta svg").count(), 4);
+    assert.equal(await switcher.locator(".vault-slot-wrap .vault-slot-meta svg").count(), 4);
 
     // Re-opening Settings shows locked prompts and zero stale breach results.
     await page.getByRole("button", { name: "Settings" }).click();
@@ -431,7 +431,7 @@ describe("Issue #102 lock-cleanup and multi-vault async race regressions", () =>
     await page.getByLabel("Vault password").fill("personal-pass");
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await page.locator(".entry-row", { hasText: "Personal Bank" }).waitFor();
-    assert.equal(await page.getByText("EDIT ITEM").count(), 0);
+    assert.equal(await page.locator(".inline-editor").count(), 0);
     assert.equal(await page.locator(".attention-note", { hasText: /4,821/ }).count(), 0);
 
     assert.deepEqual(errors, []);
@@ -452,7 +452,7 @@ describe("Issue #102 lock-cleanup and multi-vault async race regressions", () =>
     await page.getByText("Could not open the verified installer").waitFor();
     await page.getByText("Unlock the vault to check for breached passwords.").waitFor();
     assert.equal(await page.getByRole("button", { name: "Lock all" }).isVisible(), false);
-    assert.equal(await page.locator(".vault-switcher .vault-slot-row .vault-slot-meta svg").count(), 4);
+    assert.equal(await page.locator(".vault-switcher .vault-slot-wrap .vault-slot-meta svg").count(), 4);
 
     // Closing Settings lands on the locked screen with zero leaked entries.
     await page.getByRole("button", { name: "Close" }).click();

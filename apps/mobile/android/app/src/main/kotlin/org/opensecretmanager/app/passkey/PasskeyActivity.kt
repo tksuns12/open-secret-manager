@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import org.opensecretmanager.app.OsmButton
 import org.opensecretmanager.app.OsmTheme
 import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.trText
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -568,7 +568,7 @@ private fun VerifyPasswordScreen(
                 modifier = Modifier.fillMaxWidth().testTag("verify-password"),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
+                OsmButton(
                     onClick = {
                         val typed = password
                         password = ""
@@ -631,7 +631,7 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
                 Asker(asked.asker.requester)
                 AppWarning(asked.asker, found.rpId, tr("to sign in to {rpId} with a passkey", "rpId" to found.rpId))
                 Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { activity.signIn(asked, allowOnSuccess = true) }, modifier = Modifier.testTag("allow-passkey")) {
+                    OsmButton(onClick = { activity.signIn(asked, allowOnSuccess = true) }, modifier = Modifier.testTag("allow-passkey")) {
                         Text(tr("Sign in"))
                     }
                 }
@@ -737,7 +737,7 @@ private fun SaveChoice(
             Choice(tr("Add to {title}", "title" to login.title), login.username, into == login.id, "save-into:${login.title}") { into = login.id }
         }
         Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { activity.create(create, creation, into, targetSlotId) }, modifier = Modifier.testTag("save-passkey")) { Text(tr("Save")) }
+            OsmButton(onClick = { activity.create(create, creation, into, targetSlotId) }, modifier = Modifier.testTag("save-passkey")) { Text(tr("Save")) }
         }
     }
 }

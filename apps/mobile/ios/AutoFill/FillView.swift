@@ -720,8 +720,8 @@ private struct FillSlotStrip: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .foregroundStyle(isSelected ? OSM.accent : .primary)
-                        .background(isSelected ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
-                        .overlay(Capsule().stroke(isSelected ? OSM.accent : OSM.hairline, lineWidth: 1))
+                        .background(isSelected ? OSM.accent.opacity(0.14) : OSM.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(isSelected ? OSM.accent : OSM.hairline, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("autofill-slot:\(slot.slotId)")
@@ -753,8 +753,8 @@ private struct FillTargetVaultPicker: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .foregroundStyle(selected ? OSM.accent : .primary)
-                                .background(selected ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
-                                .overlay(Capsule().stroke(selected ? OSM.accent : OSM.hairline, lineWidth: 1))
+                                .background(selected ? OSM.accent.opacity(0.14) : OSM.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(selected ? OSM.accent : OSM.hairline, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("save-vault:\(slot.slotId)")
