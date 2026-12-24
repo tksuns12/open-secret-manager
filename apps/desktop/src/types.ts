@@ -561,6 +561,15 @@ export type PendingChange = {
 /** An invitation as a QR code: the side of its square in modules, its light border included, and SVG path data filling the dark ones. */
 export type InviteQr = { side: number; path: string };
 
+/** Ephemeral, memory-only Emergency Recovery Kit payload derived from the active unconfirmed recovery key. */
+export type RecoveryKitData = {
+  vaultName: string;
+  vaultIdPrefix: string;
+  createdDate: string;
+  recoveryKey: string;
+  qr: InviteQr;
+};
+
 /** The vault's devices as its committed membership records them. */
 export type DevicesInfo = {
   setup: "none" | "unmanaged" | "paired-before" | "joining" | "ready" | "removed" | "keystore_unavailable" | "keystore_lost" | "control_missing";
@@ -885,6 +894,8 @@ export type DesktopBridge = {
   recoveryStatus: () => Promise<boolean>;
   /** The recovery key of a vault made on this device that the owner has not confirmed storing; needs the vault unlocked. */
   pendingRecoveryKey: () => Promise<string | null>;
+  /** Ephemeral, memory-only printable Emergency Recovery Kit payload (QR SVG + vault metadata) for the unconfirmed recovery key. */
+  recoveryKitData: () => Promise<RecoveryKitData | null>;
   /** The owner stored the recovery key; the vault stops keeping it. */
   confirmRecoveryKey: () => Promise<void>;
   /** Whether the last unlock found records taken out of the vault's file, which the owner has not yet confirmed seeing. */

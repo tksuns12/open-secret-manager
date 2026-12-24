@@ -655,3 +655,73 @@ fn restore_and_recover_preserve_encrypted_file_attachments() {
         network::shutdown(&new).await;
     });
 }
+
+#[test]
+fn emergency_recovery_kit_data_is_memory_only_matches_qr_and_clears_after_confirm_or_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = shell(dir.path());
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(async move {
+        let created_key = crate::create_vault(PASSWORD.into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+        let files_before: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+
+        // Memory-only Emergency Recovery Kit payload derived from the active pending recovery key.
+        let kit = crate::recovery_kit_data(handle.state())
+            .await
+            .unwrap()
+            .expect("pending recovery key produces recovery kit");
+        assert_eq!(kit.recovery_key, created_key);
+        assert_eq!(kit.vault_name, osm_vault_core::DEFAULT_VAULT_NAME);
+        assert_eq!(kit.vault_id_prefix.len(), 16);
+        assert!(kit.vault_id_prefix.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(kit.created_date.len(), 10);
+        assert!(kit.qr.side >= 29);
+        assert!(!kit.qr.path.is_empty());
+
+        // QR SVG payload matches qrcodegen output for the exact recovery key.
+        let expected_qr = crate::qr::qr_of(&created_key).unwrap();
+        assert_eq!(kit.qr.side, expected_qr.side);
+        assert_eq!(kit.qr.path, expected_qr.path);
+
+        // Zero files created on disk during kit generation.
+        let files_after: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files_before, files_after);
+
+        // Locking fails closed.
+        crate::lock_vault(handle.state(), handle.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            code(crate::recovery_kit_data(handle.state()).await),
+            "locked"
+        );
+
+        // Unlocking makes the unconfirmed kit available again until confirmed.
+        crate::unlock_vault(PASSWORD.into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+        let kit_again = crate::recovery_kit_data(handle.state())
+            .await
+            .unwrap()
+            .expect("still available until confirmed");
+        assert_eq!(kit_again.recovery_key, created_key);
+
+        // Confirming wipes it immediately so recovery_kit_data returns None.
+        crate::confirm_recovery_key(handle.state()).await.unwrap();
+        assert!(crate::recovery_kit_data(handle.state())
+            .await
+            .unwrap()
+            .is_none());
+
+        network::shutdown(&handle).await;
+    });
+}

@@ -956,7 +956,23 @@ const previewBridge: DesktopBridge = {
   },
   /** The preview shows a sample, until confirmed, with `?recovery-key`: not a key of any vault. */
   async pendingRecoveryKey() {
-    return previewAsks("recovery-key") && !previewRecoveryConfirmed ? "OSM-RK1-PREVIEW-SAMPLE-NOT-A-REAL-KEY" : null;
+    if (!previewAsks("recovery-key") || previewRecoveryConfirmed) return null;
+    if (previewSlots.length > 1 && activePreviewSlot().slotId !== "default") return null;
+    return "OSM-RK1-PREVIEW-SAMPLE-NOT-A-REAL-KEY";
+  },
+  async recoveryKitData() {
+    const key = await this.pendingRecoveryKey();
+    if (!key) return null;
+    return {
+      vaultName: activePreviewSlot().name,
+      vaultIdPrefix: "a7c3e91b40d28f61",
+      createdDate: "2026-12-24",
+      recoveryKey: key,
+      qr: {
+        side: 37,
+        path: "M4 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM4 10h7v1h-7zM26 4h7v1h-7zM26 5h1v1h-1zM32 5h1v1h-1zM26 6h1v1h-1zM28 6h3v1h-3zM32 6h1v1h-1zM26 7h1v1h-1zM28 7h3v1h-3zM32 7h1v1h-1zM26 8h1v1h-1zM28 8h3v1h-3zM32 8h1v1h-1zM26 9h1v1h-1zM32 9h1v1h-1zM26 10h7v1h-7zM4 26h7v1h-7zM4 27h1v1h-1zM10 27h1v1h-1zM4 28h1v1h-1zM6 28h3v1h-3zM10 28h1v1h-1zM4 29h1v1h-1zM6 29h3v1h-3zM10 29h1v1h-1zM4 30h1v1h-1zM6 30h3v1h-3zM10 30h1v1h-1zM4 31h1v1h-1zM10 31h1v1h-1zM4 32h7v1h-7zM14 14h9v1h-9zM14 18h5v1h-5zM20 22h7v1h-7z",
+      },
+    };
   },
   async confirmRecoveryKey() {
     previewRecoveryConfirmed = true;
