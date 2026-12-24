@@ -212,6 +212,9 @@
 "License number" = "운전면허 번호";
 "Username" = "사용자 이름";
 "Website" = "웹사이트";
+"Additional websites" = "추가 웹사이트";
+"Add website" = "웹사이트 추가";
+"Additional website %@" = "추가 웹사이트 %@";
 "Passkey for %@" = "%@ 패스키";
 "Remove" = "제거";
 "Tags" = "태그";

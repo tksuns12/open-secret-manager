@@ -1346,12 +1346,8 @@ fn proton_pass_json_import_maps_all_item_types_and_preserves_vault_tags() {
         Some("ada@example.test")
     );
     assert_eq!(
-        gh.custom_fields.get("URL 2").map(String::as_str),
-        Some("https://gist.github.com")
-    );
-    assert_eq!(
-        gh.custom_fields.get("URL 3").map(String::as_str),
-        Some("https://api.github.com")
+        gh.extra_urls,
+        vec!["https://gist.github.com", "https://api.github.com"]
     );
     assert_eq!(
         gh.custom_fields.get("Recovery PIN").map(String::as_str),
@@ -1512,8 +1508,10 @@ future-secret-type,Skipped,,,,,pw,note,,1,2,Personal\n";
     assert_eq!(gh.password, " p@ss ");
     assert_eq!(gh.url, "https://github.com");
     assert_eq!(gh.custom_fields["Email"], "ada@example.test");
-    assert_eq!(gh.custom_fields["URL 2"], "https://gist.github.com");
-    assert_eq!(gh.custom_fields["URL 3"], "https://api.github.com");
+    assert_eq!(
+        gh.extra_urls,
+        vec!["https://gist.github.com", "https://api.github.com"]
+    );
     assert_eq!(gh.tags, ["Personal"]);
     assert_eq!(
         totp_code(gh.totp_secret.as_deref().unwrap(), 59).unwrap(),

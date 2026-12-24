@@ -1577,3 +1577,51 @@ async fn save_request_saves_new_and_updates_existing_without_cross_origin_leak()
         refusal("save-rej-3", Refusal::UnsupportedMessage)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_with_extra_urls_matches_exact_extra_origin_only() {
+    let session = Session::start(Config::default());
+    let mut item = login("Corp SSO", "https://app.corp.example");
+    item.extra_urls = vec![
+        "https://sso.corp.example/login".into(),
+        "https://*.corp.example".into(),
+    ];
+    let item_id = item.id.clone();
+    let vault = vault_with(session.dir.path(), &[item]);
+    let unlock = vault.unlock_session().unwrap();
+    let listed = vault.list().unwrap();
+
+    // Extra exact HTTPS origin is offered and approved.
+    let sso_req = fill("extra-origin-ok", "https://sso.corp.example");
+    let mut client = Client::bring(&session, &sso_req).await;
+    assert_eq!(client.next().await, waiting("extra-origin-ok"));
+    let choices = session
+        .desk
+        .choices_with_listed(Some(&vault), Some(&listed))
+        .unwrap()
+        .unwrap();
+    assert_eq!(choices.logins.len(), 1);
+    assert_eq!(choices.logins[0].id, item_id);
+    session
+        .desk
+        .approve("extra-origin-ok", &item_id, unlock, &vault)
+        .unwrap();
+    assert!(matches!(client.next().await, Some(Response::FillReply(_))));
+
+    // Parent origin is NOT offered and direct approval is refused.
+    let parent_req = fill("extra-origin-reject", "https://corp.example");
+    let mut client2 = Client::bring(&session, &parent_req).await;
+    assert_eq!(client2.next().await, waiting("extra-origin-reject"));
+    let choices2 = session
+        .desk
+        .choices_with_listed(Some(&vault), Some(&listed))
+        .unwrap()
+        .unwrap();
+    assert!(choices2.logins.is_empty());
+    assert!(matches!(
+        session
+            .desk
+            .approve("extra-origin-reject", &item_id, unlock, &vault),
+        Err(Refused::NotForThisPage)
+    ));
+}

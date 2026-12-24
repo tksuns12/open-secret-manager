@@ -869,23 +869,27 @@ fn not_offered(
     };
     items
         .iter()
-        .filter(|item| item.kind == ItemKind::Login)
+        .filter(|item| item.kind == ItemKind::Login && !item.matches_origin(&origin))
         .filter_map(|item| {
-            let address = item.url.trim();
-            let (rest, reason) = match address.strip_prefix("http://") {
-                Some(rest) => (rest, "not_https"),
-                None if !address.is_empty() && !address.contains("://") => (address, "no_scheme"),
-                None => return None,
-            };
-            (Origin::of_url(&format!("https://{rest}")).as_ref() == Some(&origin)).then(|| {
-                NotOffered {
-                    title: item.title.clone(),
-                    url: item.url.clone(),
-                    reason,
-                    slot_id: meta.slot_id.clone(),
-                    vault_name: meta.name.clone(),
-                    vault_color: meta.badge_color.clone(),
-                }
+            item.all_urls().find_map(|raw| {
+                let address = raw.trim();
+                let (rest, reason) = match address.strip_prefix("http://") {
+                    Some(rest) => (rest, "not_https"),
+                    None if !address.is_empty() && !address.contains("://") => {
+                        (address, "no_scheme")
+                    }
+                    None => return None,
+                };
+                (Origin::of_url(&format!("https://{rest}")).as_ref() == Some(&origin)).then(|| {
+                    NotOffered {
+                        title: item.title.clone(),
+                        url: raw.to_owned(),
+                        reason,
+                        slot_id: meta.slot_id.clone(),
+                        vault_name: meta.name.clone(),
+                        vault_color: meta.badge_color.clone(),
+                    }
+                })
             })
         })
         .collect()
@@ -910,7 +914,9 @@ fn other_logins(
         .filter(|item| item.kind == ItemKind::Login && !offered_ids.contains(item.id.as_str()))
         .map(|item| {
             let same_site = page_site.as_ref().is_some_and(|site| {
-                osm_vault_core::health::registrable_site(&item.url).as_ref() == Some(site)
+                item.all_urls().any(|address| {
+                    osm_vault_core::health::registrable_site(address).as_ref() == Some(site)
+                })
             });
             OtherLogin {
                 id: item.id.clone(),
@@ -1879,6 +1885,67 @@ mod tests {
             assert_eq!(known.profiles, firefox.profiles);
             assert_eq!(known.hosts, firefox.hosts);
         }
+    }
+
+    #[test]
+    fn not_offered_and_other_logins_inspect_extra_urls() {
+        let meta = osm_vault_core::VaultSlotMeta {
+            slot_id: "default".into(),
+            name: "Personal".into(),
+            badge_color: "cobalt".into(),
+            order: 0,
+            created_at: 0,
+        };
+        let item = osm_vault_core::ItemSummary {
+            id: "item-1".into(),
+            title: "Corp SSO".into(),
+            kind: ItemKind::Login,
+            username: "ada".into(),
+            url: "https://app.corp.example".into(),
+            extra_urls: vec![
+                "https://sso.partner.example".into(),
+                "http://legacy.corp.example".into(),
+            ],
+            favorite: false,
+            tags: Vec::new(),
+            revision: "rev-1".into(),
+            conflict: false,
+            card_ending: None,
+            brand: None,
+            passkeys: 0,
+            attachments: 0,
+            has_ssh_key: false,
+            has_totp: false,
+        };
+
+        // An HTTP extra URL triggers a not_offered hint on its HTTPS page.
+        let hints = not_offered(
+            std::slice::from_ref(&item),
+            "https://legacy.corp.example",
+            &meta,
+        );
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].reason, "not_https");
+        assert_eq!(hints[0].url, "http://legacy.corp.example");
+
+        // When an item already matches exact origin via extra_urls, no not_offered hint is emitted.
+        assert!(not_offered(
+            std::slice::from_ref(&item),
+            "https://sso.partner.example",
+            &meta
+        )
+        .is_empty());
+
+        // Same-site ranking recognizes registrable domain match via extra_urls.
+        let others = other_logins(
+            std::slice::from_ref(&item),
+            "https://admin.partner.example",
+            &[],
+            &meta,
+            "sess",
+        );
+        assert_eq!(others.len(), 1);
+        assert!(others[0].same_site);
     }
 
     /// A browser's way to the host on Windows is a registry value, under a

@@ -153,7 +153,7 @@ struct CxfLinkedItem {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CxfScope<'a> {
-    urls: [&'a str; 1],
+    urls: Vec<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -648,10 +648,18 @@ pub fn export_fido_cxf_bytes(
             });
         }
 
-        let scope =
-            (item.kind == ItemKind::Login && !item.url.trim().is_empty()).then_some(CxfScope {
-                urls: [item.url.as_str()],
-            });
+        let scope = if item.kind == ItemKind::Login {
+            let mut urls: Vec<&str> = Vec::new();
+            for candidate in item.all_urls() {
+                let trimmed = candidate.trim();
+                if !trimmed.is_empty() && !urls.contains(&trimmed) {
+                    urls.push(trimmed);
+                }
+            }
+            (!urls.is_empty()).then_some(CxfScope { urls })
+        } else {
+            None
+        };
 
         let mut item_tags: Vec<&str> = Vec::new();
         let mut seen_item_tags: BTreeSet<String> = BTreeSet::new();

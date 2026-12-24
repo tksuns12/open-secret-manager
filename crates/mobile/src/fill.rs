@@ -219,7 +219,7 @@ pub(crate) fn offer(
         Asker::Page(origins) => (
             listed
                 .into_iter()
-                .filter(|item| Asker::page_has(&origins, &item.url))
+                .filter(|item| item.all_urls().any(|u| Asker::page_has(&origins, u)))
                 .collect(),
             Vec::new(),
         ),
@@ -227,7 +227,9 @@ pub(crate) fn offer(
             let chosen = choices.chosen(vault, &key);
             listed
                 .into_iter()
-                .filter(|item| chosen.contains(&item.id) || covered(&domains, &item.url))
+                .filter(|item| {
+                    chosen.contains(&item.id) || item.all_urls().any(|u| covered(&domains, u))
+                })
                 .partition(|item| chosen.contains(&item.id))
         }
         Asker::Unnamed => (Vec::new(), Vec::new()),
@@ -267,7 +269,7 @@ pub(crate) fn fill(
     }
     let remember = match &asker {
         Asker::Page(origins) => {
-            if !Asker::page_has(origins, &item.url) {
+            if !item.all_urls().any(|u| Asker::page_has(origins, u)) {
                 return Err(MobileError::NotForThisPage);
             }
             None
@@ -406,7 +408,7 @@ fn takes_save(
     username: &str,
 ) -> bool {
     let for_requester = match asker {
-        Asker::Page(origins) => Asker::page_has(origins, &item.url),
+        Asker::Page(origins) => item.all_urls().any(|u| Asker::page_has(origins, u)),
         Asker::App { key, .. } => choices.chosen(vault, key).contains(&item.id),
         Asker::Unnamed => false,
     };
@@ -431,7 +433,7 @@ pub(crate) fn save_candidates(
         Asker::Page(origins) => vault
             .list()?
             .into_iter()
-            .filter(|item| Asker::page_has(origins, &item.url))
+            .filter(|item| item.all_urls().any(|u| Asker::page_has(origins, u)))
             .map(|item| item.id)
             .collect(),
         Asker::App { key, .. } => choices.chosen(vault, key).into_iter().collect(),
@@ -530,6 +532,7 @@ pub(crate) fn save_new(
         kind: crate::ItemKind::Login,
         username,
         url,
+        extra_urls: Vec::new(),
         notes: String::new(),
         favorite: false,
         tags: Vec::new(),

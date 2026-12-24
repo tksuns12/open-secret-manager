@@ -118,6 +118,7 @@ class DeviceTest {
             // The owner's edits cross the other way, unicode and all.
             val draft = ItemDraft(
                 title = "Forum", kind = ItemKind.LOGIN, username = "me", url = "https://forum.example.test",
+                extraUrls = listOf("https://sso.forum.example.test"),
                 notes = "", favorite = false, password = "新しい 🔑 \"pass\"", oneTimeCodeSecret = null, card = null,
                 identity = null,
                 tags = listOf("dev", "work", "DEV"),
@@ -153,6 +154,7 @@ class DeviceTest {
                 kind = ItemKind.IDENTITY,
                 username = "",
                 url = "",
+                extraUrls = emptyList(),
                 notes = "",
                 favorite = false,
                 tags = emptyList(),

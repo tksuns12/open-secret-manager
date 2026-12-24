@@ -21,7 +21,7 @@ use crate::{
         random_array, record_aad, revision_id, SecretKey, DEVICE_ID_LEN, KEY_LEN, NONCE_LEN,
         PUBLIC_KEY_LEN, SIGNATURE_LEN,
     },
-    Error, Item, ItemKind, Origin, Result,
+    Error, Item, Result,
 };
 
 /// Signed revision envelope format version.
@@ -290,11 +290,6 @@ pub(crate) fn is_revision_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// Whether an item of this kind and stored address is a login for `origin`.
-pub(crate) fn fills(kind: ItemKind, address: &str, origin: &Origin) -> bool {
-    kind == ItemKind::Login && Origin::of_url(address).as_ref() == Some(origin)
 }
 
 /// Public device identity carried in backups so restored revisions verify.

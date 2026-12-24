@@ -260,6 +260,7 @@ pub async fn copy_from_archive<R: Runtime>(
         passkeys,
         attachments,
         ssh_key,
+        extra_urls,
         unknown_fields,
     } = &source;
     // A new item: the vault's own item of that ID, live or deleted, keeps
@@ -273,6 +274,7 @@ pub async fn copy_from_archive<R: Runtime>(
     copy.username = username.clone();
     copy.password = password.clone();
     copy.url = url.clone();
+    copy.extra_urls = extra_urls.clone();
     copy.notes = notes.clone();
     copy.totp_secret = totp_secret.clone();
     copy.custom_fields = custom_fields.clone();

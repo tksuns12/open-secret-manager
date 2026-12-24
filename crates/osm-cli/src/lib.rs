@@ -651,6 +651,8 @@ struct ListItemOutput {
     title: String,
     username: String,
     url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_urls: Vec<String>,
     favorite: bool,
     tags: Vec<String>,
     has_totp: bool,
@@ -668,6 +670,7 @@ impl From<&ItemSummary> for ListItemOutput {
             title: item.title.clone(),
             username: item.username.clone(),
             url: item.url.clone(),
+            extra_urls: item.extra_urls.clone(),
             favorite: item.favorite,
             tags: item.tags.clone(),
             has_totp: item.has_totp,
@@ -772,10 +775,11 @@ fn cmd_list(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             } else {
                 entry.username.as_str()
             };
-            let url_col = if entry.url.is_empty() {
-                "-"
+            let urls: Vec<&str> = entry.all_urls().collect();
+            let url_col = if urls.is_empty() {
+                "-".to_owned()
             } else {
-                entry.url.as_str()
+                urls.join(",")
             };
             let flags_col = if flags.is_empty() {
                 "-".to_owned()

@@ -250,6 +250,8 @@
   "vaultFieldUsername": { "message": "사용자 이름 또는 이메일" },
   "vaultFieldPassword": { "message": "비밀번호" },
   "vaultFieldUrl": { "message": "웹사이트 주소 (https://...)" },
+  "vaultFieldExtraUrls": { "message": "추가 웹사이트 주소 (한 줄에 하나)" },
+  "vaultExtraUrlsLabel": { "message": "추가 웹사이트" },
   "vaultFieldTotp": { "message": "일회용 코드 비밀키 (Base32 또는 otpauth://)" },
   "vaultTotpLabel": { "message": "일회용 코드" },
   "vaultFieldCardNumber": { "message": "카드 번호" },

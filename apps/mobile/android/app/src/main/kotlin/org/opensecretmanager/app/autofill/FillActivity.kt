@@ -440,7 +440,8 @@ private fun AppLoginsList(
     val shown = all.filter {
         query.isBlank() || it.item.title.contains(query, ignoreCase = true) ||
             it.item.username.contains(query, ignoreCase = true) ||
-            it.item.url.contains(query, ignoreCase = true)
+            it.item.url.contains(query, ignoreCase = true) ||
+            it.item.extraUrls.any { extra -> extra.contains(query, ignoreCase = true) }
     }
     Column {
         Text(

@@ -790,7 +790,9 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
     }
     val shown = state.items.filter {
         (query.isBlank() || it.title.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) ||
-            it.url.contains(query, ignoreCase = true) || it.tags.any { tag -> tag.contains(query, ignoreCase = true) }) &&
+            it.url.contains(query, ignoreCase = true) ||
+            it.extraUrls.any { extra -> extra.contains(query, ignoreCase = true) } ||
+            it.tags.any { tag -> tag.contains(query, ignoreCase = true) }) &&
             (selectedTag == null || it.tags.any { tag -> tag.equals(selectedTag, ignoreCase = true) }) &&
             when (filter) {
                 ItemFilter.ALL -> true
@@ -1782,6 +1784,9 @@ private fun Detail(
             if (detail.url.isNotEmpty()) {
                 add { FieldRow(tr("Website"), detail.url) }
             }
+            if (detail.extraUrls.isNotEmpty()) {
+                add { FieldRow(tr("Additional websites"), detail.extraUrls.joinToString("\n"), "detail-extra-urls") }
+            }
         }
         CardRows(primaryRows)
         if (detail.hasOneTimeCode) {
@@ -2622,6 +2627,11 @@ data class EditableCustomField(
     val showValue: Boolean = false,
 )
 
+data class EditableExtraUrl(
+    val id: Int,
+    val value: String = "",
+)
+
 /**
  * What the editor holds while it is open: a new item, or [detail] as it was
  * read, from [draft] if there is one. A blank password or one-time code
@@ -2633,6 +2643,26 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
     var title by mutableStateOf(draft?.title ?: detail?.title ?: "")
     var username by mutableStateOf(draft?.username ?: detail?.username ?: "")
     var url by mutableStateOf(draft?.url ?: detail?.url ?: "")
+    private var nextExtraUrlId = 0
+    val extraUrls = mutableStateListOf<EditableExtraUrl>().apply {
+        for (value in draft?.extraUrls ?: detail?.extraUrls ?: emptyList()) {
+            add(EditableExtraUrl(id = nextExtraUrlId++, value = value))
+        }
+    }
+
+    fun addExtraUrl() {
+        if (extraUrls.size >= 20) return
+        extraUrls.add(EditableExtraUrl(id = nextExtraUrlId++, value = ""))
+    }
+
+    fun updateExtraUrl(id: Int, value: String) {
+        val index = extraUrls.indexOfFirst { it.id == id }
+        if (index >= 0) extraUrls[index] = extraUrls[index].copy(value = value)
+    }
+
+    fun removeExtraUrl(id: Int) {
+        extraUrls.removeAll { it.id == id }
+    }
     var password by mutableStateOf(draft?.password ?: generated ?: "")
     var showPassword by mutableStateOf(draft == null && generated != null)
     /** The password is one the generator made. */
@@ -2715,6 +2745,7 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
             kind = kind,
             username = if (login) username else "",
             url = if (login) url else "",
+            extraUrls = if (login) extraUrls.map { it.value.trim() }.filter { it.isNotEmpty() } else emptyList(),
             notes = notes,
             favorite = favorite,
             tags = tagsText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
@@ -2889,6 +2920,39 @@ private fun ItemEditor(
         if (fields.kind == ItemKind.LOGIN) {
             EditField(fields.username, { fields.username = it }, tr("Username"), "edit-username")
             EditField(fields.url, { fields.url = it }, tr("Website"), "edit-url", keyboard = KeyboardType.Uri)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(tr("Additional websites"), style = MaterialTheme.typography.titleSmall)
+                TextButton(
+                    onClick = { fields.addExtraUrl() },
+                    enabled = fields.extraUrls.size < 20,
+                    modifier = Modifier.testTag("add-extra-url"),
+                ) { Text(tr("+ Add website")) }
+            }
+            fields.extraUrls.forEachIndexed { index, row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = row.value,
+                        onValueChange = { fields.updateExtraUrl(row.id, it) },
+                        label = { Text(tr("Additional website {index}", "index" to (index + 1))) },
+                        placeholder = { Text("https://") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.weight(1f).testTag("edit-extra-url-$index"),
+                    )
+                    TextButton(
+                        onClick = { fields.removeExtraUrl(row.id) },
+                        modifier = Modifier.testTag("remove-extra-url-$index"),
+                    ) { Text(tr("Remove")) }
+                }
+            }
             OutlinedTextField(
                 value = fields.password,
                 onValueChange = {

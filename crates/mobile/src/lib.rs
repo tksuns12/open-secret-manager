@@ -307,6 +307,7 @@ impl From<osm_vault_core::ItemSummary> for ItemSummary {
             kind: item.kind.into(),
             username: item.username,
             url: item.url,
+            extra_urls: item.extra_urls,
             favorite: item.favorite,
             tags: item.tags,
             conflict: item.conflict,
@@ -339,6 +340,7 @@ pub struct ItemSummary {
     pub kind: ItemKind,
     pub username: String,
     pub url: String,
+    pub extra_urls: Vec<String>,
     pub favorite: bool,
     pub tags: Vec<String>,
     /// Two devices changed it at once; a computer resolves that.
@@ -554,6 +556,7 @@ pub struct ItemDetail {
     pub kind: ItemKind,
     pub username: String,
     pub url: String,
+    pub extra_urls: Vec<String>,
     pub notes: String,
     pub favorite: bool,
     pub tags: Vec<String>,
@@ -1009,6 +1012,7 @@ pub struct ItemDraft {
     pub kind: ItemKind,
     pub username: String,
     pub url: String,
+    pub extra_urls: Vec<String>,
     pub notes: String,
     pub favorite: bool,
     pub tags: Vec<String>,
@@ -1035,6 +1039,10 @@ impl ItemDraft {
         self.title.zeroize();
         self.username.zeroize();
         self.url.zeroize();
+        for extra in &mut self.extra_urls {
+            extra.zeroize();
+        }
+        self.extra_urls.clear();
         self.notes.zeroize();
         for tag in &mut self.tags {
             tag.zeroize();
@@ -1077,6 +1085,30 @@ impl ItemDraft {
     /// Validates extra custom field bounds, uniqueness, canonical collisions,
     /// and that every `value: None` entry already exists on `item`.
     fn validate_for(&self, item: &osm_vault_core::Item) -> Result<(), MobileError> {
+        if self.extra_urls.len() > osm_vault_core::MAX_EXTRA_URLS {
+            return Err(MobileError::InvalidItem {
+                reason: format!(
+                    "at most {} additional URLs are allowed",
+                    osm_vault_core::MAX_EXTRA_URLS
+                ),
+            });
+        }
+        for extra in &self.extra_urls {
+            let trimmed = extra.trim();
+            if trimmed.chars().count() > osm_vault_core::MAX_EXTRA_URL_CHARS {
+                return Err(MobileError::InvalidItem {
+                    reason: format!(
+                        "each additional URL must be at most {} characters",
+                        osm_vault_core::MAX_EXTRA_URL_CHARS
+                    ),
+                });
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err(MobileError::InvalidItem {
+                    reason: "additional URLs must not contain control characters".into(),
+                });
+            }
+        }
         let Some(fields) = self.custom_fields.as_ref() else {
             return Ok(());
         };
@@ -1154,6 +1186,8 @@ impl ItemDraft {
         }
         let title = pick(self.title.trim(), read.title.as_str(), now.title.as_str()).to_owned();
         let url = pick(self.url.trim(), read.url.as_str(), now.url.as_str()).to_owned();
+        let mine_extra_urls = osm_vault_core::normalize_extra_urls(&url, self.extra_urls);
+        let extra_urls = pick(&mine_extra_urls, &read.extra_urls, &now.extra_urls).clone();
         let mine_tags = osm_vault_core::normalize_tags(self.tags);
         let tags = pick(&mine_tags, &read.tags, &now.tags).clone();
         let custom_fields = self.custom_fields.map(|mine| {
@@ -1197,6 +1231,7 @@ impl ItemDraft {
             ),
             username: pick(&self.username, &read.username, &now.username).clone(),
             url,
+            extra_urls,
             notes: pick(&self.notes, &read.notes, &now.notes).clone(),
             favorite: pick(self.favorite, read.favorite, now.favorite),
             tags,
@@ -1217,6 +1252,11 @@ impl ItemDraft {
         item.kind = self.kind.into();
         item.username = self.username;
         item.url = url.trim().to_owned();
+        item.extra_urls = if item.kind == osm_vault_core::ItemKind::Login {
+            osm_vault_core::normalize_extra_urls(&item.url, self.extra_urls)
+        } else {
+            Vec::new()
+        };
         item.notes = self.notes;
         item.favorite = self.favorite;
         item.tags = osm_vault_core::normalize_tags(self.tags);

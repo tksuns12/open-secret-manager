@@ -622,9 +622,11 @@ fn holds_own_name(item: &Item) -> bool {
     if let Some((name, _)) = username.split_once('@') {
         words.push(name.trim().to_owned());
     }
-    if let Some((site, true)) = site_of(&item.url) {
-        if let Some(label) = site.split('.').next() {
-            words.push(label.chars().take(MAX_OWN_NAME_CHARS).collect());
+    for address in item.all_urls() {
+        if let Some((site, true)) = site_of(address) {
+            if let Some(label) = site.split('.').next() {
+                words.push(label.chars().take(MAX_OWN_NAME_CHARS).collect());
+            }
         }
     }
     words

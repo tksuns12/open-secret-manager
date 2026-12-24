@@ -16,6 +16,7 @@ export interface ItemSummaryDto {
   kind: ItemKind;
   username: string;
   url: string;
+  extraUrls?: string[];
   favorite: boolean;
   tags: string[];
   revision: string;
@@ -93,6 +94,7 @@ export interface ItemDetailDto {
   kind: ItemKind;
   username: string;
   url: string;
+  extraUrls?: string[];
   notes: string;
   favorite: boolean;
   tags: string[];

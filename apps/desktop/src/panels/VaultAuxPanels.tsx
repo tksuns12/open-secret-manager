@@ -237,7 +237,7 @@ export function CommandPalettePanel({
     const list: PaletteCommand[] = [];
     const matchedEntries = entries.filter((entry) => {
       if (!needle) return true;
-      const haystack = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
+      const haystack = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${(entry.extraUrls ?? []).join(" ")} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
       return haystack.includes(needle);
     }).slice(0, needle ? 8 : 5);
     for (const entry of matchedEntries) {

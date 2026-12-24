@@ -1149,7 +1149,9 @@ impl Vault {
             .filter(|item| {
                 item.kind == ItemKind::Login
                     && !item.conflict
-                    && Origin::of_url(&item.url).is_some_and(|origin| on_site(origin.host(), rp_id))
+                    && item.all_urls().any(|u| {
+                        Origin::of_url(u).is_some_and(|origin| on_site(origin.host(), rp_id))
+                    })
             })
             .collect())
     }

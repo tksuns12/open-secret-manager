@@ -305,6 +305,7 @@ test("real osm-wasm-vault Zero Standing Key + PRF + storage persistence has zero
     username: "alice@bank.test",
     password: "BANK-ULTRA-SECRET-PASS",
     url: "https://bank.test/login",
+    extraUrls: ["https://sso.bank.test", "https://*.bank.test"],
   }));
   v.put_item_json(JSON.stringify({
     title: "My ID",
@@ -332,11 +333,20 @@ test("real osm-wasm-vault Zero Standing Key + PRF + storage persistence has zero
   const reopened = mod.WasmStandaloneVault.from_snapshot(loadedBytes);
   assert.equal(reopened.is_unlocked(), false);
   reopened.unlock_with_prf(prfOut);
-  const matches = JSON.parse(reopened.logins_for_origin_json("https://bank.test")) as Array<{ id: string }>;
+  const matches = JSON.parse(reopened.logins_for_origin_json("https://bank.test")) as Array<{ id: string; extraUrls?: string[] }>;
   assert.equal(matches.length, 1);
+  assert.deepEqual(matches[0].extraUrls, ["https://sso.bank.test", "https://*.bank.test"]);
+  const ssoMatches = JSON.parse(reopened.logins_for_origin_json("https://sso.bank.test")) as Array<{ id: string }>;
+  assert.equal(ssoMatches.length, 1);
+  assert.equal(ssoMatches[0].id, matches[0].id);
   assert.equal(JSON.parse(reopened.logins_for_origin_json("https://evil.bank.test")).length, 0);
+  assert.equal((JSON.parse(reopened.search_items_json("sso.bank.test")) as Array<{ id: string }>).length, 1);
+  const detail = JSON.parse(reopened.get_item_detail_json(matches[0].id)) as { extraUrls?: string[] };
+  assert.deepEqual(detail.extraUrls, ["https://sso.bank.test", "https://*.bank.test"]);
   const creds = JSON.parse(reopened.fill_login_json(matches[0].id, "https://bank.test", false)) as { password: string };
   assert.equal(creds.password, "BANK-ULTRA-SECRET-PASS");
+  const ssoCreds = JSON.parse(reopened.fill_login_json(matches[0].id, "https://sso.bank.test", false)) as { password: string };
+  assert.equal(ssoCreds.password, "BANK-ULTRA-SECRET-PASS");
   const ids = JSON.parse(reopened.identities_json()) as Array<{ id: string }>;
   const idFill = JSON.parse(reopened.fill_identity_json(ids[0].id)) as Record<string, string>;
   assert.equal(idFill.fullName, "Alice Kim");

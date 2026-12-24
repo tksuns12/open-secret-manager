@@ -1162,6 +1162,7 @@ struct EntryDetail {
     kind: ItemKind,
     username: String,
     url: String,
+    extra_urls: Vec<String>,
     notes: String,
     favorite: bool,
     tags: Vec<String>,
@@ -1297,6 +1298,8 @@ struct EntryInput {
     kind: ItemKind,
     username: String,
     url: String,
+    #[serde(default)]
+    extra_urls: Option<Vec<String>>,
     notes: String,
     favorite: bool,
     #[serde(default)]
@@ -1325,6 +1328,12 @@ struct EntryInput {
 impl Drop for EntryInput {
     fn drop(&mut self) {
         self.username.zeroize();
+        self.url.zeroize();
+        if let Some(extras) = self.extra_urls.as_mut() {
+            for extra in extras {
+                extra.zeroize();
+            }
+        }
         self.notes.zeroize();
         self.password.zeroize();
         self.totp_secret.zeroize();
@@ -1483,6 +1492,35 @@ impl EntryInput {
                 message: format!("website address must be at most {MAX_URL_CHARS} characters"),
             });
         }
+        if let Some(extra_urls) = self.extra_urls.as_ref() {
+            if extra_urls.len() > osm_vault_core::MAX_EXTRA_URLS {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: format!(
+                        "at most {} additional websites are allowed",
+                        osm_vault_core::MAX_EXTRA_URLS
+                    ),
+                });
+            }
+            for extra in extra_urls {
+                let trimmed = extra.trim();
+                if trimmed.chars().count() > osm_vault_core::MAX_EXTRA_URL_CHARS {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: format!(
+                            "each additional website must be at most {} characters",
+                            osm_vault_core::MAX_EXTRA_URL_CHARS
+                        ),
+                    });
+                }
+                if trimmed.chars().any(char::is_control) {
+                    return Err(CommandError {
+                        code: "invalid_item",
+                        message: "additional websites must not contain control characters".into(),
+                    });
+                }
+            }
+        }
         if let Some(tags) = self.tags.as_ref() {
             if tags.len() > osm_vault_core::MAX_TAGS {
                 return Err(CommandError {
@@ -1596,6 +1634,15 @@ impl EntryInput {
         item.kind = self.kind;
         item.username = std::mem::take(&mut self.username);
         item.url = std::mem::take(&mut self.url);
+        if let Some(extra_urls) = self.extra_urls.take() {
+            item.extra_urls = if item.kind == ItemKind::Login {
+                osm_vault_core::normalize_extra_urls(&item.url, extra_urls)
+            } else {
+                Vec::new()
+            };
+        } else if item.kind != ItemKind::Login {
+            item.extra_urls.clear();
+        }
         item.notes = std::mem::take(&mut self.notes);
         item.favorite = self.favorite;
         if let Some(tags) = self.tags.take() {
@@ -1675,6 +1722,7 @@ async fn get_entry(
         kind: item.kind,
         username: item.username.clone(),
         url: item.url.clone(),
+        extra_urls: item.extra_urls.clone(),
         notes: item.notes.clone(),
         favorite: item.favorite,
         tags: item.tags.clone(),
@@ -1987,7 +2035,10 @@ fn changed_fields(held: &Item, current: &Item) -> Vec<&'static str> {
     note(held.title != current.title, "title");
     note(held.username != current.username, "username");
     note(held.password != current.password, "password");
-    note(held.url != current.url, "website");
+    note(
+        held.url != current.url || held.extra_urls != current.extra_urls,
+        "website",
+    );
     note(held.totp_secret != current.totp_secret, "one-time code");
     note(held.notes != current.notes, "notes");
     note(held.passkeys != current.passkeys, "passkeys");
@@ -2576,6 +2627,7 @@ mod tests {
             kind: ItemKind::Login,
             username: "octo".into(),
             url: "https://github.com".into(),
+            extra_urls: None,
             notes: String::new(),
             favorite: true,
             tags: None,

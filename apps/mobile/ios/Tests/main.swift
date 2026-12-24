@@ -101,7 +101,7 @@ do {
     check(fails({ try device.fill(requester: .page(origins: ["https://bank.example.test"]), id: "fixture-bank", asks: .oneTimeCode) }) { if case .NotForThisPage = $0 { true } else { false } }, "a code fills no other page")
     check(fails({ try device.fill(requester: mailPage, id: "fixture-mail", asks: .oneTimeCode) }) { if case .NoOneTimeCode = $0 { true } else { false } }, "a login without a code fills none")
     // The owner's edits cross the other way, unicode and all.
-    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil, identity: nil, customFields: [CustomFieldDraft(name: "PIN", value: "2468")])
+    let draft = ItemDraft(title: "Forum", kind: .login, username: "me", url: "https://forum.example.test", extraUrls: ["https://sso.forum.example.test"], notes: "", favorite: false, tags: ["dev", "work", "DEV"], password: "新しい 🔑 \"pass\"", oneTimeCodeSecret: nil, card: nil, identity: nil, customFields: [CustomFieldDraft(name: "PIN", value: "2468")])
     let created = try device.createItem(draft: draft)
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "a new login keeps its password intact")
     let read = try device.item(id: created)
@@ -415,6 +415,7 @@ do {
         kind: .login,
         username: "shared-user",
         url: "https://crossvault.example.test",
+        extraUrls: [],
         notes: "moved across vaults",
         favorite: false,
         tags: ["shared"],

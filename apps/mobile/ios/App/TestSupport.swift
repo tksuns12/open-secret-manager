@@ -72,7 +72,7 @@ enum TestSupport {
         guard let other = try? Device.open(folder: folder.path, keystore: KeychainKeystore.shared), (try? other.unlock(password: parts[2])) != nil,
               let item = try? other.item(id: id) else { return }
         try? other.updateItem(id: id, revision: item.revision, draft: ItemDraft(
-            title: item.title, kind: item.kind, username: item.username, url: item.url,
+            title: item.title, kind: item.kind, username: item.username, url: item.url, extraUrls: item.extraUrls,
             notes: parts[1], favorite: item.favorite, tags: item.tags, password: nil, oneTimeCodeSecret: nil, card: nil, identity: nil, customFields: nil
         ))
         other.lock()

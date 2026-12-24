@@ -130,16 +130,22 @@ surface. The project explicitly does **not** intend to:
    `ssh-pubkey`, `run -- <cmd>` secret-env injection with fail-closed `osm://`
    resolution and `LockedOnDrop`, plus `bash`/`zsh`/`fish` shell completions;
    #59/#79/#92/#131), signed cross-platform `osm-cli` release automation and
-   Homebrew formula template (#91/#131), and bounded batched ingress processing
-   with opt-in 512 MiB backup/ingress stress tests (#63) are implemented while
-   preserving zero-plaintext UI, write-only secrets, vault-agnostic browser
-   messaging, and Raft membership invariants in
+   Homebrew formula template (#91/#131), Git SSH commit signing integration
+   (`SSHSIG` namespace/hash verification, `allowed_signers` export/copy, and
+   OS-specific `git config` snippets; #93/#138), printable offline Emergency
+   Recovery Kit modal with memory-only QR SVG generation and black-on-white
+   `@media print` layout (#97/#139), opt-in automatic local encrypted
+   `.osmbackup` v5 snapshots with verified atomic rotation (#95/#140),
+   multiple URLs / origins per login item with strict exact HTTPS origin
+   matching across Desktop, Browser Extension, Android, iOS, and `osm-cli`
+   (#81), and bounded batched ingress processing with opt-in 512 MiB
+   backup/ingress stress tests (#63) are implemented while preserving
+   zero-plaintext UI, write-only secrets, vault-agnostic browser messaging,
+   and Raft membership invariants in
    [`docs/threat-model.md`](docs/threat-model.md). Scoped next tracks live in
-   GitHub Issues: multiple URLs / origins per login item (#81), optional local
-   keyfile 2FA (#82) and FIDO2 `hmac-secret` hardware key 2FA (#98) for vault
-   unlock, encrypted KeePass `.kdbx` v4 export (#83), P2P / `osm-relay`
-   connection diagnostics and field-level conflict diff UI (#84), opt-in
-   Desktop system tray mode and global quick-access shortcut (#85), Git SSH
-   commit signing integration (#93), opt-in automatic local encrypted backup
-   rotation (#95), mobile backup reminder & conflict resolution UI (#96), and
-   printable offline Emergency Recovery Kit (#97).
+   GitHub Issues: optional local keyfile 2FA (#82) and FIDO2 `hmac-secret`
+   hardware key 2FA (#98) for vault unlock, encrypted KeePass `.kdbx` v4
+   export (#83), P2P / `osm-relay` connection diagnostics and field-level
+   conflict diff UI (#84), opt-in Desktop system tray mode and global
+   quick-access shortcut (#85), and mobile backup reminder & conflict
+   resolution UI (#96).

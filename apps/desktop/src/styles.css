@@ -2142,6 +2142,11 @@ button.history-note:hover {
   gap: 8px;
 }
 
+.extra-urls-view {
+  display: grid;
+  gap: 4px;
+}
+
 .custom-fields-head {
   display: flex;
   justify-content: space-between;

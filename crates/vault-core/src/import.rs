@@ -477,19 +477,29 @@ fn parse_bitwarden(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
         }
         flatten_values(&mut custom_fields, source.card.as_mut());
         flatten_values(&mut custom_fields, source.identity.as_mut());
-        let (username, password, url, totp_secret) = source
+        let (username, password, url, extra_urls, totp_secret) = source
             .login
             .as_mut()
             .map(|login| {
+                let mut uris = Vec::new();
+                for uri in &mut login.uris {
+                    let candidate = std::mem::take(&mut uri.uri);
+                    if !candidate.trim().is_empty() {
+                        uris.push(candidate);
+                    }
+                }
+                let mut uri_iter = uris.into_iter();
+                let primary_url = uri_iter.next().unwrap_or_default();
+                let extra_urls = if kind == ItemKind::Login {
+                    crate::normalize_extra_urls(&primary_url, uri_iter)
+                } else {
+                    Vec::new()
+                };
                 (
                     std::mem::take(&mut login.username),
                     std::mem::take(&mut login.password),
-                    login
-                        .uris
-                        .iter_mut()
-                        .find(|uri| !uri.uri.is_empty())
-                        .map(|uri| std::mem::take(&mut uri.uri))
-                        .unwrap_or_default(),
+                    primary_url,
+                    extra_urls,
                     login.totp.take().filter(|value| !value.trim().is_empty()),
                 )
             })
@@ -547,6 +557,7 @@ fn parse_bitwarden(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
             passkeys,
             attachments: Vec::new(),
             ssh_key: None,
+            extra_urls,
             unknown_fields: BTreeMap::new(),
         });
     }
@@ -840,6 +851,7 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
             passkeys: Vec::new(),
             attachments: Vec::new(),
             ssh_key: None,
+            extra_urls: Vec::new(),
             unknown_fields: BTreeMap::new(),
         };
         if is_lastpass_note {
@@ -2080,12 +2092,10 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
 
             let mut username = String::new();
             let mut password = String::new();
-            let mut url = source
-                .scope_urls
-                .iter_mut()
-                .find(|candidate| !candidate.trim().is_empty())
-                .map(std::mem::take)
-                .unwrap_or_default();
+            let mut collected_urls: Vec<String> = Vec::new();
+            for candidate in std::mem::take(&mut source.scope_urls) {
+                push_unique_url(&mut collected_urls, candidate);
+            }
             let mut notes = String::new();
             let mut totp_secret: Option<String> = None;
             let mut custom_fields = BTreeMap::new();
@@ -2106,14 +2116,8 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                                 password = std::mem::take(&mut field.value);
                             }
                         }
-                        if url.is_empty() {
-                            if let Some(found) = cred
-                                .urls
-                                .iter_mut()
-                                .find(|candidate| !candidate.trim().is_empty())
-                            {
-                                url = std::mem::take(found);
-                            }
+                        for candidate in std::mem::take(&mut cred.urls) {
+                            push_unique_url(&mut collected_urls, candidate);
                         }
                     }
                     "passkey" => match cred.passkey(source.creation_at) {
@@ -2368,6 +2372,17 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                 }
             }
 
+            let mut collected_iter = collected_urls.into_iter();
+            let mut url = collected_iter.next().unwrap_or_default();
+            let mut extra_urls = crate::normalize_extra_urls(&url, collected_iter);
+            if kind != ItemKind::Login {
+                url.zeroize();
+                for extra in &mut extra_urls {
+                    extra.zeroize();
+                }
+                extra_urls.clear();
+            }
+
             if !url.is_empty() && url::Url::parse(&url).is_err() {
                 warnings.push(ImportWarning {
                     row,
@@ -2402,7 +2417,6 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                 url: if kind == ItemKind::Login {
                     url
                 } else {
-                    url.zeroize();
                     String::new()
                 },
                 notes,
@@ -2422,6 +2436,7 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                 },
                 attachments: Vec::new(),
                 ssh_key: None,
+                extra_urls,
                 unknown_fields: BTreeMap::new(),
             });
         }
@@ -3413,13 +3428,11 @@ fn collect_proton_urls_from_content(content: &mut BTreeMap<String, Value>) -> Ve
     urls
 }
 
-fn assign_proton_urls(urls: Vec<String>, custom_fields: &mut BTreeMap<String, String>) -> String {
+fn assign_proton_urls(urls: Vec<String>) -> (String, Vec<String>) {
     let mut iter = urls.into_iter();
     let primary = iter.next().unwrap_or_default();
-    for (idx, extra) in iter.enumerate() {
-        insert_proton_field(custom_fields, &format!("URL {}", idx + 2), extra);
-    }
-    primary
+    let extra = crate::normalize_extra_urls(&primary, iter);
+    (primary, extra)
 }
 
 fn apply_proton_card_content(
@@ -3758,7 +3771,7 @@ fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
 
             let mut username = String::new();
             let mut password = String::new();
-            let mut url = String::new();
+            let (mut url, mut extra_urls) = (String::new(), Vec::new());
             let mut totp_secret: Option<String> = None;
             let mut custom_fields = BTreeMap::new();
             let content = &mut source.data.content.0;
@@ -3794,7 +3807,7 @@ fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                     }
 
                     let urls = collect_proton_urls_from_content(content);
-                    url = assign_proton_urls(urls, &mut custom_fields);
+                    (url, extra_urls) = assign_proton_urls(urls);
 
                     if let Some(Value::Array(passkeys)) = content.get("passkeys") {
                         let count = passkeys.len();
@@ -3867,6 +3880,7 @@ fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                 passkeys: Vec::new(),
                 attachments: Vec::new(),
                 ssh_key: None,
+                extra_urls,
                 unknown_fields: BTreeMap::new(),
             });
         }
@@ -3972,6 +3986,7 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
         let mut username = String::new();
         let mut password = String::new();
         let mut url = String::new();
+        let mut extra_urls = Vec::new();
         let notes;
         let mut totp_secret: Option<String> = None;
 
@@ -3991,7 +4006,7 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
                 }
                 password = std::mem::take(&mut raw_password);
                 let urls = parse_proton_csv_urls(&raw_url, &raw_autofill);
-                url = assign_proton_urls(urls, &mut custom_fields);
+                (url, extra_urls) = assign_proton_urls(urls);
                 notes = std::mem::take(&mut raw_note);
                 let trimmed_totp = raw_totp.trim();
                 if !trimmed_totp.is_empty() {
@@ -4112,6 +4127,7 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
             passkeys: Vec::new(),
             attachments: Vec::new(),
             ssh_key: None,
+            extra_urls,
             unknown_fields: BTreeMap::new(),
         });
     }
@@ -4749,22 +4765,17 @@ fn parse_onepassword_1pux(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                 for u in raw_item.overview.urls.iter_mut().take(MAX_1PUX_URLS) {
                     push_unique_url(&mut urls, std::mem::take(&mut u.url));
                 }
-                let url = if kind == ItemKind::Login {
-                    let primary = urls.first().cloned().unwrap_or_default();
-                    for (idx, extra_url) in urls.iter().skip(1).enumerate() {
-                        insert_proton_field(
-                            &mut custom_fields,
-                            &format!("Additional URL {}", idx + 2),
-                            extra_url.clone(),
-                        );
-                    }
+                let (url, extra_urls) = if kind == ItemKind::Login {
+                    let mut url_iter = urls.into_iter();
+                    let primary = url_iter.next().unwrap_or_default();
+                    let extra = crate::normalize_extra_urls(&primary, url_iter);
                     if !primary.is_empty() && url::Url::parse(&primary).is_err() {
                         warnings.push(ImportWarning {
                             row,
                             message: "URL is not absolute; imported unchanged".into(),
                         });
                     }
-                    primary
+                    (primary, extra)
                 } else {
                     for (idx, extra_url) in urls.iter().enumerate() {
                         let key = if idx == 0 {
@@ -4774,7 +4785,7 @@ fn parse_onepassword_1pux(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                         };
                         insert_proton_field(&mut custom_fields, &key, extra_url.clone());
                     }
-                    String::new()
+                    (String::new(), Vec::new())
                 };
 
                 let mut totp_secret: Option<String> = None;
@@ -5019,6 +5030,7 @@ fn parse_onepassword_1pux(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                     passkeys: Vec::new(),
                     attachments: Vec::new(),
                     ssh_key: None,
+                    extra_urls,
                     unknown_fields: BTreeMap::new(),
                 };
                 if kind == ItemKind::Card {
@@ -5724,13 +5736,7 @@ mod tests {
         );
         let csv_prev = preview_import(ImportFormat::ProtonPassCsv, proton_csv.as_bytes()).unwrap();
         assert_eq!(csv_prev.items.len(), 4);
-        assert_eq!(
-            csv_prev.items[0]
-                .custom_fields
-                .get("URL 2")
-                .map(String::as_str),
-            Some("https://b.test")
-        );
+        assert_eq!(csv_prev.items[0].extra_urls, vec!["https://b.test"]);
         assert_eq!(csv_prev.items[1].username, "alias-user");
         assert_eq!(
             csv_prev.items[2]

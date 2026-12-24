@@ -572,6 +572,7 @@ impl Runtime {
             kind: item.kind.into(),
             username: item.username.clone(),
             url: item.url.clone(),
+            extra_urls: item.extra_urls.clone(),
             notes: item.notes.clone(),
             favorite: item.favorite,
             tags: item.tags.clone(),
@@ -1410,9 +1411,10 @@ impl Runtime {
                     if found.item.kind != ItemKind::Login {
                         return Err(MobileError::NotALogin);
                     }
-                    if !Origin::of_url(&found.item.url)
-                        .is_some_and(|origin| passkey::rp_id_allowed(&request.rp_id, &origin))
-                    {
+                    if !found.item.all_urls().any(|address| {
+                        Origin::of_url(address)
+                            .is_some_and(|origin| passkey::rp_id_allowed(&request.rp_id, &origin))
+                    }) {
                         return Err(MobileError::NotForThisPage);
                     }
                     Some(found.revision)

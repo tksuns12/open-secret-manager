@@ -33,7 +33,7 @@ use crate::{
     },
     passkey,
     shared::{
-        array, decode, decode_array, encode, fills, is_purged, is_valid_relay_ws_url,
+        array, decode, decode_array, encode, is_purged, is_valid_relay_ws_url,
         kahn_topological_order, pairing_signature, parents_first, to_key, to_zeroizing_json_vec,
         tombstone_plaintext, validate_backup_payload, BackupEnvelope, BackupPayload, DeviceRecord,
         EncryptedRevision, EnrollmentMaterial, EpochKeyRecord, PendingDevice, QueuedMeta,
@@ -2212,30 +2212,34 @@ impl Vault {
                 item.title.to_lowercase().contains(&query)
                     || item.username.to_lowercase().contains(&query)
                     || item.url.to_lowercase().contains(&query)
+                    || item
+                        .extra_urls
+                        .iter()
+                        .any(|extra| extra.to_lowercase().contains(&query))
             })
             .collect())
     }
 
     /// The logins that may be filled into a page of `origin`: those whose
-    /// stored address has exactly that origin.
+    /// primary or additional stored address has exactly that origin.
     pub fn logins_for_origin(&self, origin: &Origin) -> Result<Vec<ItemSummary>> {
         Ok(self
             .list()?
             .into_iter()
-            .filter(|item| fills(item.kind, &item.url, origin))
+            .filter(|item| item.matches_origin(origin))
             .collect())
     }
 
     /// The user name and password of a login, for filling into a page of
-    /// `origin`. Refused unless the login's stored address has exactly that
-    /// origin, whatever the caller was shown or chose.
+    /// `origin`. Refused unless the login's primary or additional stored
+    /// address has exactly that origin, whatever the caller was shown or chose.
     pub fn credentials_for_origin(
         &self,
         item_id: &str,
         origin: &Origin,
     ) -> Result<FillCredentials> {
         let item = self.get(item_id)?.item;
-        if !fills(item.kind, &item.url, origin) {
+        if !item.matches_origin(origin) {
             return Err(Error::OriginMismatch);
         }
         Ok(FillCredentials {
@@ -2588,6 +2592,7 @@ impl Vault {
             passkeys,
             attachments,
             ssh_key,
+            extra_urls,
             unknown_fields,
         } = &found.item;
         let mut copy = Item::new(title.clone());
@@ -2595,6 +2600,7 @@ impl Vault {
         copy.username = username.clone();
         copy.password = password.clone();
         copy.url = url.clone();
+        copy.extra_urls = extra_urls.clone();
         copy.notes = notes.clone();
         copy.totp_secret = totp_secret.clone();
         copy.custom_fields = custom_fields.clone();

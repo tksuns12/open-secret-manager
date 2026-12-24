@@ -41,12 +41,12 @@ use crate::{
     export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary},
     identity, passkey,
     shared::{
-        backup_aad, decode, decode_array, encode, fills, is_purged, pairing_signature,
-        parents_first, saved_at, to_key, to_zeroizing_json_vec, tombstone_plaintext,
-        validate_backup_payload, version_plaintext, BackupEnvelope, BackupPayload, DeviceRecord,
-        EncryptedRevision, EnrollmentMaterial, EpochKeyRecord, PendingDevice,
-        BACKUP_FORMAT_VERSION, CONTROL_SIGNATURE_DOMAIN, FIRST_EPOCH, MAX_BACKUP_BYTES, MAX_EPOCH,
-        MAX_EPOCHS, MAX_ITEM_BYTES, MAX_PARENTS, RECORD_FORMAT_VERSION, RESERVED_IDS,
+        backup_aad, decode, decode_array, encode, is_purged, pairing_signature, parents_first,
+        saved_at, to_key, to_zeroizing_json_vec, tombstone_plaintext, validate_backup_payload,
+        version_plaintext, BackupEnvelope, BackupPayload, DeviceRecord, EncryptedRevision,
+        EnrollmentMaterial, EpochKeyRecord, PendingDevice, BACKUP_FORMAT_VERSION,
+        CONTROL_SIGNATURE_DOMAIN, FIRST_EPOCH, MAX_BACKUP_BYTES, MAX_EPOCH, MAX_EPOCHS,
+        MAX_ITEM_BYTES, MAX_PARENTS, RECORD_FORMAT_VERSION, RESERVED_IDS,
     },
     util::{totp_code_with_ttl, TotpCode},
     DeletedItem, Error, FillCredentials, HistoryVersion, ImportPreview, IngressReport, Item,
@@ -1755,7 +1755,7 @@ impl StandaloneVault {
         Ok(out)
     }
 
-    /// Case-insensitive search across item title, username, URL, and tags.
+    /// Case-insensitive search across item title, username, URLs, and tags.
     pub fn search(&self, query: &str) -> Result<Vec<ItemSummary>> {
         let needle = query.trim().to_lowercase();
         let all = self.list()?;
@@ -1768,6 +1768,9 @@ impl StandaloneVault {
                 s.title.to_lowercase().contains(&needle)
                     || s.username.to_lowercase().contains(&needle)
                     || s.url.to_lowercase().contains(&needle)
+                    || s.extra_urls
+                        .iter()
+                        .any(|u| u.to_lowercase().contains(&needle))
                     || s.tags.iter().any(|t| t.to_lowercase().contains(&needle))
             })
             .collect())
@@ -1975,7 +1978,7 @@ impl StandaloneVault {
         Ok(self
             .list()?
             .into_iter()
-            .filter(|item| fills(item.kind, &item.url, origin))
+            .filter(|item| item.matches_origin(origin))
             .collect())
     }
 
@@ -1986,7 +1989,7 @@ impl StandaloneVault {
         origin: &Origin,
     ) -> Result<FillCredentials> {
         let mut item = self.get(item_id)?.item;
-        if !fills(item.kind, &item.url, origin) {
+        if !item.matches_origin(origin) {
             return Err(Error::OriginMismatch);
         }
         Ok(FillCredentials {
@@ -2051,7 +2054,7 @@ impl StandaloneVault {
         if current.conflict {
             return Err(Error::Unresolved);
         }
-        if !fills(current.item.kind, &current.item.url, origin) {
+        if !current.item.matches_origin(origin) {
             return Err(Error::OriginMismatch);
         }
         let mut updated = current.item;
@@ -2213,8 +2216,10 @@ impl StandaloneVault {
             .filter(|item| {
                 item.kind == ItemKind::Login
                     && !item.conflict
-                    && Origin::of_url(&item.url)
-                        .is_some_and(|origin| passkey::on_site(origin.host(), rp_id))
+                    && item.all_urls().any(|u| {
+                        Origin::of_url(u)
+                            .is_some_and(|origin| passkey::on_site(origin.host(), rp_id))
+                    })
             })
             .collect())
     }
