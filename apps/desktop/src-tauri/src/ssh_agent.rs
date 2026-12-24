@@ -159,6 +159,8 @@ pub struct SshSignAsked {
     pub operation_kind: String,
     /// Username (for `"userauth"`), namespace (for `"sshsig"`), or empty.
     pub operation_detail: String,
+    /// Verified `SSHSIG` hash algorithm (`"sha256"` or `"sha512"`), when `operation_kind == "sshsig"`.
+    pub hash_algorithm: Option<String>,
     pub seconds_left: u64,
 }
 
@@ -222,6 +224,21 @@ impl SshAgent {
         #[cfg(windows)]
         {
             "Host *\n    IdentityAgent //./pipe/osm-ssh-agent".to_owned()
+        }
+    }
+
+    pub fn git_signing_config_snippet(&self, key: &SshKey) -> String {
+        #[cfg(unix)]
+        {
+            format_git_signing_config_unix(
+                &self.socket_path_display(),
+                key.algorithm.wire_name(),
+                &key.public_key_blob,
+            )
+        }
+        #[cfg(windows)]
+        {
+            format_git_signing_config_windows(key.algorithm.wire_name(), &key.public_key_blob)
         }
     }
 
@@ -407,10 +424,13 @@ impl SshAgent {
         for b in rand_bytes {
             request_id.push_str(&format!("{b:02x}"));
         }
-        let (operation_kind, operation_detail) = match context {
-            SshSignContext::UserAuth { username } => ("userauth".to_owned(), username),
-            SshSignContext::SshSig { namespace } => ("sshsig".to_owned(), namespace),
-            SshSignContext::Unknown => ("unknown".to_owned(), String::new()),
+        let (operation_kind, operation_detail, hash_algorithm) = match context {
+            SshSignContext::UserAuth { username } => ("userauth".to_owned(), username, None),
+            SshSignContext::SshSig {
+                namespace,
+                hash_algorithm,
+            } => ("sshsig".to_owned(), namespace, Some(hash_algorithm)),
+            SshSignContext::Unknown => ("unknown".to_owned(), String::new(), None),
         };
         let asked = SshSignAsked {
             request_id: request_id.clone(),
@@ -424,6 +444,7 @@ impl SshAgent {
             comment: matched.summary.comment.clone(),
             operation_kind,
             operation_detail,
+            hash_algorithm,
             seconds_left: SSH_SIGN_TIMEOUT.as_secs(),
         };
         let (tx, rx) = oneshot::channel();
@@ -1243,21 +1264,194 @@ pub async fn copy_ssh_public_key<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let slot = state.active_slot();
-    let public_key = {
-        let vault = slot.vault.lock().await;
-        let vault = vault.as_ref().ok_or_else(|| CommandError {
-            code: "locked",
-            message: "vault is locked".into(),
-        })?;
-        let item = vault.get(&id)?.item;
-        let ssh_key = item.ssh_key.as_ref().ok_or_else(|| CommandError {
-            code: "not_found",
-            message: "this item does not have an SSH key".into(),
-        })?;
-        ssh_key.summary().public_key
-    };
+    let public_key = load_active_ssh_key(&state, &id).await?.summary().public_key;
     copy_public_text(&app, public_key).await
+}
+
+/// Copies a single validated OpenSSH `allowed_signers` line scoped strictly to
+/// `namespaces="git"` for an unlocked item's SSH public key.
+#[tauri::command]
+pub async fn copy_ssh_allowed_signers<R: Runtime>(
+    id: String,
+    principal: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    let key = load_active_ssh_key(&state, &id).await?;
+    let entry = key.allowed_signers_entry(&principal)?;
+    copy_public_text(&app, entry).await
+}
+
+/// Opens a native save dialog and writes a single validated OpenSSH
+/// `allowed_signers` line (`0600` on Unix, never overwriting an existing file
+/// or symlink) for an unlocked item's SSH public key. Returns the sanitized
+/// filename or `None` if cancelled; the full path never crosses to JS.
+#[tauri::command]
+pub async fn export_ssh_allowed_signers<R: Runtime>(
+    id: String,
+    principal: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<Option<String>, CommandError> {
+    let key = load_active_ssh_key(&state, &id).await?;
+    let entry = key.allowed_signers_entry(&principal)?;
+    let mut ask = file_dialog(&app)
+        .set_title("Save allowed_signers")
+        .set_file_name("allowed_signers");
+    if let Some(ssh_dir) = dirs::home_dir()
+        .map(|home| home.join(".ssh"))
+        .filter(|dir| {
+            std::fs::symlink_metadata(dir)
+                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        })
+        .or_else(dirs::home_dir)
+    {
+        ask = ask.set_directory(ssh_dir);
+    }
+    let Some(path) = chosen_file(|done| ask.save_file(done)).await else {
+        return Ok(None);
+    };
+    let filename = write_allowed_signers_file(&path, &entry)?;
+    Ok(Some(filename))
+}
+
+/// Copies an OS-specific `git config --global` SSH commit/tag signing snippet
+/// (using `SSH_AUTH_SOCK` on Unix or the owner-only Windows named pipe on
+/// Windows, plus `key::<pubkey>` without writing private keys to disk).
+#[tauri::command]
+pub async fn copy_git_signing_config<R: Runtime>(
+    id: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<(), CommandError> {
+    let key = load_active_ssh_key(&state, &id).await?;
+    let snippet = state.ssh_agent.git_signing_config_snippet(&key);
+    copy_public_text(&app, snippet).await
+}
+
+async fn load_active_ssh_key(state: &AppState, id: &str) -> Result<SshKey, CommandError> {
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
+    let vault = vault.as_ref().ok_or_else(|| CommandError {
+        code: "locked",
+        message: "vault is locked".into(),
+    })?;
+    let item = vault.get(id)?.item;
+    item.ssh_key.clone().ok_or_else(|| CommandError {
+        code: "not_found",
+        message: "this item does not have an SSH key".into(),
+    })
+}
+
+#[cfg(any(unix, test))]
+fn escape_posix_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '"' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(any(unix, test))]
+fn format_git_signing_config_unix(
+    socket_path: &str,
+    key_type: &str,
+    public_key_blob: &str,
+) -> String {
+    let escaped_socket = escape_posix_double_quoted(socket_path);
+    format!(
+        "# Add to your shell profile (~/.zshrc or ~/.bashrc):\n\
+         export SSH_AUTH_SOCK=\"{escaped_socket}\"\n\
+         \n\
+         # Configure Git to sign commits and tags with this key:\n\
+         git config --global gpg.format ssh\n\
+         git config --global user.signingkey \"key::{key_type} {public_key_blob}\"\n\
+         git config --global commit.gpgsign true\n\
+         git config --global tag.gpgsign true\n\
+         # Optional: verify signatures locally with your exported allowed_signers file:\n\
+         # git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers"
+    )
+}
+
+#[cfg(any(windows, test))]
+fn format_git_signing_config_windows(key_type: &str, public_key_blob: &str) -> String {
+    format!(
+        "# Point Git & OpenSSH at Open Secret Manager's Windows named pipe:\n\
+         $env:SSH_AUTH_SOCK = \"\\\\.\\pipe\\osm-ssh-agent\"\n\
+         # Or persist in PowerShell: [Environment]::SetEnvironmentVariable(\"SSH_AUTH_SOCK\", \"\\\\.\\pipe\\osm-ssh-agent\", \"User\")\n\
+         # In ~/.ssh/config: IdentityAgent //./pipe/osm-ssh-agent\n\
+         \n\
+         git config --global gpg.format ssh\n\
+         git config --global gpg.ssh.program \"C:/Windows/System32/OpenSSH/ssh-keygen.exe\"\n\
+         git config --global user.signingkey \"key::{key_type} {public_key_blob}\"\n\
+         git config --global commit.gpgsign true\n\
+         git config --global tag.gpgsign true\n\
+         # Optional: verify signatures locally with your exported allowed_signers file:\n\
+         # git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers"
+    )
+}
+
+fn write_allowed_signers_file(path: &Path, line: &str) -> Result<String, CommandError> {
+    use std::io::Write as _;
+
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "cannot write allowed_signers to a symbolic link".into(),
+            });
+        }
+        return Err(CommandError {
+            code: "exists",
+            message: "a file of that name already exists; choose a new name or copy the line to append it manually".into(),
+        });
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            CommandError {
+                code: "exists",
+                message: "a file of that name already exists; choose a new name or copy the line to append it manually".into(),
+            }
+        } else {
+            CommandError {
+                code: "io",
+                message: format!("could not save allowed_signers file: {err}"),
+            }
+        }
+    })?;
+    let mut contents = String::with_capacity(line.len() + 1);
+    contents.push_str(line);
+    contents.push('\n');
+    file.write_all(contents.as_bytes())
+        .map_err(|err| CommandError {
+            code: "io",
+            message: format!("could not write allowed_signers file: {err}"),
+        })?;
+    file.sync_all().map_err(|err| CommandError {
+        code: "io",
+        message: format!("could not flush allowed_signers file: {err}"),
+    })?;
+
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("allowed_signers")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect::<String>();
+    Ok(filename)
 }
 
 /// Generates a fresh Ed25519 or ECDSA-P256 SSH key pair inside Rust and saves
@@ -1677,6 +1871,7 @@ mod tests {
         };
         assert_eq!(asked.operation_kind, "sshsig");
         assert_eq!(asked.operation_detail, "git");
+        assert_eq!(asked.hash_algorithm.as_deref(), Some("sha512"));
         assert_eq!(asked.item_title, "GitHub SSH");
         deny_ssh_sign(asked.request_id, handle.state()).unwrap();
         assert_eq!(deny_client.await.unwrap(), vec![SSH_AGENT_FAILURE]);
@@ -2113,5 +2308,64 @@ MC4CAQAwBQYDK2VwBCIEIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC\n\
             }
             SshKeyImportResult::NeedsPassphrase { .. } => panic!("expected direct import"),
         }
+    }
+
+    #[test]
+    fn git_signing_config_and_allowed_signers_export_enforce_strict_validation_and_file_hygiene() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let key = SshKey::generate(SshKeyAlgorithm::Ed25519, "dev@box", 1_765_000_000).unwrap();
+
+        // Unix snippet escapes shell metacharacters in socket path and uses public key only.
+        let unix_snippet = format_git_signing_config_unix(
+            "/Users/a\"$b`/OpenSecretManager/agent.sock",
+            key.algorithm.wire_name(),
+            &key.public_key_blob,
+        );
+        assert!(unix_snippet
+            .contains("export SSH_AUTH_SOCK=\"/Users/a\\\"\\$b\\`/OpenSecretManager/agent.sock\""));
+        assert!(unix_snippet.contains("git config --global gpg.format ssh"));
+        assert!(unix_snippet.contains(&format!(
+            "git config --global user.signingkey \"key::ssh-ed25519 {}\"",
+            key.public_key_blob
+        )));
+        assert!(unix_snippet.contains("git config --global commit.gpgsign true"));
+        assert!(unix_snippet.contains("git config --global tag.gpgsign true"));
+        assert!(!unix_snippet.contains(&key.private_key));
+
+        // Windows snippet uses owner-only named pipe and Windows OpenSSH ssh-keygen.exe.
+        let win_snippet =
+            format_git_signing_config_windows(key.algorithm.wire_name(), &key.public_key_blob);
+        assert!(win_snippet.contains(r"\\.\pipe\osm-ssh-agent"));
+        assert!(win_snippet.contains("//./pipe/osm-ssh-agent"));
+        assert!(win_snippet.contains("C:/Windows/System32/OpenSSH/ssh-keygen.exe"));
+        assert!(win_snippet.contains(&format!(
+            "git config --global user.signingkey \"key::ssh-ed25519 {}\"",
+            key.public_key_blob
+        )));
+        assert!(!win_snippet.contains(&key.private_key));
+
+        // Valid allowed_signers write sets 0600 permissions, appends newline, and refuses overwrite/symlink.
+        let entry = key.allowed_signers_entry("dev@example.com").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("allowed_signers");
+        let saved_name = write_allowed_signers_file(&out_path, &entry).unwrap();
+        assert_eq!(saved_name, "allowed_signers");
+        assert_eq!(
+            std::fs::read_to_string(&out_path).unwrap(),
+            format!("{entry}\n")
+        );
+        let mode = std::fs::metadata(&out_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Existing regular file must not be clobbered.
+        let exists_err = write_allowed_signers_file(&out_path, &entry).unwrap_err();
+        assert_eq!(exists_err.code, "exists");
+
+        // Symlink target must be rejected fail-closed.
+        let link_path = dir.path().join("allowed_signers_link");
+        std::os::unix::fs::symlink(&out_path, &link_path).unwrap();
+        let link_err = write_allowed_signers_file(&link_path, &entry).unwrap_err();
+        assert_eq!(link_err.code, "invalid_item");
     }
 }

@@ -550,6 +550,7 @@ let previewSshSign: SshSignAsked | null = previewAsks("ssh-sign") ? {
   comment: PREVIEW_SSH_KEY.comment,
   operationKind: previewAsks("ssh-sign-unknown") ? "unknown" : previewAsks("ssh-sign-login") ? "userauth" : "sshsig",
   operationDetail: previewAsks("ssh-sign-unknown") ? "" : "git",
+  hashAlgorithm: previewAsks("ssh-sign-unknown") || previewAsks("ssh-sign-login") ? null : previewAsks("ssh-sign-sha256") ? "sha256" : "sha512",
   secondsLeft: 60,
 } : null;
 
@@ -1541,6 +1542,35 @@ const previewBridge: DesktopBridge = {
     const entry = previewEntries.find((existing) => existing.id === id);
     const pub = entry ? previewDetail(entry).sshKey?.publicKey : null;
     if (pub) await navigator.clipboard?.writeText(pub);
+  },
+  async copySshAllowedSigners(id, principal) {
+    const entry = previewEntries.find((existing) => existing.id === id);
+    const sshKey = entry ? previewDetail(entry).sshKey : null;
+    if (!sshKey) throw { code: "not_found", message: "this item does not have an SSH key" };
+    if (!principal || principal.length > 256 || /[\s"'\\,#;\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/.test(principal)) {
+      throw { code: "invalid_item", message: "signing identity cannot contain whitespace, quotes, commas, or control characters" };
+    }
+    const [keyType, blob] = sshKey.publicKey.split(" ");
+    await navigator.clipboard?.writeText(`${principal} namespaces="git" ${keyType} ${blob}`);
+  },
+  async exportSshAllowedSigners(id, principal) {
+    const entry = previewEntries.find((existing) => existing.id === id);
+    const sshKey = entry ? previewDetail(entry).sshKey : null;
+    if (!sshKey) throw { code: "not_found", message: "this item does not have an SSH key" };
+    if (!principal || principal.length > 256 || /[\s"'\\,#;\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/.test(principal)) {
+      throw { code: "invalid_item", message: "signing identity cannot contain whitespace, quotes, commas, or control characters" };
+    }
+    return "allowed_signers";
+  },
+  async copyGitSigningConfig(id) {
+    const entry = previewEntries.find((existing) => existing.id === id);
+    const sshKey = entry ? previewDetail(entry).sshKey : null;
+    if (!sshKey) throw { code: "not_found", message: "this item does not have an SSH key" };
+    const status = await this.sshAgentStatus();
+    const [keyType, blob] = sshKey.publicKey.split(" ");
+    await navigator.clipboard?.writeText(
+      `export SSH_AUTH_SOCK="${status.socketPath}"\ngit config --global gpg.format ssh\ngit config --global user.signingkey "key::${keyType} ${blob}"\ngit config --global commit.gpgsign true\ngit config --global tag.gpgsign true`,
+    );
   },
   async generateSshKey(id, _expectedRevision, algorithm: SshKeyAlgorithm, comment: string) {
     const entry = previewEntries.find((existing) => existing.id === id);

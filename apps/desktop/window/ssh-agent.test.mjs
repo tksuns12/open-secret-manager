@@ -34,6 +34,27 @@ describe("opt-in Desktop SSH Agent and SSH keys", () => {
     await card.getByRole("button", { name: "Copy public key" }).click();
     await page.getByText("SSH public key copied").waitFor();
 
+    // Git commit signing helper: validates principal strictly, copies/exports allowed_signers, copies Git config.
+    await card.getByRole("button", { name: "Git commit signing" }).click();
+    const gitPanel = card.getByTestId("ssh-git-panel");
+    await gitPanel.waitFor();
+    const principalInput = gitPanel.getByLabel("Git signing identity");
+    assert.equal(await principalInput.inputValue(), "dev@laptop");
+    await principalInput.fill("bad principal\"name");
+    await gitPanel.getByRole("button", { name: "Copy allowed_signers" }).click();
+    const principalAlert = gitPanel.getByRole("alert");
+    await principalAlert.waitFor();
+    assert.match(await principalAlert.innerText(), /whitespace|quotes/i);
+
+    await principalInput.fill("dev@example.com");
+    await gitPanel.getByRole("button", { name: "Copy allowed_signers" }).click();
+    await page.getByText("allowed_signers line copied").waitFor();
+    await gitPanel.getByRole("button", { name: "Save allowed_signers…" }).click();
+    await page.getByText("Saved allowed_signers").waitFor();
+    await gitPanel.getByRole("button", { name: "Copy Git signing config" }).click();
+    await page.getByText("Git SSH signing setup copied").waitFor();
+    assert.equal(await scrollsSideways(page), false);
+
     // Open Settings -> SSH Agent is OFF by default, toggle ON, snippet appears.
     await page.getByRole("button", { name: "Settings" }).click();
     const sshCard = page.getByTestId("settings-ssh-agent");
@@ -56,14 +77,18 @@ describe("opt-in Desktop SSH Agent and SSH keys", () => {
     assert.deepEqual(errors, []);
     await page.close();
 
-    // SSH Sign Approval modal (`?ssh&ssh-sign`) shows vault badge, key fingerprint, and approve/10-min/deny
+    // SSH Sign Approval modal (`?ssh&ssh-sign`) shows Git SSHSIG context, hash algorithm, vault badge, and approve/10-min/deny.
     const sign = await app.open("?ssh&ssh-sign");
     await sign.page.setViewportSize(SMALLEST_SIZE);
-    const approval = sign.page.getByTestId("ssh-sign-approval");
+    const signDialog = sign.page.getByRole("dialog", { name: "Git commit / tag signature" });
+    await signDialog.waitFor();
+    const approval = signDialog.getByTestId("ssh-sign-approval");
     await approval.waitFor();
     const approvalText = await approval.innerText();
     assert.match(approvalText, /Personal/);
     assert.match(approvalText, /Recovery codes/);
+    assert.match(approvalText, /SSHSIG · git/);
+    assert.match(approvalText, /sha512/);
     assert.match(approvalText, /SHA256:/);
     assert.equal(await scrollsSideways(sign.page), false);
     await approval.getByRole("button", { name: "Approve & allow for 10 min" }).click();
@@ -71,6 +96,18 @@ describe("opt-in Desktop SSH Agent and SSH keys", () => {
     assert.equal(await sign.page.getByTestId("ssh-sign-approval").count(), 0);
     assert.deepEqual(sign.errors, []);
     await sign.page.close();
+
+    // Korean locale Git SSHSIG modal + sha256 badge.
+    const koSign = await app.open("?lang=ko&ssh&ssh-sign&ssh-sign-sha256");
+    await koSign.page.setViewportSize(SMALLEST_SIZE);
+    const koDialog = koSign.page.getByRole("dialog", { name: "Git 커밋·태그 서명" });
+    await koDialog.waitFor();
+    const koText = await koDialog.getByTestId("ssh-sign-approval").innerText();
+    assert.match(koText, /SSHSIG · git/);
+    assert.match(koText, /sha256/);
+    assert.equal(await scrollsSideways(koSign.page), false);
+    assert.deepEqual(koSign.errors, []);
+    await koSign.page.close();
   });
 
   it("prompts for a passphrase on encrypted OpenSSH key import, handles retries, and imports on success", async () => {

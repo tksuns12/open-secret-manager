@@ -3,13 +3,16 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use osm_vault_core::ssh::{classify_sign_request, decode_agent_message, SshKey};
+use osm_vault_core::ssh::{
+    classify_sign_request, decode_agent_message, format_allowed_signers_entry,
+    validate_allowed_signers_principal, SshKey,
+};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else {
         return;
     };
-    match mode % 4 {
+    match mode % 5 {
         0 => {
             let _ = decode_agent_message(rest);
         }
@@ -26,6 +29,24 @@ fuzz_target!(|data: &[u8]| {
                     None,
                     0,
                 );
+            }
+        }
+        3 => {
+            if let Ok(text) = std::str::from_utf8(rest) {
+                if let Ok(principal) = validate_allowed_signers_principal(text) {
+                    assert!(!principal.is_empty());
+                    assert!(!principal
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control()));
+                }
+                let mut parts = text.splitn(3, '\0');
+                let principal = parts.next().unwrap_or("");
+                let key_type = parts.next().unwrap_or("ssh-ed25519");
+                let blob = parts.next().unwrap_or("");
+                if let Ok(entry) = format_allowed_signers_entry(principal, key_type, blob) {
+                    assert!(entry.contains(" namespaces=\"git\" "));
+                    assert!(!entry.contains('\n') && !entry.contains('\r'));
+                }
             }
         }
         _ => {

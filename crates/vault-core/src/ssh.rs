@@ -39,6 +39,8 @@ use crate::{
 pub const MAX_SSH_KEY_PEM_BYTES: usize = 64 * 1024;
 /// Maximum comment length in Unicode scalar values.
 pub const MAX_SSH_COMMENT_CHARS: usize = 256;
+/// Maximum principal length for OpenSSH `allowed_signers` lines.
+pub const MAX_ALLOWED_SIGNERS_PRINCIPAL_CHARS: usize = 256;
 /// Maximum SSH Agent wire frame payload size (256 KiB).
 pub const MAX_SSH_AGENT_FRAME_BYTES: usize = 256 * 1024;
 
@@ -172,7 +174,10 @@ pub enum SshSignContext {
     /// Standard RFC 4252 `SSH_MSG_USERAUTH_REQUEST` (`ssh`, `git push`, `scp`).
     UserAuth { username: String },
     /// OpenSSH `SSHSIG` signature (`git commit -S`, `ssh-keygen -Y sign`).
-    SshSig { namespace: String },
+    SshSig {
+        namespace: String,
+        hash_algorithm: String,
+    },
     /// Unrecognized raw payload; approval UI warns the owner.
     Unknown,
 }
@@ -402,6 +407,12 @@ impl SshKey {
             .map_err(|_| Error::InvalidItem("SSH public key blob encoding is invalid".into()))
     }
 
+    /// Formats an OpenSSH `allowed_signers` entry scoped strictly to the `git`
+    /// `SSHSIG` namespace (`<principal> namespaces="git" <key_type> <base64>`).
+    pub fn allowed_signers_entry(&self, principal: &str) -> Result<String> {
+        format_allowed_signers_entry(principal, self.algorithm.wire_name(), &self.public_key_blob)
+    }
+
     /// Signs `data` and returns the canonical SSH wire signature blob for
     /// `SSH_AGENT_SIGN_RESPONSE`. Refuses unsupported non-zero signature flags.
     pub fn sign_ssh_wire(&self, data: &[u8], flags: u32) -> Result<Vec<u8>> {
@@ -570,26 +581,111 @@ pub fn ssh_fingerprint(public_key_wire_blob: &[u8]) -> String {
     format!("SHA256:{}", Base64Unpadded::encode_string(&digest))
 }
 
+/// Validates a single principal identifier (typically an email address like
+/// `alice@example.com`) for an OpenSSH `allowed_signers` line.
+///
+/// Rejects empty inputs, inputs longer than [`MAX_ALLOWED_SIGNERS_PRINCIPAL_CHARS`],
+/// any whitespace (including spaces, tabs, CR, LF), control or bidi-override
+/// characters, quotes, commas, backslashes, `#`, and `;` so untrusted text
+/// cannot inject additional principals, options, comments, or lines.
+pub fn validate_allowed_signers_principal(principal: &str) -> Result<String> {
+    if principal.is_empty() {
+        return Err(Error::InvalidItem(
+            "signing identity cannot be empty".into(),
+        ));
+    }
+    if principal.chars().count() > MAX_ALLOWED_SIGNERS_PRINCIPAL_CHARS {
+        return Err(Error::InvalidItem(
+            "signing identity exceeds the 256-character limit".into(),
+        ));
+    }
+    if principal.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || is_bidi_control(c)
+            || matches!(c, '"' | '\'' | ',' | '\\' | '#' | ';')
+    }) {
+        return Err(Error::InvalidItem(
+            "signing identity cannot contain whitespace, quotes, commas, or control characters"
+                .into(),
+        ));
+    }
+    Ok(principal.to_owned())
+}
+
+/// Formats one OpenSSH `allowed_signers` line scoped strictly to the `git`
+/// `SSHSIG` namespace: `<principal> namespaces="git" <key_type> <base64>`.
+pub fn format_allowed_signers_entry(
+    principal: &str,
+    key_type: &str,
+    public_key_blob: &str,
+) -> Result<String> {
+    let principal = validate_allowed_signers_principal(principal)?;
+    let canonical_type = match key_type {
+        "ssh-ed25519" => "ssh-ed25519",
+        "ecdsa-sha2-nistp256" => "ecdsa-sha2-nistp256",
+        _ => {
+            return Err(Error::InvalidItem(
+                "unsupported SSH public key type for allowed_signers".into(),
+            ))
+        }
+    };
+    if public_key_blob.is_empty()
+        || public_key_blob.len() > 2048
+        || public_key_blob
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(Error::InvalidItem(
+            "invalid SSH public key blob for allowed_signers".into(),
+        ));
+    }
+    let decoded = Base64::decode_vec(public_key_blob)
+        .map_err(|_| Error::InvalidItem("invalid SSH public key Base64".into()))?;
+    let mut r = WireReader::new(&decoded);
+    let wire_type = r.read_string()?;
+    if wire_type != canonical_type.as_bytes() {
+        return Err(Error::InvalidItem(
+            "SSH public key blob type mismatch".into(),
+        ));
+    }
+    Ok(format!(
+        "{principal} namespaces=\"git\" {canonical_type} {public_key_blob}"
+    ))
+}
+
 /// Classifies an `SSH_AGENTC_SIGN_REQUEST` data buffer for human-readable
 /// approval display.
 pub fn classify_sign_request(data: &[u8]) -> SshSignContext {
     if data.starts_with(b"SSHSIG") {
+        // OpenSSH PROTOCOL.sshsig §3 signed data envelope:
+        // "SSHSIG" || string(namespace) || string(reserved == "")
+        // || string(hash_algorithm) || string(H(message))
         let mut r = WireReader::new(&data[6..]);
-        if let (Ok(ns), Ok(_reserved), Ok(hash_alg), Ok(hash_val)) = (
+        if let (Ok(ns), Ok(reserved), Ok(hash_alg), Ok(hash_val)) = (
             r.read_string(),
             r.read_string(),
             r.read_string(),
             r.read_string(),
         ) {
+            let expected_hash_len = match hash_alg {
+                b"sha256" => Some(32usize),
+                b"sha512" => Some(64usize),
+                _ => None,
+            };
             if r.is_empty()
+                && reserved.is_empty()
                 && !ns.is_empty()
                 && ns.len() <= 64
-                && !hash_alg.is_empty()
-                && !hash_val.is_empty()
                 && ns.iter().all(|b| b.is_ascii_graphic())
+                && expected_hash_len == Some(hash_val.len())
             {
                 let namespace = String::from_utf8_lossy(ns).into_owned();
-                return SshSignContext::SshSig { namespace };
+                let hash_algorithm = String::from_utf8_lossy(hash_alg).into_owned();
+                return SshSignContext::SshSig {
+                    namespace,
+                    hash_algorithm,
+                };
             }
         }
         return SshSignContext::Unknown;
@@ -663,6 +759,11 @@ pub fn decode_agent_message(payload: &[u8]) -> Result<SshAgentRequest> {
             if !r.is_empty() {
                 return Err(Error::InvalidItem(
                     "unexpected trailing bytes in SIGN_REQUEST".into(),
+                ));
+            }
+            if key_blob.is_empty() || data.is_empty() {
+                return Err(Error::InvalidItem(
+                    "SSH sign request is missing key blob or payload".into(),
                 ));
             }
             Ok(SshAgentRequest::SignRequest {
@@ -1111,7 +1212,7 @@ mod tests {
 
     #[test]
     fn classify_sign_request_distinguishes_userauth_sshsig_and_unknown() {
-        // SSHSIG payload
+        // SSHSIG payload (git + sha512)
         let mut sshsig = Vec::from(&b"SSHSIG"[..]);
         write_ssh_string(&mut sshsig, b"git");
         write_ssh_string(&mut sshsig, b"");
@@ -1120,9 +1221,63 @@ mod tests {
         assert_eq!(
             classify_sign_request(&sshsig),
             SshSignContext::SshSig {
-                namespace: "git".into()
+                namespace: "git".into(),
+                hash_algorithm: "sha512".into(),
             }
         );
+
+        // SSHSIG payload (git + sha256)
+        let mut sshsig_256 = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut sshsig_256, b"git");
+        write_ssh_string(&mut sshsig_256, b"");
+        write_ssh_string(&mut sshsig_256, b"sha256");
+        write_ssh_string(&mut sshsig_256, &[0xCD; 32]);
+        assert_eq!(
+            classify_sign_request(&sshsig_256),
+            SshSignContext::SshSig {
+                namespace: "git".into(),
+                hash_algorithm: "sha256".into(),
+            }
+        );
+
+        // SSHSIG non-empty reserved field -> Unknown (fail closed)
+        let mut bad_reserved = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut bad_reserved, b"git");
+        write_ssh_string(&mut bad_reserved, b"nonempty");
+        write_ssh_string(&mut bad_reserved, b"sha512");
+        write_ssh_string(&mut bad_reserved, &[0xAB; 64]);
+        assert_eq!(
+            classify_sign_request(&bad_reserved),
+            SshSignContext::Unknown
+        );
+
+        // SSHSIG unsupported hash algorithm (sha1 / md5) -> Unknown
+        let mut bad_alg = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut bad_alg, b"git");
+        write_ssh_string(&mut bad_alg, b"");
+        write_ssh_string(&mut bad_alg, b"sha1");
+        write_ssh_string(&mut bad_alg, &[0xAB; 20]);
+        assert_eq!(classify_sign_request(&bad_alg), SshSignContext::Unknown);
+
+        // SSHSIG mismatched digest length (sha512 with 32 bytes, sha256 with 64 bytes) -> Unknown
+        let mut bad_len_512 = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut bad_len_512, b"git");
+        write_ssh_string(&mut bad_len_512, b"");
+        write_ssh_string(&mut bad_len_512, b"sha512");
+        write_ssh_string(&mut bad_len_512, &[0xAB; 32]);
+        assert_eq!(classify_sign_request(&bad_len_512), SshSignContext::Unknown);
+
+        let mut bad_len_256 = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut bad_len_256, b"git");
+        write_ssh_string(&mut bad_len_256, b"");
+        write_ssh_string(&mut bad_len_256, b"sha256");
+        write_ssh_string(&mut bad_len_256, &[0xAB; 64]);
+        assert_eq!(classify_sign_request(&bad_len_256), SshSignContext::Unknown);
+
+        // SSHSIG with trailing byte -> Unknown
+        let mut trailing = sshsig.clone();
+        trailing.push(0x00);
+        assert_eq!(classify_sign_request(&trailing), SshSignContext::Unknown);
 
         // RFC 4252 userauth payload
         let mut auth = Vec::new();
@@ -1146,6 +1301,98 @@ mod tests {
             classify_sign_request(b"arbitrary-bytes"),
             SshSignContext::Unknown
         );
+    }
+
+    #[test]
+    fn allowed_signers_principal_validation_and_formatting() {
+        let ed =
+            SshKey::generate(SshKeyAlgorithm::Ed25519, "ignored comment with spaces", 1).unwrap();
+        let entry = ed.allowed_signers_entry("alice@example.com").unwrap();
+        assert_eq!(
+            entry,
+            format!(
+                "alice@example.com namespaces=\"git\" ssh-ed25519 {}",
+                ed.public_key_blob
+            )
+        );
+        // Untrusted key comment is never interpolated into allowed_signers.
+        assert!(!entry.contains("ignored comment"));
+
+        let p256 = SshKey::generate(SshKeyAlgorithm::EcdsaP256, "work", 2).unwrap();
+        let p256_entry = p256.allowed_signers_entry("ops+prod@corp.example").unwrap();
+        assert_eq!(
+            p256_entry,
+            format!(
+                "ops+prod@corp.example namespaces=\"git\" ecdsa-sha2-nistp256 {}",
+                p256.public_key_blob
+            )
+        );
+
+        // Strict principal rejection: empty, oversized, whitespace, newlines, quotes, commas, #, ;, \, control/bidi.
+        let oversized = "a".repeat(MAX_ALLOWED_SIGNERS_PRINCIPAL_CHARS + 1);
+        for bad in [
+            "",
+            " ",
+            " alice@example.com",
+            "alice@example.com ",
+            "alice bob",
+            "alice\nbob",
+            "alice\rbob",
+            "alice\tbob",
+            "alice\"@example.com",
+            "alice'@example.com",
+            "alice@example.com,bob@example.com",
+            "#alice@example.com",
+            "alice@example.com;cmd",
+            "alice\\bob",
+            "alice\x00bob",
+            "alice\u{202E}bob",
+            oversized.as_str(),
+        ] {
+            assert!(
+                validate_allowed_signers_principal(bad).is_err(),
+                "principal should be rejected: {bad:?}"
+            );
+            assert!(ed.allowed_signers_entry(bad).is_err());
+        }
+
+        // Malformed public key type or mismatched wire blob rejected.
+        assert!(
+            format_allowed_signers_entry("alice@example.com", "ssh-rsa", &ed.public_key_blob)
+                .is_err()
+        );
+        assert!(format_allowed_signers_entry(
+            "alice@example.com",
+            "ecdsa-sha2-nistp256",
+            &ed.public_key_blob
+        )
+        .is_err());
+        assert!(
+            format_allowed_signers_entry("alice@example.com", "ssh-ed25519", "not base64\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn decode_agent_message_rejects_malformed_sign_frames() {
+        // Empty key_blob or empty data rejected.
+        let mut empty_key = vec![SSH_AGENTC_SIGN_REQUEST];
+        write_ssh_string(&mut empty_key, b"");
+        write_ssh_string(&mut empty_key, b"data");
+        empty_key.extend_from_slice(&0u32.to_be_bytes());
+        assert!(decode_agent_message(&empty_key).is_err());
+
+        let mut empty_data = vec![SSH_AGENTC_SIGN_REQUEST];
+        write_ssh_string(&mut empty_data, b"keyblob");
+        write_ssh_string(&mut empty_data, b"");
+        empty_data.extend_from_slice(&0u32.to_be_bytes());
+        assert!(decode_agent_message(&empty_data).is_err());
+
+        // Truncated length prefix or oversized frame rejected.
+        assert!(decode_agent_message(&[SSH_AGENTC_SIGN_REQUEST, 0, 0]).is_err());
+        assert!(decode_agent_message(&[SSH_AGENTC_SIGN_REQUEST, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+        let oversized = vec![SSH_AGENTC_REQUEST_IDENTITIES; MAX_SSH_AGENT_FRAME_BYTES + 1];
+        assert!(decode_agent_message(&oversized).is_err());
     }
 
     #[test]
