@@ -425,7 +425,10 @@ pub fn rp_id_valid(rp_id: &str) -> bool {
         || last
             .strip_prefix("0x")
             .is_some_and(|rest| rest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    rp_id.len() <= 253 && labels().all(label_valid) && !numeric && psl::domain_str(rp_id).is_some()
+    rp_id.len() <= 253
+        && labels().all(label_valid)
+        && !numeric
+        && crate::psl_table::domain_str(rp_id).is_some()
 }
 
 /// Whether a page of `origin` may use passkeys for `rp_id`: the RP ID is
@@ -450,7 +453,7 @@ pub(crate) fn on_site(host: &str, rp_id: &str) -> bool {
     let under = host
         .strip_suffix(rp_id)
         .is_some_and(|rest| rest.ends_with('.'));
-    let above_its_suffix = psl::suffix_str(host).is_some_and(|suffix| {
+    let above_its_suffix = crate::psl_table::suffix_str(host).is_some_and(|suffix| {
         suffix == rp_id
             || suffix
                 .strip_suffix(rp_id)
@@ -575,7 +578,8 @@ fn read<T: for<'de> Deserialize<'de>>(options: &str) -> std::result::Result<T, R
     if options.len() > MAX_OPTIONS {
         return Err(Refusal::Malformed("the request is too large"));
     }
-    serde_json::from_str(options).map_err(|_| Refusal::Malformed("the request does not read"))
+    serde_json::from_slice(options.as_bytes())
+        .map_err(|_| Refusal::Malformed("the request does not read"))
 }
 
 /// The RP ID of a request: as named, or else the page's host. `origin` is

@@ -531,7 +531,9 @@ fn site_of(address: &str) -> Option<(String, bool)> {
                 return Some((host, false));
             }
             (
-                psl::domain_str(&host).map(str::to_owned).unwrap_or(host),
+                crate::psl_table::domain_str(&host)
+                    .map(str::to_owned)
+                    .unwrap_or(host),
                 true,
             )
         }

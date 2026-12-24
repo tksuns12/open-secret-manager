@@ -3883,7 +3883,7 @@ fn parse_proton_csv_urls(raw_url: &str, raw_autofill: &str) -> Vec<String> {
     let trimmed_auto = raw_autofill.trim();
     if !trimmed_auto.is_empty() {
         if trimmed_auto.starts_with('[') {
-            if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed_auto) {
+            if let Ok(mut parsed) = serde_json::from_slice::<Value>(trimmed_auto.as_bytes()) {
                 if let Value::Array(entries) = &mut parsed {
                     for entry in entries.iter_mut().take(MAX_PROTON_EXTRA_FIELDS) {
                         match entry {
@@ -4012,7 +4012,8 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
             "creditcard" | "identity" | "sshkey" | "wifi" | "custom" => {
                 let trimmed_note = raw_note.trim();
                 if trimmed_note.starts_with('{') {
-                    match serde_json::from_str::<BTreeMap<String, Value>>(trimmed_note) {
+                    match serde_json::from_slice::<BTreeMap<String, Value>>(trimmed_note.as_bytes())
+                    {
                         Ok(map) => {
                             let mut content = ProtonContent(map);
                             notes = take_btree_string(&mut content.0, "note");

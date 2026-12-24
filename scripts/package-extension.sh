@@ -126,6 +126,7 @@ git archive --format=zip --prefix=open-secret-manager-extension/ \
     echo "$(rustc --version)"
     echo "$(cargo --version)"
     echo "$(wasm-bindgen --version)"
+    if command -v wasm-opt >/dev/null 2>&1; then echo "$(wasm-opt --version)"; fi
     echo "node $(node --version), npm $(npm --version)"
     echo "osm_wasm_bridge_bg.wasm $(shasum -a 256 "$build_dir/dist/firefox/osm_wasm_bridge_bg.wasm" | awk '{print $1}')"
     echo "osm_wasm_vault_bg.wasm $(shasum -a 256 "$build_dir/dist/firefox/osm_wasm_vault_bg.wasm" | awk '{print $1}')"
