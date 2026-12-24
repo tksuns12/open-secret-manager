@@ -4,6 +4,7 @@
 
 mod archive;
 mod attachments;
+mod auto_backup;
 mod away;
 mod backup;
 #[cfg(test)]
@@ -2394,6 +2395,7 @@ pub fn run() {
             network::start(app.handle());
             browser::start(app.handle());
             ssh_agent::start_if_enabled(app.handle());
+            auto_backup::start_periodic_loop(app.handle());
             away::start(app.handle());
             Ok(())
         })
@@ -2459,6 +2461,11 @@ pub fn run() {
             backup::choose_backup,
             backup::restore_backup,
             backup::reset_password,
+            auto_backup::auto_backup_status,
+            auto_backup::choose_auto_backup_folder,
+            auto_backup::configure_auto_backup,
+            auto_backup::clear_auto_backup_folder,
+            auto_backup::run_auto_backup_now,
             export::export_fido_cxf,
             change_password,
             network::sync_status,

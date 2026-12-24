@@ -1,12 +1,184 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useState } from "react";
-import { Copy, Keyboard, ShieldCheck } from "lucide-react";
+import { Copy, FolderOpen, HardDriveDownload, Keyboard, ShieldCheck } from "lucide-react";
 import { bridge } from "../bridge";
 import { useI18n, type LocalePreference } from "../i18n";
 import type { ThemePreference } from "../theme";
 import { AUTO_LOCK_CHOICES, commandMessage, formatBytes, minutesText } from "../uiHelpers";
-import type { AttachmentStorageInfo, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, SshAgentStatus, UpdateCheck } from "../types";
+import type { AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, SshAgentStatus, UpdateCheck } from "../types";
+
+/** Opt-in per-vault automatic local encrypted backup snapshots with rotation (#95). */
+function AutoBackupSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
+  const { locale, t } = useI18n();
+  const [status, setStatus] = useState<AutoBackupStatus | null>(null);
+  const [keepInput, setKeepInput] = useState("5");
+  const [working, setWorking] = useState(false);
+
+  useEffect(() => {
+    if (locked) {
+      setStatus(null);
+      return;
+    }
+    let active = true;
+    void bridge.autoBackupStatus().then((found) => {
+      if (!active) return;
+      setStatus(found);
+      setKeepInput(String(found.keepCount));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [locked, refreshKey]);
+
+  async function chooseFolder() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.chooseAutoBackupFolder();
+      if (next) {
+        setStatus(next);
+        setKeepInput(String(next.keepCount));
+        onNotice(t("Automatic backup folder selected"));
+      }
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not select automatic backup folder")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clearFolder() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.clearAutoBackupFolder();
+      setStatus(next);
+      setKeepInput(String(next.keepCount));
+      onNotice(t("Automatic backup folder cleared"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not update automatic backup setting")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function saveConfig(enabled: boolean, schedule: AutoBackupSchedule, keepCount: number) {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.configureAutoBackup(enabled, schedule, keepCount);
+      setStatus(next);
+      setKeepInput(String(next.keepCount));
+      onNotice(enabled ? t("Automatic local backups updated") : t("Automatic local backups disabled"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not update automatic backup setting")));
+      if (status) setKeepInput(String(status.keepCount));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function runNow() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.runAutoBackupNow();
+      setStatus(next);
+      setKeepInput(String(next.keepCount));
+      onNotice(t("Automatic encrypted backup verified and saved"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Automatic backup failed · previous backups were kept")));
+      void bridge.autoBackupStatus().then(setStatus).catch(() => {});
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const parsedKeep = Number.parseInt(keepInput, 10);
+  const validKeep = Number.isInteger(parsedKeep) && parsedKeep >= 1 && parsedKeep <= 50;
+
+  return <>
+    <h3 className="settings-heading">{t("Automatic local backups")}</h3>
+    {locked ? (
+      <p className="review-hint">{t("Unlock the vault to configure automatic local backups.")}</p>
+    ) : (
+      <div className="storage-card" data-testid="settings-auto-backup">
+        <p className="review-hint">{t("Off by default. Saves verified encrypted .osmbackup (v5) snapshots for this vault into a folder you choose and rotates only this vault's managed snapshots.")}</p>
+        <div className="form-actions">
+          <button type="button" className="secondary" disabled={working} onClick={() => void chooseFolder()}><FolderOpen size={14} aria-hidden="true" /> {status?.hasFolder ? t("Change folder…") : t("Choose folder…")}</button>
+          {status?.hasFolder && <button type="button" className="secondary" disabled={working} onClick={() => void clearFolder()}>{t("Clear folder")}</button>}
+          {status?.hasFolder && status.recoveryEnabled && <button type="button" className="secondary" disabled={working} onClick={() => void runNow()}><HardDriveDownload size={14} aria-hidden="true" /> {t("Back up now")}</button>}
+        </div>
+        <p className="review-hint">
+          {status?.hasFolder && status.folderLabel
+            ? t("Destination folder: {folder}", { folder: status.folderLabel })
+            : t("No destination folder selected.")}
+        </p>
+        {status && !status.recoveryEnabled && (
+          <p className="field-hint">{t("Enable recovery on this device before turning on automatic backups.")}</p>
+        )}
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={Boolean(status?.enabled)}
+            disabled={working || !status?.hasFolder || !status?.recoveryEnabled}
+            onChange={(event) => {
+              if (!status) return;
+              const keep = validKeep ? parsedKeep : status.keepCount;
+              void saveConfig(event.target.checked, status.schedule, keep);
+            }}
+          /> {t("Enable automatic local backups")}
+        </label>
+        {status?.hasFolder && <>
+          <label>{t("Backup schedule")}
+            <select
+              aria-label={t("Backup schedule")}
+              value={status.schedule}
+              disabled={working}
+              onChange={(event) => {
+                const nextSchedule = event.target.value as AutoBackupSchedule;
+                const keep = validKeep ? parsedKeep : status.keepCount;
+                void saveConfig(status.enabled, nextSchedule, keep);
+              }}
+            >
+              <option value="on_change">{t("On change (debounced)")}</option>
+              <option value="daily">{t("Daily while unlocked")}</option>
+              <option value="weekly">{t("Weekly while unlocked")}</option>
+            </select>
+          </label>
+          <label>{t("Snapshots to keep (1–50)")}
+            <input
+              aria-label={t("Snapshots to keep (1–50)")}
+              type="number"
+              min={1}
+              max={50}
+              value={keepInput}
+              disabled={working}
+              onChange={(event) => setKeepInput(event.target.value)}
+              onBlur={() => {
+                if (!status) return;
+                if (validKeep && parsedKeep !== status.keepCount) {
+                  void saveConfig(status.enabled, status.schedule, parsedKeep);
+                } else if (!validKeep) {
+                  setKeepInput(String(status.keepCount));
+                }
+              }}
+            />
+          </label>
+          {status.lastSnapshotAt && status.lastSnapshotName ? (
+            <p className="review-hint">
+              <strong>{t("Last snapshot: {name}", { name: status.lastSnapshotName })}</strong>
+              {` · ${new Date(status.lastSnapshotAt * 1000).toLocaleString(locale === "ko" ? "ko-KR" : undefined)}`}
+              {` · ${status.snapshotCount === 1 ? t("1 managed snapshot in folder") : t("{count} managed snapshots in folder", { count: status.snapshotCount })}`}
+            </p>
+          ) : (
+            <p className="review-hint">{t("No automatic snapshot saved yet.")}</p>
+          )}
+        </>}
+        {status?.lastError && <p className="field-hint" role="alert">{status.lastError}</p>}
+      </div>
+    )}
+  </>;
+}
 
 function SshAgentSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
   const { t } = useI18n();
@@ -393,6 +565,7 @@ export function SettingsPanel({ localePreference, onLocaleChange, themePreferenc
         <div className="form-actions"><button type="button" className="secondary" disabled={breachChecking} onClick={onOpenBreachCheck}><ShieldCheck size={15} aria-hidden="true" /> {breachChecking ? t("Checking…") : t("Check for breached passwords…")}</button></div>
       </div>
     )}
+    <AutoBackupSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
     <SshAgentSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
     <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
     <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>

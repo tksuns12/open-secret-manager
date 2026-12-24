@@ -1601,7 +1601,8 @@ pub(crate) async fn after_unlock_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc
         }
     }
     emit_if_active(app, slot, "vault-changed", ());
-    schedule_sync_slot(app, slot);
+    schedule_sync_slot_only(app, slot);
+    crate::auto_backup::check_due_on_unlock(app, slot);
 }
 
 /// Records how a sync ended, for one or more sessions.
@@ -1768,8 +1769,9 @@ async fn sync_with_members<R: Runtime>(
     outcome
 }
 
-/// Syncs `slot` shortly after a local change. A newer change restarts the wait.
-pub(crate) fn schedule_sync_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
+/// Syncs `slot` shortly after a local change without re-triggering auto-backup
+/// (used after `osm-backups` note updates).
+pub(crate) fn schedule_sync_slot_only<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
     let generation = slot.network.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     let slot = slot.clone();
@@ -1782,6 +1784,13 @@ pub(crate) fn schedule_sync_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<Vaul
             crate::rows_seen::keep_up_slot(&slot).await;
         }
     });
+}
+
+/// Syncs `slot` shortly after a local change and schedules a debounced
+/// automatic local backup if the owner opted in for `slot`.
+pub(crate) fn schedule_sync_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
+    schedule_sync_slot_only(app, slot);
+    crate::auto_backup::schedule_on_change(app, slot);
 }
 
 #[cfg(test)]
