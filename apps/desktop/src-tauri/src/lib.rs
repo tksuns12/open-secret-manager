@@ -5,6 +5,8 @@
 mod archive;
 mod attachments;
 mod auto_backup;
+#[cfg(test)]
+mod auto_backup_tests;
 mod away;
 mod backup;
 #[cfg(test)]
