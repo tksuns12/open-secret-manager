@@ -1,76 +1,47 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Terminal, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Terminal, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
 import { bridge, hasNativeBridge, previewHasBackup, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
-import { getActiveLocale, tStatic, useI18n, type LocalePreference } from "./i18n";
+import { getActiveLocale, tStatic, useI18n } from "./i18n";
 import { ModalDialog } from "./ModalDialog";
-import { useTheme, type ThemePreference } from "./theme";
+import { useTheme } from "./theme";
+import { commandMessage, formatBytes, kindLabel, LockedVaultHint, MAX_VAULT_SLOTS, minutesText, subtitle, syncDetail, VaultBadge, type InviteState } from "./uiHelpers";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary, WeakReason } from "./types";
+import type { AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+
+const SettingsPanel = lazy(() => import("./panels/SettingsPanel"));
+const DevicesPanel = lazy(() => import("./panels/DevicesPanel").then((m) => ({ default: m.DevicesPanel })));
+const RecoveryPrompt = lazy(() => import("./panels/DevicesPanel").then((m) => ({ default: m.RecoveryPrompt })));
+const BrowserPanel = lazy(() => import("./panels/DevicesPanel").then((m) => ({ default: m.BrowserPanel })));
+const JoinPanel = lazy(() => import("./panels/DevicesPanel").then((m) => ({ default: m.JoinPanel })));
+const ImportPanel = lazy(() => import("./panels/TransferPanels").then((m) => ({ default: m.ImportPanel })));
+const ExportPanel = lazy(() => import("./panels/TransferPanels").then((m) => ({ default: m.ExportPanel })));
+const BackupPanel = lazy(() => import("./panels/TransferPanels").then((m) => ({ default: m.BackupPanel })));
+const RestorePanel = lazy(() => import("./panels/TransferPanels").then((m) => ({ default: m.RestorePanel })));
+const ResetPasswordPanel = lazy(() => import("./panels/TransferPanels").then((m) => ({ default: m.ResetPasswordPanel })));
+const ArchivesPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.ArchivesPanel })));
+const HeldPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.HeldPanel })));
+const HistoryPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.HistoryPanel })));
+const DeletedPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.DeletedPanel })));
+const CommandPalettePanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.CommandPalettePanel })));
+const KeyboardShortcutsPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.KeyboardShortcutsPanel })));
+
+const PANEL_FALLBACK = <div className="device-panel" aria-busy="true" />;
 
 const VAULT_COLORS: readonly VaultBadgeColor[] = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"];
-const MAX_VAULT_SLOTS = 8;
-const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
 }
 
-function VaultBadge({ name, color }: { name: string; color?: string }) {
-  return (
-    <span className={`vault-badge vault-color-${color || "cobalt"}`}>
-      <span className="vault-badge-dot" aria-hidden="true" />
-      {name}
-    </span>
-  );
-}
-
-function LockedVaultHint({ count }: { count?: number }) {
-  const { t } = useI18n();
-  if (!count || count <= 0) return null;
-  return (
-    <p className="locked-vault-hint" role="status">
-      <LockKeyhole size={13} aria-hidden="true" />
-      {count === 1 ? t("1 locked vault not searched") : t("{count} locked vaults not searched", { count })}
-    </p>
-  );
-}
-
 const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "SSH keys", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
 const FILTER_ICONS = { "All items": "⌂", Favorites: "★", Logins: "↗", Cards: "▭", "Secure notes": "▤", "SSH keys": <Terminal size={14} aria-hidden="true" />, "Needs attention": "!" } as const;
-/** How long without input in the window locks the vault, as the owner may set it. */
-const AUTO_LOCK_CHOICES = [1, 5, 15, 60, 240];
-function minutesText(minutes: number): string {
-  return minutes === 1 ? tStatic("a minute") : minutes === 60 ? tStatic("an hour") : minutes % 60 === 0 ? tStatic("{hours} hours", { hours: minutes / 60 }) : tStatic("{minutes} minutes", { minutes });
-}
-/** What an item of a kind is called where it has no username to show. */
-function kindLabel(kind: EntryKind): string {
-  return kind === "secure_note" ? tStatic("Secure note") : kind === "identity" ? tStatic("Identity") : kind === "card" ? tStatic("Card") : tStatic("Login");
-}
-/** Human-readable binary file size for attachment metadata. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MiB`;
-}
-/** The line under an item's title in the list: a card's brand and the last four digits of its number, or else the username, passkeys, and file attachments. */
-function subtitle(entry: VaultEntry): string {
-  const files = !entry.attachments ? "" : entry.attachments === 1 ? tStatic("{count} file", { count: 1 }) : tStatic("{count} files", { count: entry.attachments });
-  if (entry.kind === "card") {
-    const base = [entry.brand || tStatic("Card"), entry.cardEnding ? `•••• ${entry.cardEnding}` : ""].filter(Boolean).join(" ");
-    return [base, files].filter(Boolean).join(" · ");
-  }
-  const passkeys = !entry.passkeys ? "" : entry.passkeys === 1 ? tStatic("passkey") : tStatic("{count} passkeys", { count: entry.passkeys });
-  const ssh = entry.hasSshKey ? tStatic("SSH key") : "";
-  return [entry.username || kindLabel(entry.kind), passkeys, ssh, files].filter(Boolean).join(" · ");
-}
 /** Why the system said the owner's session went away from the app. */
 const AWAY: Record<string, MessageKey> = {
   sleep: "the computer went to sleep",
@@ -120,8 +91,6 @@ function inFilter(entry: VaultEntry, filter: Filter, attention: ReadonlyMap<stri
 type EditorState = { mode: "create" } | { mode: "edit"; detail: EntryDetail };
 type WorkspaceView = "settings" | "devices" | "deleted" | "backup" | "archives" | "browser" | "import" | "export";
 type ReviewState = { id: string; title: string; versions: VersionSummary[] };
-/** An invitation waiting for the other device, for one that votes or not. */
-type InviteState = { code: string; votes: boolean; away?: boolean; qr: InviteQr; sas?: string };
 
 /** Topbar wording and colour for each sync state. */
 function syncLabel(status: SyncStatus): { tone: SyncState; text: string } {
@@ -754,7 +723,27 @@ function App() {
       .catch(() => { if (current && workspaceEpochRef.current === epoch) setHealth(null); });
     return () => { current = false; };
   }, [loginRevisionKey, locked]);
-  const attention = useMemo(() => attentionOf(health, breachReport), [health, breachReport, locale]);
+  const attention = useMemo(() => attentionOf(health, breachReport), [health, breachReport, locale, t]);
+  const filterCounts = useMemo<Record<Filter, number>>(() => {
+    const counts: Record<Filter, number> = {
+      "All items": entries.length,
+      Favorites: 0,
+      Logins: 0,
+      Cards: 0,
+      "Secure notes": 0,
+      "SSH keys": 0,
+      "Needs attention": 0,
+    };
+    for (const entry of entries) {
+      if (entry.favorite) counts.Favorites += 1;
+      if (entry.kind === "login") counts.Logins += 1;
+      else if (entry.kind === "card") counts.Cards += 1;
+      else if (entry.kind === "secure_note") counts["Secure notes"] += 1;
+      if (entry.hasSshKey) counts["SSH keys"] += 1;
+      if (attention.has(entry.id)) counts["Needs attention"] += 1;
+    }
+    return counts;
+  }, [entries, attention]);
 
   async function runBreachCheck() {
     if (locked || breachChecking) return;
@@ -797,11 +786,15 @@ function App() {
       setSelectedTag(null);
     }
   }, [allTags, selectedTag]);
-  const visible = useMemo(() => entries.filter((entry) => {
-    const matchesQuery = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase().includes(query.toLowerCase());
-    const matchesTag = !selectedTag || (entry.tags ?? []).some((tag) => tag.toLowerCase() === selectedTag.toLowerCase());
-    return matchesQuery && matchesTag && inFilter(entry, filter, attention);
-  }), [entries, filter, query, selectedTag, attention]);
+  const visible = useMemo(() => {
+    const queryNeedle = query.toLowerCase();
+    const selectedTagLower = selectedTag?.toLowerCase() ?? null;
+    return entries.filter((entry) => {
+      const matchesQuery = !queryNeedle || `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase().includes(queryNeedle);
+      const matchesTag = !selectedTagLower || (entry.tags ?? []).some((tag) => tag.toLowerCase() === selectedTagLower);
+      return matchesQuery && matchesTag && inFilter(entry, filter, attention);
+    });
+  }, [entries, filter, query, selectedTag, attention]);
   const active = entries.find((entry) => entry.id === selected) ?? visible[0];
   // The open item's details, read again when it changes.
   useEffect(() => {
@@ -2115,7 +2108,7 @@ function App() {
           <button className="new-item" onClick={() => { if (!locked) { switchView(null); setEditor({ mode: "create" }); } }} disabled={locked}><Plus size={17} aria-hidden="true" /> {t("New item")} <span aria-hidden="true">⌘ N</span></button>
           <nav className="nav-list" aria-label={t("Vault filters")}>
             <p className="nav-caption">{t("YOUR VAULT")} <span>{entries.length}</span></p>
-            {filters.map((item) => <button key={item} className={`nav-item ${!effectiveView && filter === item ? "active" : ""}`} aria-current={!effectiveView && filter === item ? "page" : undefined} onClick={() => { switchView(null); setEditor(null); setFilter(item); }}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{entries.filter((entry) => inFilter(entry, item, attention)).length}</span></button>)}
+            {filters.map((item) => <button key={item} className={`nav-item ${!effectiveView && filter === item ? "active" : ""}`} aria-current={!effectiveView && filter === item ? "page" : undefined} onClick={() => { switchView(null); setEditor(null); setFilter(item); }}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{filterCounts[item]}</span></button>)}
           </nav>
           <div className="sidebar-bottom">
             <button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button>
@@ -2141,36 +2134,52 @@ function App() {
         </header>
         {effectiveView === "settings" ? (
           <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} breachReport={breachReport} breachChecking={breachChecking} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onBeforeVaultLock={() => { clearUnlockedUiState({ keepView: true }); }} onVaultLocked={() => { showLocked(); endPairing(); loadWorkspaces(); loadFill(); }} onUpdateHandoffFailed={() => { void syncWorkspaceAfterFailedUpdateLock(); }} onOpenShortcuts={() => setShortcutsOpen(true)} onOpenBreachCheck={() => setBreachConfirmOpen(true)} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} breachReport={breachReport} breachChecking={breachChecking} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onBeforeVaultLock={() => { clearUnlockedUiState({ keepView: true }); }} onVaultLocked={() => { showLocked(); endPairing(); loadWorkspaces(); loadFill(); }} onUpdateHandoffFailed={() => { void syncWorkspaceAfterFailedUpdateLock(); }} onOpenShortcuts={() => setShortcutsOpen(true)} onOpenBreachCheck={() => setBreachConfirmOpen(true)} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "devices" ? (
           <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            {!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}
-            <DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRotateKey={() => void rotateVaultKey()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { switchView(null); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              {!locked && !recoveryOn && devices.setup === "ready" && <RecoveryPrompt onEnable={(key) => void enableRecovery(key)} />}
+              <DevicesPanel sync={sync} devices={devices} invite={invite} locked={locked} onInvite={(votes, away) => void startInvite(votes, away)} onAnswer={(accept) => void answerInvite(accept)} onCancelInvite={() => void cancelInvite()} onSync={() => void syncNow()} onFound={() => void foundControlPlane()} onRemove={(device) => void removeDevice(device)} onCancelEnrollment={() => void cancelEnrollment()} onRotateKey={() => void rotateVaultKey()} onRejoined={() => void rejoined()} onRecovered={(key, summary) => void recovered(key, summary)} onUnlock={() => { switchView(null); setNotice(t("Enter the vault password to unlock")); }} rejoining={rejoining} onRejoining={setRejoining} onReset={() => void resetDevice()} onNotice={setNotice} onCopy={(text) => { void bridge.copyInvitation(text).then(() => setNotice(t("Invitation copied · it works once · cleared in 30 seconds")), (error) => setNotice(commandMessage(error, t("Nothing was copied")))); }} onRelayChanged={() => { void bridge.devices().then(setDevices).catch(() => {}); }} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "deleted" && deleted && !locked ? (
           <WorkspacePanel key="deleted" view="deleted" eyebrow={t("DELETED")} title={t("Recently deleted")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, t("{title} restored", { title: item.title }))} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <DeletedPanel items={deleted} onRestore={(item) => void restore(item.id, item.last, item.heads, t("{title} restored", { title: item.title }))} onDismiss={(item) => void dismissDeleted(item)} onEmpty={() => void emptyTrash()} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "backup" && !locked ? (
           <WorkspacePanel key="backup" view="backup" eyebrow={t("BACKUP")} title={t("Back up this vault")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <BackupPanel recoveryOn={recoveryOn} onOpenDevices={() => switchView("devices")} onSaved={loadBackupAge} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <BackupPanel recoveryOn={recoveryOn} onOpenDevices={() => switchView("devices")} onSaved={loadBackupAge} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "archives" ? (
           <WorkspacePanel key="archives" view="archives" eyebrow={t("ARCHIVE")} title={t("Copies put away on this device")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <ArchivesPanel canCopy={!locked} onCopied={() => { const epoch = workspaceEpochRef.current; if (lockedRef.current) return; void bridge.listEntries().then((listed) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setEntries(listed); }).catch(() => {}); }} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <ArchivesPanel canCopy={!locked} onCopied={() => { const epoch = workspaceEpochRef.current; if (lockedRef.current) return; void bridge.listEntries().then((listed) => { if (workspaceEpochRef.current === epoch && !lockedRef.current) setEntries(listed); }).catch(() => {}); }} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "browser" ? (
           <WorkspacePanel key="browser" view="browser" eyebrow={t("BROWSER")} title={t("Filling into a browser")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <BrowserPanel locked={locked} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <BrowserPanel locked={locked} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "import" && !locked ? (
           <WorkspacePanel key="import" view="import" eyebrow={t("IMPORT")} title={t("Bring in logins from another app")} closeLabel={t("Close")} onClose={closeImport}>
-            <ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <ImportPanel onImported={(added) => void imported(added)} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : effectiveView === "export" && !locked ? (
           <WorkspacePanel key="export" view="export" eyebrow={t("EXPORT")} title={t("Export as FIDO CXF")} closeLabel={t("Close")} onClose={() => switchView(null, "export")}>
-            <ExportPanel onOpenBackup={previewMode ? undefined : () => switchView("backup")} onNotice={setNotice} />
+            <Suspense fallback={PANEL_FALLBACK}>
+              <ExportPanel onOpenBackup={previewMode ? undefined : () => switchView("backup")} onNotice={setNotice} />
+            </Suspense>
           </WorkspacePanel>
         ) : (
         <div className="workspace">
@@ -2187,15 +2196,15 @@ function App() {
             })}</div>}
             <div className="entry-list" role="region" aria-label={t("Vault items")}>{visible.map((entry, index) => <button key={entry.id} className={`entry-row ${active?.id === entry.id ? "selected" : ""}`} aria-current={active?.id === entry.id ? "true" : undefined} onClick={() => { setEditor(null); setSelected(entry.id); }} onKeyDown={(event) => onEntryKeyDown(event, index)}><div className={`entry-logo logo-${entry.kind}`} aria-hidden="true">{entry.kind === "secure_note" ? "▤" : entry.title.slice(0, 1)}</div><div className="entry-copy"><strong>{entry.title}</strong><span>{subtitle(entry)}</span></div><div className="entry-meta">{attention.has(entry.id) && <span className="attention" title={attention.get(entry.id)?.join(" ")} aria-label={t("Needs attention")}>!</span>}{entry.favorite && <span className="favorite" aria-label={t("Favorite")}>★</span>}</div></button>)}{visible.length === 0 && <div className="empty-list"><Search size={22} aria-hidden="true" /><strong>{t("No matching items")}</strong><span>{t("Try a different search or filter.")}</span></div>}</div>
           </div>
-          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => switchView("archives")}>{t("Look into the copy that was put away")}</button>}</div> : editor ? <InlineEditorPanel key={editor.mode === "edit" ? editor.detail.id : "create"} eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} onNotice={setNotice} /></InlineEditorPanel> : active ? <div className="detail-inner"><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}{shown && !active.conflict && (shown.attachments?.length ?? 0) < 16 && <button onClick={() => void attachFile()}><Paperclip size={15} aria-hidden="true" /> {t("Attach file")}</button>}{shown && !active.conflict && !shown.sshKey && (active.kind === "secure_note" || active.kind === "login") && <button onClick={() => setSshKeyModalOpen(true)}><Terminal size={15} aria-hidden="true" /> {t("Add SSH key")}</button>}{vaultSlots.length > 1 && shown && !active.conflict && <button onClick={() => setTransferOpen(true)}><ArrowRightLeft size={15} aria-hidden="true" /> {t("Move / Copy")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSaveAttachment={(attachment) => void saveAttachment(attachment)} onCopyAttachmentText={(attachment) => void copyAttachmentText(attachment)} onRemoveAttachment={(attachmentId) => void removeAttachment(attachmentId)} onCopySshPublicKey={() => void copySshPublicKey()} onRemoveSshKey={() => void removeSshKey()} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</div> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
+          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <Suspense fallback={PANEL_FALLBACK}><JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /></Suspense> : locked && vaultStatus === "missing" && restoring ? <Suspense fallback={PANEL_FALLBACK}><RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /></Suspense> : locked && vaultStatus === "locked" && resetting ? <Suspense fallback={PANEL_FALLBACK}><ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /></Suspense> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => switchView("archives")}>{t("Look into the copy that was put away")}</button>}</div> : editor ? <InlineEditorPanel key={editor.mode === "edit" ? editor.detail.id : "create"} eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} onNotice={setNotice} /></InlineEditorPanel> : active ? <div className="detail-inner"><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}{shown && !active.conflict && (shown.attachments?.length ?? 0) < 16 && <button onClick={() => void attachFile()}><Paperclip size={15} aria-hidden="true" /> {t("Attach file")}</button>}{shown && !active.conflict && !shown.sshKey && (active.kind === "secure_note" || active.kind === "login") && <button onClick={() => setSshKeyModalOpen(true)}><Terminal size={15} aria-hidden="true" /> {t("Add SSH key")}</button>}{vaultSlots.length > 1 && shown && !active.conflict && <button onClick={() => setTransferOpen(true)}><ArrowRightLeft size={15} aria-hidden="true" /> {t("Move / Copy")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSaveAttachment={(attachment) => void saveAttachment(attachment)} onCopyAttachmentText={(attachment) => void copyAttachmentText(attachment)} onRemoveAttachment={(attachmentId) => void removeAttachment(attachmentId)} onCopySshPublicKey={() => void copySshPublicKey()} onRemoveSshKey={() => void removeSshKey()} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</div> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
         </div>
         )}
         {rowsChanged && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-changed-card"><strong>{t("Something in this vault's file was taken out, changed, or set back")}</strong><span>{t("Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.")}</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>{t("I understand")}</button></div></div> : rowsUnchecked && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-unchecked-card"><strong>{t("The vault's file could not be checked against an earlier copy")}</strong><span>{t("This computer's keystore did not answer, so this unlock could not tell whether an earlier copy of the vault's file was put in its place. Nothing was found changed. Allow Open Secret Manager in the keystore (the Keychain on macOS, the keyring on Linux) to have it checked again at the next unlock.")}</span><button onClick={() => setRowsUnchecked(false)}>{t("I understand")}</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay" role="region" aria-label={t("Recovery key · store this offline")}><div className="recovery-card"><strong>{t("Recovery key · store this offline")}</strong><code>{recoveryKey}</code><span>{t("It is shown after every unlock until you confirm here that you stored it.")}</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>{t("I stored it")}</button></div></div>}
         <footer className="footer-bar"><div><Wifi size={14} aria-hidden="true" /><span>{previewMode ? t("Development preview") : t("Local vault")}</span><span className="footer-separator" aria-hidden="true">•</span><span>{previewMode ? t("No native sync session") : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : switchView("devices")}>{t("Devices")} <ChevronRight size={14} aria-hidden="true" /></button></footer>
       </main>
       {generatorOpen && <ModalDialog className="generator-modal" eyebrow={t("TOOLS")} title={t("Password generator")} closeLabel={t("Close")} onClose={() => setGeneratorOpen(false)}>{generator && <Generator choice={generator} onChoice={(choice) => void changeGenerator(choice)} onCopy={(value) => void copyGenerated(value)} />}</ModalDialog>}
-      {paletteOpen && !locked && <ModalDialog className="generator-modal palette-modal" eyebrow={t("COMMAND PALETTE")} title={t("Quick search and commands")} closeLabel={t("Close")} onClose={() => setPaletteOpen(false)}><CommandPalettePanel entries={entries} slots={vaultSlots} activeSlotId={activeSlot?.slotId ?? null} unlockedSlotCount={unlockedSlotCount} canCopyPassword={Boolean(shown?.hasPassword)} canCopyTotp={Boolean(shown?.hasTotp)} devicesUnavailable={devicesUnavailable} onClose={() => setPaletteOpen(false)} onSelectEntry={(id) => { switchView(null); setEditor(null); setFilter("All items"); setSelectedTag(null); setSelected(id); }} onSelectSlot={(slotId) => void selectSlot(slotId)} onNewItem={() => { switchView(null); setEditor({ mode: "create" }); }} onCopyPassword={() => void copySecret("password")} onCopyTotp={() => void copySecret("code")} onOpenGenerator={() => setGeneratorOpen(true)} onOpenSettings={() => switchView("settings")} onOpenDevices={() => switchView("devices")} onLock={() => void lock()} onLockAll={() => void lockAll()} onOpenShortcuts={() => setShortcutsOpen(true)} /></ModalDialog>}
-      {shortcutsOpen && <ModalDialog className="generator-modal" eyebrow={t("SHORTCUTS")} title={t("Keyboard shortcuts")} closeLabel={t("Close")} onClose={() => setShortcutsOpen(false)}><KeyboardShortcutsPanel /></ModalDialog>}
+      {paletteOpen && !locked && <ModalDialog className="generator-modal palette-modal" eyebrow={t("COMMAND PALETTE")} title={t("Quick search and commands")} closeLabel={t("Close")} onClose={() => setPaletteOpen(false)}><Suspense fallback={PANEL_FALLBACK}><CommandPalettePanel entries={entries} slots={vaultSlots} activeSlotId={activeSlot?.slotId ?? null} unlockedSlotCount={unlockedSlotCount} canCopyPassword={Boolean(shown?.hasPassword)} canCopyTotp={Boolean(shown?.hasTotp)} devicesUnavailable={devicesUnavailable} onClose={() => setPaletteOpen(false)} onSelectEntry={(id) => { switchView(null); setEditor(null); setFilter("All items"); setSelectedTag(null); setSelected(id); }} onSelectSlot={(slotId) => void selectSlot(slotId)} onNewItem={() => { switchView(null); setEditor({ mode: "create" }); }} onCopyPassword={() => void copySecret("password")} onCopyTotp={() => void copySecret("code")} onOpenGenerator={() => setGeneratorOpen(true)} onOpenSettings={() => switchView("settings")} onOpenDevices={() => switchView("devices")} onLock={() => void lock()} onLockAll={() => void lockAll()} onOpenShortcuts={() => setShortcutsOpen(true)} /></Suspense></ModalDialog>}
+      {shortcutsOpen && <ModalDialog className="generator-modal" eyebrow={t("SHORTCUTS")} title={t("Keyboard shortcuts")} closeLabel={t("Close")} onClose={() => setShortcutsOpen(false)}><Suspense fallback={PANEL_FALLBACK}><KeyboardShortcutsPanel /></Suspense></ModalDialog>}
       {breachConfirmOpen && !locked && <ModalDialog className="generator-modal" eyebrow={t("BREACH CHECK")} title={t("Check for breached passwords")} closeLabel={t("Close")} onClose={() => { if (!breachChecking) setBreachConfirmOpen(false); }}>
         <div className="device-panel">
           <p className="review-hint">{t("Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order.")}</p>
@@ -2207,8 +2216,8 @@ function App() {
         </div>
       </ModalDialog>}
       {review && <ModalDialog className="generator-modal modal-wide" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{review.versions.some((candidate) => (candidate.attachments?.length ?? 0) > 0) && <><dt>{t("Attachments")}</dt><dd>{version.attachments && version.attachments.length > 0 ? version.attachments.map((attachment) => `${attachment.filename} (${formatBytes(attachment.plaintextSize)})`).join(", ") : t("None")}</dd></>}{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
-      {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
-      {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
+      {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><Suspense fallback={PANEL_FALLBACK}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></Suspense></ModalDialog>}
+      {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><Suspense fallback={PANEL_FALLBACK}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></Suspense></ModalDialog>}
       {addVaultOpen && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Add vault")} closeLabel={t("Close")} onClose={() => setAddVaultOpen(false)}><AddVaultPanel existingCount={vaultSlots.length} onCancel={() => setAddVaultOpen(false)} onCreate={(name, color) => void createSlot(name, color)} /></ModalDialog>}
       {manageSlot && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Manage vault")} closeLabel={t("Close")} onClose={() => setManageSlot(null)}><ManageVaultPanel slot={manageSlot} canRemove={vaultSlots.length > 1} onCancel={() => setManageSlot(null)} onSave={(name, color) => void renameSlot(manageSlot.slotId, name, color)} onLock={() => void lockSingleSlot(manageSlot.slotId)} onRemove={(keepArchive) => void removeSlot(manageSlot.slotId, keepArchive)} /></ModalDialog>}
       {transferOpen && !locked && activeSlot && shown && <ModalDialog className="generator-modal" eyebrow={t("TRANSFER ITEM")} title={t("Copy or move “{title}”", { title: shown.title })} closeLabel={t("Close")} onClose={() => setTransferOpen(false)}><TransferItemPanel sourceSlotId={activeSlot.slotId} slots={vaultSlots} onCancel={() => setTransferOpen(false)} onConfirm={(destSlotId, moveItem) => void transferActiveItem(destSlotId, moveItem)} /></ModalDialog>}
@@ -2218,242 +2227,6 @@ function App() {
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"} role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={15} aria-hidden="true" />{notice}</div>}
     </div>
   );
-}
-
-function syncDetail(status: SyncStatus): string {
-  if (status.state === "removed") return tStatic("This device was removed from the vault");
-  if (status.replaced.length > 0 && status.state !== "syncing") return tStatic("Device {device} answers as a different device", { device: shortDevice(status.replaced[0]) });
-  if (status.state === "local") return tStatic("Only device");
-  if (status.state === "error") return status.message ?? tStatic("Sync failed");
-  if (status.state === "syncing") return tStatic("Syncing with your devices");
-  if (status.lastSyncedAt) return tStatic("Last synced {time}", { time: new Date(status.lastSyncedAt * 1000).toLocaleTimeString(getActiveLocale() === "ko" ? "ko-KR" : undefined) });
-  return tStatic("Not synced yet");
-}
-
-/** The first eight hex digits are enough to tell a handful of devices apart. */
-function shortDevice(id: string): string {
-  return id.slice(0, 8);
-}
-
-type DevicesPanelProps = {
-  sync: SyncStatus;
-  devices: DevicesInfo;
-  invite: InviteState | null;
-  locked: boolean;
-  onInvite: (votes: boolean, away?: boolean) => void;
-  onAnswer: (accept: boolean) => void;
-  onCancelInvite: () => void;
-  onSync: () => void;
-  onFound: () => void;
-  onRemove: (device: string) => void;
-  onCancelEnrollment: () => void;
-  onRotateKey: () => void;
-  onRejoined: () => void;
-  onRecovered: (recoveryKey: string, summary: string) => void;
-  /** Takes the owner to the unlock form, which this dialog covers. */
-  onUnlock: () => void;
-  /** Whether this device is joining with the vault it already has. */
-  rejoining: boolean;
-  onRejoining: (active: boolean) => void;
-  /** Puts a removed device's copy away so that it can join again. */
-  onReset: () => void;
-  onNotice: (text: string) => void;
-  onCopy: (text: string) => void;
-  /** The relay was set or taken away here. */
-  onRelayChanged: () => void;
-};
-
-/** The relay the vault's devices reach each other through when they are on
- * different networks, which the owner runs and sets up here once. */
-function RelaySection({ relay, locked, onChanged, onNotice }: { relay: DevicesInfo["relay"]; locked: boolean; onChanged: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
-  const [code, setCode] = useState("");
-  const [stopping, setStopping] = useState(false);
-  async function save(value: string | null) {
-    try {
-      await bridge.setRelay(value);
-      setEditing(false); setCode(""); setStopping(false);
-      onNotice(value === null ? t("Relay no longer used · your other devices stop using it once they sync") : t("Relay set · your other devices use it once they sync"));
-      onChanged();
-    } catch (error) {
-      onNotice(commandMessage(error, t("The relay could not be set")));
-    }
-  }
-  if (editing) {
-    return <div>
-      <p className="review-hint">{t("A relay passes your devices' encrypted connections along when they are on different networks, such as a phone on mobile data and this computer at home. It cannot read them or pass for a device. Run ")}<code>osm-relay</code>{t(" on a machine they can all reach, and paste the code it prints.")}</p>
-      <textarea className="join-code" aria-label={t("Relay code")} rows={3} value={code} onChange={(event) => setCode(event.target.value)} placeholder="OSM-RELAY1-…" />
-      <div className="form-actions"><button className="secondary" onClick={() => { setEditing(false); setCode(""); }}>{t("Cancel")}</button><button className="generate-button" disabled={!code.trim()} onClick={() => void save(code)}>{t("Use this relay")}</button></div>
-    </div>;
-  }
-  if (!relay) {
-    return <button className="link-button" disabled={locked} onClick={() => setEditing(true)}>{t("On different networks? Reach your devices through a relay you run…")}</button>;
-  }
-  return <div className="peer-row relay-row">
-    <div className="device-icon"><Globe size={18} /></div>
-    <div><strong>{t("Relay")}</strong><span>{relay.address} · {relay.connected ? t("connected") : t("not connected")}</span></div>
-    {stopping
-      ? <div className="form-actions"><button className="secondary" onClick={() => setStopping(false)}>{t("Keep it")}</button><button className="generate-button" onClick={() => void save(null)}>{t("Stop using it")}</button></div>
-      : <div className="form-actions"><button className="secondary" disabled={locked} onClick={() => setEditing(true)}>{t("Change…")}</button><button className="secondary" disabled={locked} onClick={() => setStopping(true)}>{t("Stop using it…")}</button></div>}
-  </div>;
-}
-
-/** A phone's invitation as a QR code, dark on light with its border, as scanners expect whatever the window's colours. */
-function InvitationQr({ qr }: { qr: InviteQr }) {
-  const { t } = useI18n();
-  return <svg className="invite-qr" viewBox={`0 0 ${qr.side} ${qr.side}`} shapeRendering="crispEdges" role="img" aria-label={t("QR code of the invitation")}><rect width={qr.side} height={qr.side} fill="#fff" /><path d={qr.path} fill="#000" /></svg>;
-}
-
-function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer, onCancelInvite, onSync, onFound, onRemove, onCancelEnrollment, onRotateKey, onRejoined, onRecovered, onUnlock, rejoining, onRejoining: setRejoining, onReset, onNotice, onCopy, onRelayChanged }: DevicesPanelProps) {
-  const { t } = useI18n();
-  const [removing, setRemoving] = useState<string | null>(null);
-  const [rotating, setRotating] = useState(false);
-  const [choosing, setChoosing] = useState(false);
-  const [away, setAway] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [recovering, setRecovering] = useState(false);
-  const [leaving, setLeaving] = useState(false);
-
-  if (recovering) return <RecoverPanel onCancel={() => setRecovering(false)} onRecovered={onRecovered} onNotice={onNotice} />;
-  if (leaving && devices.setup === "ready") return <LeavePanel onCancel={() => setLeaving(false)} onNotice={onNotice} />;
-  if (devices.setup === "removed") {
-    return <div className="device-panel">
-      <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("This device was removed from the vault")}</strong><span>{t("Your other devices moved to a new key that this device never received. It gets no further changes, and nothing it writes is accepted by them. What it already held stays readable here.")}</span></div></div>
-      <p className="review-hint">{t("A removed device is normally reset on its own. That did not finish here. Resetting moves this device's copy to an archive folder on this computer; it is not deleted. Afterwards, join again with an invitation from one of your other devices.")}</p>
-      {resetting
-        ? <div className="form-actions"><button className="secondary" onClick={() => setResetting(false)}>{t("Keep it as it is")}</button><button className="generate-button" onClick={() => { setResetting(false); onReset(); }}>{t("Reset this device")}</button></div>
-        : <button className="generate-button" onClick={() => setResetting(true)}>{t("Reset this device to join again…")}</button>}
-    </div>;
-  }
-  if (invite?.sas) {
-    return <div className="device-panel">
-      <p className="review-hint">{t("Compare this code with the one on the other device. Confirm only if they are identical.")}</p>
-      <div className="sas-code">{invite.sas}</div>
-      <div className="form-actions"><button className="secondary" onClick={() => onAnswer(false)}>{t("They differ")}</button><button className="generate-button" onClick={() => onAnswer(true)}>{t("Codes match")}</button></div>
-    </div>;
-  }
-  if (invite) {
-    return <div className="device-panel">
-      <p className="review-hint">{t("For {kind}. {how} It works once and expires in 15 minutes.", {
-        kind: invite.votes ? t("a computer that is usually on: it will vote") : t("a phone, or a computer often off: it will not vote"),
-        how: invite.votes ? t("On the other device, choose “Join a vault from another device” and paste this invitation.") : t("On a phone, choose Scan the QR code and point it here; on a computer, choose “Join a vault from another device” and paste this invitation."),
-      })}</p>
-      {invite.away && <p className="review-hint">{t("This invitation also holds your relay's key, so show it only to the device you are adding. That device reaches this one through the relay.")}</p>}
-      {!invite.votes && <InvitationQr qr={invite.qr} />}
-      <div className="generated-value"><code>{invite.code}</code><button onClick={() => onCopy(invite.code)} title={t("Copy invitation")}><Copy size={16} /></button></div>
-      <p className="review-hint">{t("Waiting for the other device… The vault stays unlocked here meanwhile for the time without activity set in Settings; locking it ends the pairing.")}</p>
-      <div className="form-actions"><button className="secondary" onClick={onCancelInvite}>{t("Cancel")}</button></div>
-    </div>;
-  }
-  if (devices.setup === "paired-before") {
-    if (rejoining) return <JoinPanel keepsVault onCancel={() => setRejoining(false)} onJoined={() => { setRejoining(false); onRejoined(); }} onNotice={onNotice} />;
-    return <div className="device-panel">
-      <p className="review-hint">{t("This device was paired by an earlier version. Your devices now agree together on which devices belong to the vault, so that a lost one can be removed. Set that up on one of the two devices only, then invite the other from it. Both keep their vaults.")}</p>
-      {locked
-        ? <button className="generate-button" onClick={onUnlock}>{t("Unlock to continue")}</button>
-        : <><button className="generate-button" onClick={onFound}>{t("Set it up on this device")}</button>
-          <button className="secondary" onClick={() => setRejoining(true)}>{t("I set it up on the other device · join with an invitation")}</button></>}
-    </div>;
-  }
-  if (devices.setup === "joining") {
-    return <div className="device-panel"><p className="review-hint">{t("This device is joining a vault. It becomes a member once the vault's devices have enrolled it.")}</p></div>;
-  }
-  if (devices.setup === "control_missing") {
-    return <div className="device-panel control-missing">
-      <p className="review-hint">{t("This device holds no record of which devices belong to the vault, though the vault has other devices. It takes in nothing your other devices send, and cannot set that record up on its own: a device removed meanwhile could be taken for one of yours. Your vault works here as before. Start over from this device's copy to make a new vault of what it holds, then invite your other devices to it, and remove this device on one of them.")}</p>
-      {locked
-        ? <button className="generate-button" onClick={onUnlock}>{t("Unlock to continue")}</button>
-        : <button className="generate-button" onClick={() => setRecovering(true)}>{t("Start over from this device's copy")}</button>}
-    </div>;
-  }
-  if (devices.setup === "keystore_unavailable" || devices.setup === "keystore_lost") {
-    return <div className="device-panel keystore-refused"><p className="review-hint">{devices.setup === "keystore_lost" ? t(KEYSTORE_LOST) : t(KEYSTORE_UNAVAILABLE)}</p>{locked && <button className="generate-button" onClick={onUnlock}>{t("Unlock")}</button>}</div>;
-  }
-  if (devices.setup !== "ready") {
-    return <div className="device-panel"><p className="review-hint">{locked ? t("Unlock the vault to set up its devices.") : t("Devices are being set up…")}</p>{locked && <button className="generate-button" onClick={onUnlock}>{t("Unlock")}</button>}</div>;
-  }
-
-  if (choosing && !invite) {
-    return <div className="device-panel">
-      <p className="review-hint">{t("What kind of device are you adding? The devices that vote decide together which devices belong to the vault: adding or removing one needs most of them online. A device that does not vote holds the keys and syncs like the others, and being off never holds anything up.")}</p>
-      {devices.relay?.connected && <label className="check-row"><input type="checkbox" checked={away} onChange={(event) => setAway(event.target.checked)} /> <span>{t("The new device is away from your networks, and reaches this one through your relay. The invitation then holds your relay's key: show it only to that device.")}</span></label>}
-      <button className="generate-button" onClick={() => { setChoosing(false); setAway(false); onInvite(true, away && !!devices.relay?.connected); }}>{t("A computer that is usually on · it votes")}</button>
-      <button className="secondary" onClick={() => { setChoosing(false); setAway(false); onInvite(false, away && !!devices.relay?.connected); }}>{t("A phone, or a computer often off · it does not vote")}</button>
-      <div className="form-actions"><button className="secondary" onClick={() => { setChoosing(false); setAway(false); }}>{t("Cancel")}</button></div>
-    </div>;
-  }
-
-  const others = devices.members.filter((member) => !member.thisDevice);
-  // This device first, then the others in the shell's order.
-  const members = [...devices.members.filter((member) => member.thisDevice), ...others];
-  const pending = devices.pending;
-  const replaced = sync.replaced.filter((id) => others.some((member) => member.id === id));
-  // The vault's only device that votes cannot be removed: no change could
-  // complete without it.
-  const onlyVoter = devices.members.filter((member) => member.votes && !member.cutOff).length === 1;
-  const activeMembers = devices.members.filter((member) => !member.cutOff);
-  const pendingPqCount = activeMembers.filter((member) => member.pqReady === false).length;
-  const pqSummary = pendingPqCount > 0
-    ? (pendingPqCount === 1
-      ? t("Waiting for {count} device to register a post-quantum key (ML-KEM-768)", { count: pendingPqCount })
-      : t("Waiting for {count} devices to register a post-quantum key (ML-KEM-768)", { count: pendingPqCount }))
-    : devices.epochPq === "hybrid"
-      ? t("Post-quantum hybrid (ML-KEM-768 + X25519) · transport and key envelopes")
-      : devices.epochPq === "local"
-        ? t("Post-quantum hybrid ready (ML-KEM-768 + X25519) · local epoch key")
-        : t("Current key was sealed classically · all devices are ready to rotate to ML-KEM-768 + X25519");
-  return <div className="device-panel">
-    {devices.networkKey === "in_file" && <p className="review-hint">{t("No keystore on this computer sealed this device's network key, so it is kept in a file only your account can read. It is sealed the next time the app starts with a keystore that answers.")}</p>}
-    {replaced.length > 0 && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Device {device} answers as a different device", { device: shortDevice(replaced[0]) })}</strong><span>{t("Something else now answers at its address, so this device refuses it and cannot sync with it. If you started over as a new vault on that device, this copy was left behind: put it away to join the new vault. If you did not, change nothing here.")}</span></div><button className="conflict-action" onClick={() => setLeaving(true)}>{t("Put this copy away…")}</button></div>}
-    {members.map((member) => <div key={member.id} className="peer-row">
-      <div className="device-icon"><Fingerprint size={18} /></div>
-      <div><strong>{member.thisDevice ? t("This device") : t("Device {device}", { device: shortDevice(member.id) })}</strong><span>{member.thisDevice ? shortDevice(member.id) : sync.replaced.includes(member.id) ? t("{address} · answers as a different device", { address: member.address ?? t("Its address") }) : member.address ?? t("Address not known yet")}{member.votes ? (onlyVoter && !member.thisDevice && !member.cutOff ? t(" · the only device that votes") : "") : t(" · does not vote")}{member.pqReady === false ? t(" · classical key only") : ""}</span>{addressLine(member) && <span className="peer-addresses">{addressLine(member)}</span>}{member.cutOff && <span className="peer-addresses cut-off-note">{member.thisDevice ? t("Cut off: a change no device signed took this device out of your devices, so it no longer takes part in their decisions.") : member.votes ? t("Cut off: a change no device signed took it out of your devices, so it cannot be removed, and what it signs is still trusted. To be rid of it, start over as a new vault.") : t("Cut off: a change no device signed took it out of your devices. The device that leads puts it back, if it has this version of the app; then it can be removed.")}</span>}</div>
-      {!member.thisDevice && !member.cutOff && !pending && !(member.votes && onlyVoter) && (removing === member.id
-        ? <div className="form-actions"><button className="secondary" onClick={() => setRemoving(null)}>{t("Keep")}</button><button className="generate-button" onClick={() => { setRemoving(null); onRemove(member.id); }}>{t("Remove")}</button></div>
-        : <button className="secondary" disabled={locked} onClick={() => setRemoving(member.id)}>{t("Remove…")}</button>)}
-    </div>)}
-    {removing && <p className="review-hint">{t("Removing a device moves the others to a new key that it never receives. It keeps what it already had, so change any passwords it could have seen. This cannot be undone.")}</p>}
-    {pending && pending.kind === "enroll" && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{pending.cancelled ? t("Cancelling an enrollment") : t("Device {device} is joining", { device: shortDevice(pending.device) })}</strong><span>{pending.cancelled ? t("Your devices are undoing it.") : t("It becomes a member{suffix} once it has caught up. Until then no other device can be added or removed. If it never finishes, cancel it; it has received no key.", { suffix: pending.votes ? "" : t(" without a vote") })}</span></div>{!pending.cancelled && <button className="conflict-action" disabled={locked} onClick={onCancelEnrollment}>{t("Cancel enrollment")}</button>}</div>}
-    {pending && pending.kind === "remove" && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Removing device {device}", { device: shortDevice(pending.device) })}</strong><span>{t("Waiting for the remaining devices. The new key takes effect only when they have all agreed; bring them online to finish.")}</span></div></div>}
-    <div className="version-card pq-card">
-      <div className="pq-head">
-        <div>
-          <strong>{t("Key epoch {epoch}", { epoch: devices.epoch })}</strong>
-          <span className="pq-status">{pqSummary}</span>
-        </div>
-        {!rotating && <button className="secondary" disabled={locked || Boolean(pending)} onClick={() => setRotating(true)}>{t("Rotate key…")}</button>}
-      </div>
-      {rotating && <>
-        <p className="review-hint">{t("Moves your vault to a new key epoch without removing any device. New changes use the new key, sealed with ML-KEM-768 + X25519 for every ready device. Earlier epochs stay readable.")}</p>
-        <div className="form-actions">
-          <button className="secondary" onClick={() => setRotating(false)}>{t("Cancel")}</button>
-          <button className="generate-button" disabled={locked || Boolean(pending)} onClick={() => { setRotating(false); onRotateKey(); }}>{t("Rotate key")}</button>
-        </div>
-      </>}
-    </div>
-    <RelaySection relay={devices.relay} locked={locked} onChanged={onRelayChanged} onNotice={onNotice} />
-    <p className="review-hint">{syncDetail(sync)}{sync.pending > 0 ? t(" · {count} waiting for unlock", { count: sync.pending }) : ""}</p>
-    <p className="review-hint">{quorumHint(devices)}</p>
-    {locked && <p className="review-hint">{t("The vault is locked. This device still syncs and takes part in decisions, but adding or removing a device needs it unlocked.")}</p>}
-    <div className="form-actions">
-      {others.some((member) => !member.cutOff) && <button className="secondary" onClick={onSync} disabled={sync.state === "syncing"}>{t("Sync now")}</button>}
-      {locked
-        ? <button className="generate-button" onClick={onUnlock}>{t("Unlock to invite a device")}</button>
-        : <button className="generate-button" onClick={() => setChoosing(true)} disabled={Boolean(pending)}>{t("Invite a device")}</button>}
-    </div>
-    {others.length > 0 && <button className="link-button" onClick={() => setRecovering(true)}>{t("Lost devices and cannot remove them? Start over as a new vault…")}</button>}
-    {others.length > 0 && <button className="link-button" onClick={() => setLeaving(true)}>{t("Another device started over? Put this copy away to join it…")}</button>}
-  </div>;
-}
-
-/** The addresses of a device after the one shown first: for this device,
- * where it tells the others it can be reached, which they learn as they
- * connect; for another, where else it is tried. */
-function addressLine(member: MemberInfo): string | null {
-  if (member.thisDevice) return member.addresses.length > 0 ? tStatic("Tells your other devices it is at {addresses}", { addresses: member.addresses.join(", ") }) : null;
-  const rest = member.addresses.filter((address) => address !== member.address);
-  return rest.length > 0 ? tStatic("Also at {addresses}", { addresses: rest.join(", ") }) : null;
 }
 
 const MIN_GENERATED_PASSWORD_LENGTH = 8;
@@ -3007,291 +2780,6 @@ function PasskeyPanel({ asked, passkey, showVaultBadges, onSend, onUseBrowser, o
   </div>;
 }
 
-/** Which browsers can reach this app, and the switch for each. */
-function BrowserPanel({ locked, onNotice }: { locked: boolean; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [status, setStatus] = useState<BrowserStatus | null>(null);
-  useEffect(() => { void bridge.browserStatus().then(setStatus).catch(() => {}); }, []);
-
-  async function change(browser: BrowserInfo, connect: boolean) {
-    try {
-      setStatus(await (connect ? bridge.connectBrowser(browser.id) : bridge.disconnectBrowser(browser.id)));
-      onNotice(connect ? t("{name} can now reach this app", { name: browser.name }) : t("{name} can no longer reach this app", { name: browser.name }));
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      onNotice(code === "host_missing" ? t("The program that browsers start was not found beside this app")
-        : code === "temporary_place" ? t("This app is running from a place that is gone when it quits")
-        : code === "no_browser" ? t("{name} was not found on this device", { name: browser.name })
-        : commandMessage(error, connect ? t("{name} could not be connected", { name: browser.name }) : t("{name} could not be disconnected", { name: browser.name })));
-    }
-  }
-
-  if (!status) return <div className="device-panel"><p className="review-hint">{t("Looking…")}</p></div>;
-  if (!status.supported) return <div className="device-panel"><p className="review-hint">{t("Filling into a browser is not available on this system.")}</p></div>;
-  return <div className="device-panel">
-    <p className="review-hint">{t("A browser extension can ask this app to fill a login into the page you are on. Each time, this window comes forward and you choose the login here; only its user name and password go to that page. The extension never sees what your vault holds.")}</p>
-    {!status.listening && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("This app is not listening for the browser")}</strong><span>{status.problem ?? t("It could not start listening.")}</span></div></div>}
-    {locked && <p className="review-hint">{t("Unlock the vault to connect or disconnect browsers.")}</p>}
-    {status.browsers.length === 0 && <p className="review-hint">{t("No browser this app can connect was found on this account.")}</p>}
-    {status.browsers.map((browser) => <div key={browser.id} className="peer-row">
-      <div className="device-icon"><Globe size={18} /></div>
-      <div><strong>{browser.name}</strong><span>{browser.state === "connected" ? t("Connected") : browser.state === "other" ? browser.pointsTo ? t("Set up to start another program: {target}", { target: browser.pointsTo }) : t("Set up for something other than this app") : t("Not connected")}</span></div>
-      {browser.state === "connected"
-        ? <button className="secondary" disabled={locked} onClick={() => void change(browser, false)}>{t("Disconnect")}</button>
-        : <button className="secondary" disabled={locked || !status.host || status.temporaryPlace} onClick={() => void change(browser, true)}>{browser.state === "other" ? t("Repair") : t("Connect")}</button>}
-    </div>)}
-    {!status.host && <p className="review-hint">{t("The program that browsers start to reach this app was not found beside it, so no browser can be connected.")}</p>}
-    {status.temporaryPlace && <p className="review-hint">{t("This app is running from a place that is gone when it quits, so no browser can be pointed at it. Install the app first (on a Mac, move it into Applications and open it from there), then connect the browser.")}</p>}
-    <p className="review-hint">{t("Connecting writes one small file into the browser's own folder. It says where that program is and which one extension may start it. Disconnecting removes the file.")}</p>
-    <p className="review-hint">{t("Install the extension from the Chrome Web Store or Firefox's add-ons site, then connect that browser here. Connecting changes nothing you would notice until the extension is installed.")}</p>
-  </div>;
-}
-
-/** How an archived item relates to the vault here now. */
-function relationLabel(item: ArchivedItem): string {
-  switch (item.relation) {
-    case "same": return tStatic("Already in your vault");
-    case "differs": return tStatic("Differs from your vault in {fields}", { fields: item.changed.join(", ") });
-    case "absent": return tStatic("Not in your vault");
-    default: return "";
-  }
-}
-
-/** Copies of a vault that were put away on this device: when it was removed,
- * when it left a vault that was replaced, or when it started over. One can
- * be opened with the password it had, an item copied into the vault here,
- * and the copy deleted. */
-function ArchivesPanel({ canCopy, onCopied, onNotice }: { canCopy: boolean; onCopied: () => void; onNotice: (text: string) => void }) {
-  const { locale, t } = useI18n();
-  const [archives, setArchives] = useState<ArchiveInfo[] | null>(null);
-  const [unlocking, setUnlocking] = useState<string | null>(null);
-  const [password, setPassword] = useState("");
-  const [working, setWorking] = useState(false);
-  const [opened, setOpened] = useState<{ archive: ArchiveInfo; items: ArchivedItem[] } | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
-
-  const load = () => { void bridge.listArchives().then(setArchives).catch(() => setArchives([])); };
-  useEffect(load, []);
-  const when = (archive: ArchiveInfo) => new Date(archive.archivedAt * 1000).toLocaleString(locale === "ko" ? "ko-KR" : undefined);
-
-  async function open(archive: ArchiveInfo) {
-    setWorking(true);
-    try {
-      setOpened({ archive, items: await bridge.openArchive(archive.name, password) });
-      setPassword("");
-      setUnlocking(null);
-    } catch (error) {
-      onNotice((error as { code?: string } | null)?.code === "invalid_credentials" ? t("That is not the password this copy had") : commandMessage(error, t("That copy could not be opened")));
-    }
-    setWorking(false);
-  }
-
-  async function copy(item: ArchivedItem) {
-    if (!opened) return;
-    try {
-      setOpened({ archive: opened.archive, items: await bridge.copyFromArchive(item.id) });
-      onCopied();
-      onNotice(item.relation === "differs" ? t("Copied as “{title} (archived copy)”", { title: item.title }) : t("{title} copied into your vault", { title: item.title }));
-    } catch (error) {
-      onNotice(commandMessage(error, t("That item could not be copied")));
-    }
-  }
-
-  async function close() {
-    await bridge.closeArchive().catch(() => {});
-    setOpened(null);
-  }
-
-  async function remove(archive: ArchiveInfo) {
-    try {
-      await bridge.deleteArchive(archive.name);
-      setDeleting(null);
-      load();
-      onNotice(t("That copy was deleted"));
-    } catch (error) {
-      onNotice(commandMessage(error, t("That copy could not be deleted")));
-    }
-  }
-
-  if (opened) {
-    return <div className="device-panel">
-      <p className="review-hint">{t("The copy put away on {when}. ", { when: when(opened.archive) })}{canCopy ? t("Copying an item adds it to your vault as a new item; nothing here is changed.") : t("Unlock, join, or create a vault to copy items into it.")}{t(" Passwords are not shown here.")}</p>
-      {opened.items.length === 0 && <p className="review-hint">{t("This copy holds no items.")}</p>}
-      {opened.items.map((item) => <div key={item.id} className="peer-row">
-        <div className={`entry-logo logo-${item.kind}`}>{item.kind === "secure_note" ? "▤" : item.title.slice(0, 1)}</div>
-        <div><strong>{item.title}</strong><span>{[item.username || item.url, relationLabel(item), item.conflict ? t("had conflicting versions") : ""].filter(Boolean).join(" · ") || "—"}</span></div>
-        {canCopy && item.relation !== "same" && <button className="secondary" onClick={() => void copy(item)}>{t("Copy into vault")}</button>}
-      </div>)}
-      <div className="form-actions"><button className="secondary" onClick={() => void close()}>{t("Back")}</button></div>
-    </div>;
-  }
-  if (archives === null) return <div className="device-panel"><p className="review-hint">{t("Looking…")}</p></div>;
-  return <div className="device-panel">
-    <p className="review-hint">{archives.length === 0 ? t("No copy of a vault has been put away on this device.") : t("A copy is put away when this device is removed from its vault, leaves a vault that was replaced, or starts over as a new vault. It may hold changes that never reached another device. Open one with the password it had.")}</p>
-    {archives.map((archive) => <div key={archive.name} className="peer-row archive-row">
-      <div className="device-icon"><Archive size={18} /></div>
-      <div><strong>{t("Put away {when}", { when: when(archive) })}</strong><span>{archive.path}</span></div>
-      {deleting === archive.name
-        ? <div className="form-actions"><button className="secondary" onClick={() => setDeleting(null)}>{t("Keep")}</button><button className="generate-button" onClick={() => void remove(archive)}>{t("Delete for good")}</button></div>
-        : unlocking === archive.name
-          ? null
-          : <div className="form-actions">{archive.hasVault && <button className="secondary" onClick={() => { setUnlocking(archive.name); setPassword(""); setDeleting(null); }}>{t("Open…")}</button>}<button className="secondary" onClick={() => { setDeleting(archive.name); setUnlocking(null); }}>{t("Delete…")}</button></div>}
-      {unlocking === archive.name && <div className="unlock-form archive-unlock"><input aria-label={t("Password of that copy")} type="password" autoFocus placeholder={t("The password this copy had")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void open(archive); }} /><button disabled={working || !password} onClick={() => void open(archive)}>{working ? t("Opening…") : t("Open")}</button><button className="archive-cancel" disabled={working} onClick={() => setUnlocking(null)}>{t("Cancel")}</button></div>}
-    </div>)}
-    {deleting && <p className="review-hint">{t("Deleting removes the folder and everything in it from this computer. If the copy holds anything that is not in your vault, open it and copy that first. This cannot be undone.")}</p>}
-  </div>;
-}
-
-/** What a held change would do, in the owner's terms. */
-function heldHeading(change: HeldChange): string {
-  switch (change.change) {
-    case "new": return tStatic("New item · {title}", { title: change.title });
-    case "delete": return change.title ? tStatic("Deletes {title}", { title: change.title }) : tStatic("Deletes an item that is already gone here");
-    case "restore": return tStatic("Brings back {title}, which is deleted here", { title: change.title });
-    default: return tStatic("Changes {title}", { title: change.title });
-  }
-}
-
-/** Changes written by a device outside the vault's devices, for the owner
- * to keep or reject. No secret is shown: a changed password is only named. */
-function HeldPanel({ held, otherDevices, onDecide }: { held: HeldChange[]; otherDevices: boolean; onDecide: (change: HeldChange, keep: boolean) => void }) {
-  const { t } = useI18n();
-  return <>
-    <p className="review-hint">{t("These changes were written by a device that is not one of this vault's devices, usually one you removed. They are not part of your vault until you decide. Passwords are not shown here; a changed one is only named.")}</p>
-    <div className="version-list">{held.map((change) => {
-      const deletion = change.change === "delete";
-      return <div key={change.revision} className="version-card">
-        <div className="version-meta"><strong>{heldHeading(change)}</strong><code>{change.revision.slice(0, 10)}</code></div>
-        <span className="held-author">{change.removedDevice ? t("From device {device}, which was removed from this vault.{extra}", { device: change.device, extra: otherDevices ? t(" Your decision reaches your other devices at the next sync.") : "" }) : t("From device {device}, which this device does not know. If you have just added a device, sync first: its changes are accepted on their own once this device knows it.", { device: change.device })}</span>
-        {!deletion && <dl><dt>{t("Title")}</dt><dd>{change.title}</dd><dt>{t("Username")}</dt><dd>{change.username || "—"}</dd><dt>{t("Website")}</dt><dd>{change.url || "—"}</dd>{change.change === "edit" && <><dt>{t("Differs in")}</dt><dd>{change.changed.join(", ") || t("nothing you would see")}</dd></>}</dl>}
-        {deletion
-          // Deleting on the word of a device outside the vault is not the emphasized answer.
-          ? <div className="form-actions"><button className="secondary" onClick={() => onDecide(change, true)}>{t("Delete the item")}</button><button className="generate-button" onClick={() => onDecide(change, false)}>{t("Keep the item")}</button></div>
-          : <div className="form-actions"><button className="secondary" onClick={() => onDecide(change, false)}>{t("Reject")}</button><button className="generate-button" onClick={() => onDecide(change, true)}>{t("Keep this change")}</button></div>}
-      </div>;
-    })}</div>
-  </>;
-}
-
-/** Saves a backup, which the recovery key opens, and says what it holds as
- * read back from the file. */
-function BackupPanel({ recoveryOn, onOpenDevices, onSaved, onNotice }: { recoveryOn: boolean; onOpenDevices: () => void; onSaved: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState<SavedBackup | null>(null);
-  const [verifying, setVerifying] = useState(false);
-  const [verified, setVerified] = useState<VerifiedBackup | null>(null);
-  const [useOfflineKey, setUseOfflineKey] = useState(false);
-  const [offlineKey, setOfflineKey] = useState("");
-
-  async function save() {
-    setSaving(true);
-    try {
-      const result = await bridge.saveBackup();
-      if (result) { setSaved(result); onSaved(); }
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      onNotice(code === "exists" ? t("A file of that name is already there · an older backup is never replaced, so choose another name") : commandMessage(error, t("The backup could not be saved")));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function verifyExisting() {
-    setVerifying(true);
-    try {
-      const result = await bridge.verifyBackup(useOfflineKey ? offlineKey : undefined);
-      if (result) {
-        setVerified(result);
-        setOfflineKey("");
-      }
-    } catch (error) {
-      setVerified(null);
-      onNotice(commandMessage(error, t("The backup could not be verified")));
-    } finally {
-      setVerifying(false);
-    }
-  }
-
-  const canVerify = !verifying && (useOfflineKey ? offlineKey.trim().length > 0 : recoveryOn);
-
-  return <div className="device-panel">
-    <p className="review-hint">{t("A backup is one encrypted file with every item and its history. It opens with the vault's recovery key, not with a password. Keep the file and the key apart: the file wherever you like, the key offline.")}</p>
-    <p className="review-hint">{t("If every device of this vault is lost, a new computer restores the backup with the recovery key, as a new vault that your other devices join again. Changes made after the backup are not in it.")}</p>
-    {!recoveryOn && <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Recovery is off on this device")}</strong><span>{t("A backup needs it. Turn it on with the recovery key in Devices, or back up from another of your devices.")}</span></div><button className="conflict-action" onClick={onOpenDevices}>{t("Open Devices")}</button></div>}
-    {saved && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>{t("Saved and read back")}</strong><span>{saved.path}</span><span>{t("{items} with {revisions}{attachments}{held}", {
-      items: saved.items === 1 ? t("{count} item", { count: saved.items }) : t("{count} items", { count: saved.items }),
-      revisions: saved.revisions === 1 ? t("{count} version", { count: saved.revisions }) : t("{count} versions", { count: saved.revisions }),
-      attachments: saved.attachments && saved.attachments > 0 ? (saved.attachments === 1 ? t(" · {count} attachment", { count: saved.attachments }) : t(" · {count} attachments", { count: saved.attachments })) : "",
-      held: saved.held > 0 ? t(" · {count} held for review", { count: saved.held }) : "",
-    })}</span></div></div>}
-    <div className="form-actions"><button className="generate-button" disabled={saving || !recoveryOn} onClick={() => void save()}>{saving ? t("Saving…") : saved ? t("Save another backup") : t("Choose where to save")}</button></div>
-
-    <div className="storage-card" data-testid="backup-verify-card">
-      <h3 className="settings-heading">{t("Verify an existing backup")}</h3>
-      <p className="review-hint">{t("Reads a backup file (v4 or v5) and checks its encryption, signatures, and every attachment chunk without changing this vault.")}</p>
-      <label className="check-row"><input type="checkbox" checked={useOfflineKey} disabled={verifying} onChange={(event) => { setUseOfflineKey(event.target.checked); if (!event.target.checked) setOfflineKey(""); }} /> {t("Test a printed or offline recovery key")}</label>
-      {useOfflineKey && (
-        <label>{t("Recovery key")}<input type="password" aria-label={t("Recovery key (OSM-RK1-…)")} placeholder="OSM-RK1-…" value={offlineKey} disabled={verifying} onChange={(event) => setOfflineKey(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canVerify) void verifyExisting(); }} /></label>
-      )}
-      {verified && <div className="conflict-banner saved-banner" data-testid="backup-verified-banner"><ShieldCheck size={16} /><div><strong>{t("Backup verified")}</strong><span>{verified.filename}</span><span>{t("Backup v{version} · {items} with {revisions}{attachments}{held}", {
-        version: verified.formatVersion,
-        items: verified.items === 1 ? t("{count} item", { count: verified.items }) : t("{count} items", { count: verified.items }),
-        revisions: verified.revisions === 1 ? t("{count} version", { count: verified.revisions }) : t("{count} versions", { count: verified.revisions }),
-        attachments: verified.attachments > 0 ? (verified.attachments === 1 ? t(" · {count} attachment", { count: verified.attachments }) : t(" · {count} attachments", { count: verified.attachments })) : "",
-        held: verified.held > 0 ? t(" · {count} held for review", { count: verified.held }) : "",
-      })}</span><span>{verified.matchesActiveVault ? t("Matches this vault") : t("Belongs to another vault (valid with the recovery key provided)")}</span></div></div>}
-      <div className="form-actions"><button type="button" className="secondary" disabled={!canVerify} onClick={() => void verifyExisting()}>{verifying ? t("Verifying…") : t("Verify a backup file…")}</button></div>
-    </div>
-  </div>;
-}
-
-/** On a device without a vault: makes a new vault from a backup, for when
- * no device of the vault is left to join from. */
-function RestorePanel({ onCancel, onRestored, onNotice }: { onCancel: () => void; onRestored: (result: Restored) => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [file, setFile] = useState<string | null>(null);
-  const [recoveryKey, setRecoveryKey] = useState("");
-  const [password, setPassword] = useState("");
-  const [working, setWorking] = useState(false);
-
-  async function choose() {
-    try {
-      const name = await bridge.chooseBackup();
-      if (name) setFile(name);
-    } catch (error) {
-      onNotice(commandMessage(error, t("The backup could not be chosen")));
-    }
-  }
-
-  async function restore() {
-    if (password.length < 12) { onNotice(t("Use at least 12 characters for this device password")); return; }
-    setWorking(true);
-    try {
-      const result = await bridge.restoreBackup(recoveryKey, password);
-      setRecoveryKey("");
-      setPassword("");
-      onRestored(result);
-    } catch (error) {
-      setWorking(false);
-      const code = (error as { code?: string } | null)?.code;
-      if (code === "invalid_credentials") onNotice(t("That recovery key does not open this backup · nothing was changed"));
-      else if (code === "invalid_recovery_key") onNotice(t("That is not a recovery key · check it for typos"));
-      else if (code === "vault_exists") onNotice(t("This device already has a vault · only a device without one restores"));
-      else onNotice(commandMessage(error, t("The backup could not be restored · {problem}", { problem: (error as { message?: string } | null)?.message ?? t("unknown error") })));
-    }
-  }
-
-  return <div className="empty-detail">
-    <HardDriveDownload size={25} /><h2>{t("Restore from a backup")}</h2>
-    <span>{t("Use this only when no device of the vault is left. If one is, join from it instead. A restored vault is a new vault with a new recovery key, and your other devices join it again.")}</span>
-    <div className="form-actions join-actions"><button className="secondary" disabled={working} onClick={() => void choose()}>{file ? t("{file} · choose another", { file }) : t("Choose the backup file")}</button></div>
-    <div className="unlock-form"><input aria-label={t("Recovery key")} type="password" placeholder={t("Recovery key, OSM-RK1-…")} value={recoveryKey} disabled={working} onChange={(event) => setRecoveryKey(event.target.value)} /></div>
-    <div className="unlock-form"><input aria-label={t("New device password")} type="password" placeholder={t("New password for this device")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
-    <div className="form-actions join-actions"><button className="secondary" disabled={working} onClick={onCancel}>{t("Cancel")}</button><button className="generate-button" disabled={working || !file || !recoveryKey.trim() || !password} onClick={() => void restore()}>{working ? t("Restoring…") : t("Restore")}</button></div>
-  </div>;
-}
-
 /** A vault file is on this device that cannot be opened. Nothing can be
  * made over it, so the owner has it put away first. */
 /** In place of the whole window when the app could not start on this
@@ -3314,184 +2802,6 @@ function UnreadablePanel({ problem, onPutAway }: { problem: string; onPutAway: (
     <span>{problem}</span>
     <span>{t("If it was written by a newer version of this app, install that version instead. Otherwise put it away: it moves, untouched, to an archive folder on this computer, and nothing is deleted. Then join from another of your devices, restore a backup, or create a new vault.")}</span>
     <div className="form-actions join-actions"><button className="generate-button" onClick={onPutAway}>{t("Put it away")}</button></div>
-  </div>;
-}
-
-/** For a forgotten password: the recovery key unlocks this device and a new
- * password replaces the old one here. */
-function ResetPasswordPanel({ onCancel, onReset, onNotice }: { onCancel: () => void; onReset: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [recoveryKey, setRecoveryKey] = useState("");
-  const [password, setPassword] = useState("");
-  const [again, setAgain] = useState("");
-  const [working, setWorking] = useState(false);
-
-  async function reset() {
-    if (password.length < 12) { onNotice(t("Use at least 12 characters for this device password")); return; }
-    if (password !== again) { onNotice(t("The two passwords differ")); return; }
-    setWorking(true);
-    try {
-      await bridge.resetPassword(recoveryKey, password);
-      setRecoveryKey("");
-      setPassword("");
-      setAgain("");
-      onReset();
-    } catch (error) {
-      setWorking(false);
-      const code = (error as { code?: string } | null)?.code;
-      if (code === "invalid_credentials") onNotice(t("That recovery key does not open this vault · nothing was changed"));
-      else if (code === "invalid_recovery_key") onNotice(t("That is not a recovery key · check it for typos"));
-      else if (code === "recovery_not_enabled") onNotice(t("Recovery is off on this device · ask another of your devices to remove this one, then join again"));
-      else onNotice(commandMessage(error, t("The password could not be replaced")));
-    }
-  }
-
-  return <div className="empty-detail">
-    <KeyRound size={25} /><h2>{t("Set a new password")}</h2>
-    <span>{t("The recovery key unlocks this device, and the new password replaces the old one here. Your other devices keep their own passwords.")}</span>
-    <div className="unlock-form"><input aria-label={t("Recovery key")} type="password" placeholder={t("Recovery key, OSM-RK1-…")} value={recoveryKey} disabled={working} onChange={(event) => setRecoveryKey(event.target.value)} /></div>
-    <div className="unlock-form"><input aria-label={t("New device password")} type="password" placeholder={t("New password for this device")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
-    <div className="unlock-form"><input aria-label={t("New device password again")} type="password" placeholder={t("The new password again")} value={again} disabled={working} onChange={(event) => setAgain(event.target.value)} /></div>
-    <div className="form-actions join-actions"><button className="secondary" disabled={working} onClick={onCancel}>{t("Cancel")}</button><button className="generate-button" disabled={working || !recoveryKey.trim() || !password || !again} onClick={() => void reset()}>{working ? t("Unlocking…") : t("Set the new password")}</button></div>
-  </div>;
-}
-
-/** The last resort when too many devices are lost for the rest to remove
- * them: this device starts a new vault from what it holds. */
-function RecoverPanel({ onCancel, onRecovered, onNotice }: { onCancel: () => void; onRecovered: (recoveryKey: string, summary: string) => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [working, setWorking] = useState(false);
-
-  async function recover() {
-    setWorking(true);
-    try {
-      const result = await bridge.recoverVault(password);
-      setPassword("");
-      const carried = result.items === 1 ? t("{count} item carried over", { count: result.items }) : t("{count} items carried over", { count: result.items });
-      const conflicts = result.conflicts > 0 ? t(" · {count} still need your decision", { count: result.conflicts }) : "";
-      const held = result.heldLeftBehind > 0 ? t(" · {count} held for review stayed in the old vault", { count: result.heldLeftBehind }) : "";
-      onRecovered(result.recoveryKey, t("New vault started · {carried}{conflicts}{held}", { carried, conflicts, held }));
-    } catch (error) {
-      setWorking(false);
-      onNotice(commandMessage(error, t("The new vault could not be started")));
-    }
-  }
-
-  return <div className="device-panel">
-    <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Start over as a new vault")}</strong><span>{t("Use this only when you cannot reach enough of your devices to remove the lost ones. If they can be reached, remove the lost device instead.")}</span></div></div>
-    <p className="review-hint">{t("This device makes a new vault from what it holds now: the current version of every item, without earlier history. The new vault has new keys and a new recovery key, which you will be shown once.")}</p>
-    <p className="review-hint">{t("Your other devices are not part of the new vault and can no longer sync with this one. On each device you still have, join again with an invitation from here. A lost device keeps what it already had, so change any passwords it could have seen.")}</p>
-    <p className="review-hint">{t("The old vault is not deleted. It is moved, untouched, to an archive folder next to the new one.")}</p>
-    <div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={t("Vault password, to confirm")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
-    <div className="form-actions"><button className="secondary" disabled={working} onClick={onCancel}>{t("Cancel")}</button><button className="generate-button" disabled={working || !password} onClick={() => void recover()}>{working ? t("Starting the new vault…") : t("Start over as a new vault")}</button></div>
-  </div>;
-}
-
-/** For a device left behind when another one started over as a new vault:
- * nothing removed it, so the owner says so here. Its copy goes to an archive
- * folder and the device can then join the new vault. */
-function LeavePanel({ onCancel, onNotice }: { onCancel: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [working, setWorking] = useState(false);
-
-  async function leave() {
-    setWorking(true);
-    try {
-      // On success the shell reports the reset, which closes this dialog.
-      await bridge.leaveVault(password);
-      setPassword("");
-    } catch (error) {
-      setWorking(false);
-      onNotice(commandMessage(error, t("This device's copy could not be put away")));
-    }
-  }
-
-  return <div className="device-panel">
-    <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Put this device's copy away")}</strong><span>{t("Use this only if this vault was replaced: another of your devices started over as a new vault, and this one was left behind.")}</span></div></div>
-    <p className="review-hint">{t("This device's copy of the vault is moved, untouched, to an archive folder on this computer. Nothing is deleted. Afterwards this device has no vault, and joins the new one with an invitation from the device that started it. Anything changed here that never reached that device stays in the archived copy only.")}</p>
-    <p className="review-hint">{t("If your other devices still use this vault, do not do this; remove this device from one of them instead. Put away like this, it would still count as one of the vault's devices and never answer, which can leave the others unable to add or remove a device.")}</p>
-    <div className="unlock-form"><input aria-label={t("Device password")} type="password" placeholder={t("This device's password, to confirm")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
-    <div className="form-actions"><button className="secondary" disabled={working} onClick={onCancel}>{t("Cancel")}</button><button className="generate-button" disabled={working || !password} onClick={() => void leave()}>{working ? t("Putting it away…") : t("Put this copy away")}</button></div>
-  </div>;
-}
-
-/** Says how many devices a change needs, in terms the owner can act on. */
-function quorumHint(devices: DevicesInfo): string {
-  const listed = devices.members.filter((member) => !member.cutOff);
-  const count = listed.length;
-  if (count <= 1) return tStatic("Each device keeps a full encrypted copy and they sync directly, with no server. You will compare a six-digit code on both screens.");
-  const voting = listed.filter((member) => member.votes).length;
-  const others = voting < count ? tStatic(" Devices that do not vote never count toward this.") : "";
-  if (voting === 1) return tStatic("Adding or removing a device needs only the device that votes to be online. It cannot itself be removed while it is the only one: invite a computer that votes first.{others}", { others });
-  if (voting === 2) return tStatic("Adding or removing a device needs both devices that vote online. With three that vote, one can be away or lost and still be removed.{others}", { others });
-  return tStatic("Adding or removing a device needs {quorum} of the {voting} devices that vote online. A locked device still counts while its app is open.{others}", { quorum: devices.quorum, voting, others });
-}
-
-/** A device that joined from another one has its own root key, so the
- * recovery key must be entered once before it can unlock this device. */
-function RecoveryPrompt({ onEnable }: { onEnable: (recoveryKey: string) => void }) {
-  const { t } = useI18n();
-  const [recoveryKey, setRecoveryKey] = useState("");
-  return <div className="device-panel recovery-prompt">
-    <p className="review-hint">{t("Recovery is off on this device. Enter the vault's recovery key once so a forgotten password can be recovered here too. It is checked before it is accepted.")}</p>
-    <div className="unlock-form"><input aria-label={t("Recovery key")} type="password" placeholder="OSM-RK1-…" value={recoveryKey} onChange={(event) => setRecoveryKey(event.target.value)} /><button disabled={!recoveryKey.trim()} onClick={() => { onEnable(recoveryKey); setRecoveryKey(""); }}>{t("Turn on")}</button></div>
-  </div>;
-}
-
-/** Joins a vault from an invitation. With `keepsVault`, this device already
- * holds the vault and only joins its devices, so no new password is asked. */
-function JoinPanel({ keepsVault, onCancel, onJoined, onNotice }: { keepsVault?: boolean; onCancel: () => void; onJoined: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [code, setCode] = useState("");
-  const [sas, setSas] = useState<string | null>(null);
-  const [password, setPassword] = useState("");
-  const [waiting, setWaiting] = useState(false);
-
-  async function connect() {
-    try {
-      setSas((await bridge.joinStart(code.trim())).sas);
-    } catch (error) {
-      onNotice(commandMessage(error, t("Could not reach the inviting device")));
-    }
-  }
-
-  async function finish() {
-    if (!keepsVault && password.length < 12) { onNotice(t("Use at least 12 characters for this device password")); return; }
-    setWaiting(true);
-    try {
-      // Resolves once the owner also confirms on the inviting device and
-      // the vault's devices have enrolled this one.
-      await bridge.joinFinish(keepsVault ? undefined : password);
-      setPassword("");
-      onJoined();
-    } catch (error) {
-      setWaiting(false);
-      setSas(null);
-      onNotice(commandMessage(error, t("Joining did not complete")));
-    }
-  }
-
-  async function cancel() {
-    await bridge.cancelJoin().catch(() => {});
-    onCancel();
-  }
-
-  if (!sas) {
-    return <div className="empty-detail">
-      <Fingerprint size={25} /><h2>{keepsVault ? t("Join your other device") : t("Join an existing vault")}</h2>
-      <span>{t("On your other device, open Devices and choose Invite a device. Paste the invitation here.")}</span>
-      <textarea className="join-code" aria-label={t("Invitation")} rows={4} value={code} onChange={(event) => setCode(event.target.value)} placeholder="OSM-PAIR1-…" />
-      <div className="form-actions join-actions"><button className="secondary" onClick={() => void cancel()}>{t("Cancel")}</button><button className="generate-button" disabled={!code.trim()} onClick={() => void connect()}>{t("Continue")}</button></div>
-    </div>;
-  }
-  return <div className="empty-detail">
-    <ShieldCheck size={25} /><h2>{t("Compare the codes")}</h2>
-    <span>{t("The other device shows a code too. Continue only if they are identical.")}</span>
-    <div className="sas-code">{sas}</div>
-    {!keepsVault && <div className="unlock-form"><input aria-label={t("New device password")} type="password" placeholder={t("New password for this device")} value={password} disabled={waiting} onChange={(event) => setPassword(event.target.value)} /></div>}
-    <div className="form-actions join-actions"><button className="secondary" disabled={waiting} onClick={() => void cancel()}>{t("They differ")}</button><button className="generate-button" disabled={waiting || (!keepsVault && !password)} onClick={() => void finish()}>{waiting ? t("Waiting for your other devices…") : t("Codes match · join")}</button></div>
   </div>;
 }
 
@@ -3737,64 +3047,6 @@ function SshSignApprovalPanel({ asked, onApprove, onDeny }: { asked: SshSignAske
   </div>;
 }
 
-/** Opt-in Desktop SSH Agent settings section (ADR-0006). */
-function SshAgentSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [status, setStatus] = useState<SshAgentStatus | null>(null);
-  const [working, setWorking] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void bridge.sshAgentStatus().then((found) => { if (active) setStatus(found); }).catch(() => {});
-    return () => { active = false; };
-  }, [locked, refreshKey]);
-
-  async function toggle(enabled: boolean) {
-    if (working) return;
-    setWorking(true);
-    try {
-      const next = await bridge.setSshAgentEnabled(enabled);
-      setStatus(next);
-      onNotice(enabled ? t("SSH Agent enabled") : t("SSH Agent disabled"));
-    } catch (error) {
-      onNotice(commandMessage(error, t("Could not update SSH Agent setting")));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function copyConfig() {
-    try {
-      await bridge.copySshAgentConfig();
-      onNotice(t("SSH config snippet copied"));
-    } catch (error) {
-      onNotice(commandMessage(error, t("Could not copy SSH config snippet")));
-    }
-  }
-
-  const runningText = !status?.running
-    ? t("Stopped")
-    : status.unlockedKeyCount === 0
-      ? t("Running · no unlocked keys yet")
-      : status.unlockedKeyCount === 1
-        ? t("Running · 1 unlocked key")
-        : t("Running · {count} unlocked keys", { count: status.unlockedKeyCount });
-
-  return <>
-    <h3 className="settings-heading">{t("SSH Agent")}</h3>
-    <div className="storage-card" data-testid="settings-ssh-agent">
-      <label className="check-row"><input type="checkbox" checked={Boolean(status?.enabled)} disabled={locked || working} onChange={(event) => void toggle(event.target.checked)} /> {t("Enable local SSH Agent")}</label>
-      <p className="review-hint">{locked ? t("Unlock the vault to change SSH Agent.") : t("Off by default. Serves unlocked SSH keys from all unlocked vaults over an owner-only local socket or named pipe, requiring approval before signing.")}</p>
-      {status?.enabled && <>
-        <p className="review-hint"><strong>{runningText}</strong></p>
-        <pre className="ssh-config-snippet"><code>{status.configSnippet}</code></pre>
-        <div className="form-actions"><button type="button" className="secondary" onClick={() => void copyConfig()}><Copy size={14} aria-hidden="true" /> {t("Copy ~/.ssh/config snippet")}</button></div>
-      </>}
-      {status?.error && <p className="field-hint">{status.error}</p>}
-    </div>
-  </>;
-}
-
 /** An item's encrypted file attachments; keys and file bytes never enter the window. */
 function AttachmentList({ attachments, onSave, onCopyText, onRemove }: { attachments: AttachmentSummary[]; onSave: (attachment: AttachmentSummary) => void; onCopyText: (attachment: AttachmentSummary) => void; onRemove: (attachmentId: string) => void }) {
   const { t } = useI18n();
@@ -3828,656 +3080,6 @@ function AttachmentList({ attachments, onSave, onCopyText, onRemove }: { attachm
 function RecordField({ label, value, masked, onCopy }: { label: string; value: string; masked?: boolean; onCopy?: () => void }) {
   const { locale, t } = useI18n();
   return <div className="record-field"><label>{label}</label><div><span className={masked ? "masked" : ""}>{value}</span>{onCopy && <button className="field-action" title={t("Copy {label}", { label: locale === "en" ? label.toLowerCase() : label })} aria-label={t("Copy {label}", { label })} onClick={onCopy}><Copy size={14} /></button>}</div></div>;
-}
-
-/** A time a device recorded, in seconds since 1970, as this computer writes dates. */
-function savedTime(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString(getActiveLocale() === "ko" ? "ko-KR" : undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-function deviceName(thisDevice: boolean, device: string): string {
-  return thisDevice ? tStatic("This device") : tStatic("Device {device}", { device });
-}
-
-/** An item's versions, newest first; one that is not current can be brought back. */
-function HistoryPanel({ versions, onRestore }: { versions: HistoryEntry[]; onRestore: (revision: string) => void }) {
-  const { t } = useI18n();
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const said = (version: HistoryEntry) => version.deleted ? t("Deleted the item") : version.first ? t("Made the item") : version.merged ? t("Settled a conflict between versions") : version.changed.length > 0 ? t("Changed {fields}", { fields: version.changed.join(", ") }) : t("Saved without a change");
-  return <>
-    <p className="review-hint">{t("Newest first. Restoring a version makes it the newest; the others stay here. Each time is by the clock of the device that saved the version; versions saved before times were kept have none.")}</p>
-    <div className="version-list">{versions.map((version) => <div key={version.revision} className="version-card">
-      <div className="version-meta"><strong>{deviceName(version.thisDevice, version.device)}{version.current ? t(" · current") : ""}</strong><code>{version.revision.slice(0, 10)}</code></div>
-      <span className="history-time">{version.savedAt === null ? t("Time not recorded") : savedTime(version.savedAt)}</span>
-      <span className={version.deleted ? "version-deleted" : "history-change"}>{said(version)}</span>
-      {!version.deleted && <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd></dl>}
-      {!version.current && !version.deleted && (confirming === version.revision
-        ? <div className="form-actions"><button className="generate-button" onClick={() => onRestore(version.revision)}>{t("Restore this version")}</button><button className="secondary" onClick={() => setConfirming(null)}>{t("Keep the current")}</button></div>
-        : <button className="secondary" onClick={() => setConfirming(version.revision)}>{t("Restore this version…")}</button>)}
-    </div>)}</div>
-  </>;
-}
-
-/** The items deleted on any device, which can be brought back or dismissed from Recently deleted. */
-function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: DeletedEntry[]; onRestore: (item: DeletedEntry) => void; onDismiss: (item: DeletedEntry) => void; onEmpty: () => void }) {
-  const { t } = useI18n();
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [confirmingEmpty, setConfirmingEmpty] = useState(false);
-  if (items.length === 0) return <p className="review-hint">{t("Nothing has been deleted.")}</p>;
-  return <>
-    <p className="review-hint">{t("Deleted on any of your devices, most recently first. Restoring one brings it back on all of them, as it was before it was deleted.")}</p>
-    {confirmingEmpty
-      ? <div className="delete-confirm"><span>{items.length === 1 ? t("Remove all {count} item from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", { count: items.length }) : t("Remove all {count} items from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", { count: items.length })}</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirmingEmpty(false)}>{t("Keep")}</button><button type="button" className="generate-button" onClick={() => { setConfirmingEmpty(false); setConfirmingId(null); onEmpty(); }}>{t("Empty trash")}</button></div></div>
-      : <div className="form-actions"><button type="button" className="secondary" onClick={() => { setConfirmingId(null); setConfirmingEmpty(true); }}>{t("Empty trash…")}</button></div>}
-    <div className="version-list">{items.map((item) => <div key={item.id} className="version-card">
-      <div className="version-meta"><strong>{item.title}</strong><code>{kindLabel(item.kind)}</code></div>
-      <span className="history-change">{[item.username, item.url].filter(Boolean).join(" · ") || "—"}</span>
-      <span className="version-deleted">{t("Deleted on {where}", { where: item.thisDevice ? t("this device") : t("device {device}", { device: item.device }) })}{item.deletedAt === null ? "" : ` · ${savedTime(item.deletedAt)}`}</span>
-      {confirmingId === item.id
-        ? <div className="delete-confirm"><span>{t("Remove {title} from Recently deleted on all your devices? Signed history remains encrypted in the vault log and backups for sync integrity.", { title: item.title })}</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirmingId(null)}>{t("Keep")}</button><button type="button" className="generate-button" onClick={() => { setConfirmingId(null); onDismiss(item); }}>{t("Remove")}</button></div></div>
-        : <div className="form-actions"><button type="button" className="generate-button" onClick={() => onRestore(item)}>{t("Restore")}</button><button type="button" className="secondary" onClick={() => { setConfirmingEmpty(false); setConfirmingId(item.id); }}>{t("Remove…")}</button></div>}
-    </div>)}</div>
-  </>;
-}
-
-/** What the owner sets on this computer. */
-function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onOpenShortcuts, onOpenBreachCheck, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  return <div className="entry-form">
-    <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
-      <option value="auto">{t("Automatic (system)")}</option>
-      <option value="en">English</option>
-      <option value="ko">한국어</option>
-    </select></label>
-    <p className="review-hint">{t("Follows this computer's language automatically, or uses the language you choose here. This setting stays on this computer.")}</p>
-    <label>{t("Theme")}<select aria-label={t("Theme")} value={themePreference} onChange={(event) => onThemeChange(event.target.value as ThemePreference)}>
-      <option value="system">{t("System")}</option>
-      <option value="light">{t("Light")}</option>
-      <option value="dark">{t("Dark")}</option>
-    </select></label>
-    <p className="review-hint">{t("Uses Warm Paper in light mode and Warm Obsidian in dark mode. This setting stays on this computer.")}</p>
-    <label>{t("Lock the vault after")}<select aria-label={t("Lock the vault after")} value={minutes} disabled={locked} onChange={(event) => onChange(Number(event.target.value))}>{AUTO_LOCK_CHOICES.map((choice) => <option key={choice} value={choice}>{t("{duration} without activity", { duration: minutesText(choice) })}</option>)}</select></label>
-    <p className="review-hint">{t("Hiding or covering the window leaves the vault unlocked for this long too. The computer going to sleep and the screen locking lock it at once, whatever this says. This setting stays on this computer; your other devices keep their own.")}</p>
-    <label className="check-row"><input type="checkbox" checked={copyTotpOnFill} disabled={locked} onChange={(event) => onCopyTotpOnFill(event.target.checked)} /> {t("Copy one-time code after filling a login")}</label>
-    <p className="review-hint">{t("When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).")}</p>
-    {biometric.available && <BiometricUnlockSection status={biometric} locked={locked} onChange={onBiometricChange} onNotice={onNotice} />}
-    <AttachmentStorageSection locked={locked} refreshKey={storageRefreshKey} />
-    <h3 className="settings-heading">{t("Breached password check")}</h3>
-    {locked ? (
-      <p className="review-hint">{t("Unlock the vault to check for breached passwords.")}</p>
-    ) : (
-      <div className="storage-card" data-testid="settings-breach-check">
-        <p className="review-hint">{t("Off by default and never runs automatically. Checks your login passwords against Have I Been Pwned using k-Anonymity only when you click below.")}</p>
-        {breachReport && (
-          <p className="review-hint"><strong>{breachReport.checkedLogins === 0 ? t("No login passwords to check") : breachReport.breached.length === 0 ? t("No breached passwords found ({checked} checked)", { checked: breachReport.checkedLogins }) : breachReport.breached.length === 1 ? t("Checked {checked} logins · 1 breached", { checked: breachReport.checkedLogins }) : t("Checked {checked} logins · {count} breached", { checked: breachReport.checkedLogins, count: breachReport.breached.length })}</strong>{breachReport.truncated ? ` · ${t("Stopped at the 500-prefix safety cap.")}` : ""}</p>
-        )}
-        <div className="form-actions"><button type="button" className="secondary" disabled={breachChecking} onClick={onOpenBreachCheck}><ShieldCheck size={15} aria-hidden="true" /> {breachChecking ? t("Checking…") : t("Check for breached passwords…")}</button></div>
-      </div>
-    )}
-    <SshAgentSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
-    <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
-    <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
-    <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>
-    {locked ? <p className="review-hint">{t("Unlock the vault to change this device's password.")}</p> : <ChangePassword onPasswordChanged={onPasswordChanged} onNotice={onNotice} />}
-    <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onBeforeVaultLock={onBeforeVaultLock} onVaultLocked={onVaultLocked} onUpdateHandoffFailed={onUpdateHandoffFailed} onNotice={onNotice} />
-  </div>;
-}
-
-/** Shows encrypted attachment storage usage and per-file limits for the active vault. */
-function AttachmentStorageSection({ locked, refreshKey }: { locked: boolean; refreshKey: string }) {
-  const { t } = useI18n();
-  const [info, setInfo] = useState<AttachmentStorageInfo | null>(null);
-
-  useEffect(() => {
-    if (locked) {
-      setInfo(null);
-      return;
-    }
-    let active = true;
-    void bridge.attachmentStorageBytes()
-      .then((found) => { if (active) setInfo(found); })
-      .catch(() => { if (active) setInfo(null); });
-    return () => { active = false; };
-  }, [locked, refreshKey]);
-
-  const percent = info && info.maxBytes > 0 ? Math.min(100, Math.round((info.usedBytes / info.maxBytes) * 100)) : 0;
-
-  return <>
-    <h3 className="settings-heading">{t("Encrypted attachment storage")}</h3>
-    {locked ? (
-      <p className="review-hint">{t("Unlock the vault to view encrypted attachment storage.")}</p>
-    ) : info ? (
-      <div className="storage-card" data-testid="settings-attachment-storage">
-        <div className="storage-head">
-          <strong>{t("{used} of {max} used", { used: formatBytes(info.usedBytes), max: formatBytes(info.maxBytes) })}</strong>
-          <span>{t("Up to {maxFile} per file · up to 16 files per item", { maxFile: formatBytes(info.maxFileBytes) })}</span>
-        </div>
-        <div className="storage-bar" role="progressbar" aria-label={t("Encrypted attachment storage")} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-          <div className={`storage-bar-fill ${percent >= 85 ? "high" : ""}`} style={{ width: `${percent}%` }} />
-        </div>
-        <p className="review-hint">{t("Attachments are encrypted inside this vault's local storage with independent per-attachment keys. Removed attachments are reclaimed automatically.")}</p>
-      </div>
-    ) : null}
-  </>;
-}
-
-/** Opt-in Touch ID / Face ID / Windows Hello vault unlock on this computer. */
-function BiometricUnlockSection({ status, locked, onChange, onNotice }: { status: BiometricUnlockStatus; locked: boolean; onChange: (status: BiometricUnlockStatus) => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [working, setWorking] = useState(false);
-  const label = status.label ?? t("Biometric");
-  const isWindows = status.label === "Windows Hello";
-
-  async function enable() {
-    if (!password || working) return;
-    setWorking(true);
-    try {
-      const next = await bridge.enableBiometricUnlock(password);
-      setPassword("");
-      onChange(next);
-      onNotice(t("{label} unlock enabled on this computer", { label }));
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      onNotice(code === "invalid_credentials"
-        ? t("That is not this device's current password · nothing was changed")
-        : commandMessage(error, t("{label} unlock was not enabled", { label })));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function disable() {
-    if (working) return;
-    setWorking(true);
-    try {
-      const next = await bridge.disableBiometricUnlock();
-      onChange(next);
-      onNotice(t("{label} unlock disabled", { label }));
-    } catch (error) {
-      onNotice(commandMessage(error, t("{label} unlock was not disabled", { label })));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  return <>
-    <h3 className="settings-heading">{t("{label} unlock", { label })}</h3>
-    {locked
-      ? <p className="review-hint">{t("Unlock the vault to change {label} unlock.", { label })}</p>
-      : status.enabled
-        ? <>
-            <p className="review-hint">{isWindows ? t("{label} unlock is enabled for this vault. Changing this device's password turns it off automatically.", { label }) : t("{label} unlock is enabled for this vault. Changing this device's password or enrolled fingerprints turns it off automatically.", { label })}</p>
-            <div className="form-actions"><button className="secondary" disabled={working} onClick={() => void disable()}>{working ? t("Turning off…") : t("Disable {label} unlock", { label })}</button></div>
-          </>
-        : <>
-            <p className="review-hint">{isWindows
-              ? t("Keeps this device's password encrypted under a key in Windows Credential Manager (DPAPI) and asks Windows Hello before unlocking. Changing this device's password turns this off. Credential Manager protects at rest against other accounts, not against software already running inside your unlocked Windows session.")
-              : t("Keeps this device's password encrypted under a key in the macOS Keychain, bound to your currently enrolled fingerprints. Adding or removing a fingerprint, or changing this device's password, turns this off automatically. Like the network key, Keychain entries protect at rest against other accounts, not against software already allowed by your macOS Keychain.")}</p>
-            <label>{t("Confirm device password")}<input aria-label={t("Current device password for biometric unlock")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void enable(); }} /></label>
-            <div className="form-actions"><button className="generate-button" disabled={working || !password} onClick={() => void enable()}>{working ? t("Waiting for {label}…", { label }) : t("Enable {label} unlock", { label })}</button></div>
-          </>}
-  </>;
-}
-
-/** Opt-in 2-of-2 verified update check, download, and installer handoff (ADR-0003). */
-function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPeriodically, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onNotice }: { checkUpdatesPeriodically: boolean; locked: boolean; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [version, setVersion] = useState<string>("");
-  const [checking, setChecking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const [result, setResult] = useState<UpdateCheck | null>(null);
-  const [downloaded, setDownloaded] = useState<DownloadedUpdate | null>(null);
-  const [showManualOverride, setShowManualOverride] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void bridge.appVersion().then((found) => { if (active) setVersion(found); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
-
-  async function check() {
-    setChecking(true);
-    setProblem(null);
-    setDownloaded(null);
-    setShowManualOverride(false);
-    try {
-      setResult(await bridge.checkForUpdates());
-    } catch (error) {
-      setResult(null);
-      setProblem(commandMessage(error, t("Could not check for updates")));
-    } finally {
-      setChecking(false);
-    }
-  }
-
-  async function downloadVerified() {
-    setDownloading(true);
-    setProblem(null);
-    try {
-      setDownloaded(await bridge.downloadVerifiedUpdate());
-    } catch (error) {
-      setDownloaded(null);
-      setProblem(commandMessage(error, t("Could not download or verify the update")));
-    } finally {
-      setDownloading(false);
-    }
-  }
-
-  async function openVerified() {
-    setOpening(true);
-    setProblem(null);
-    onBeforeVaultLock();
-    try {
-      await bridge.openVerifiedUpdate();
-      onVaultLocked();
-      onNotice(t("Vault locked and verified installer opened"));
-    } catch (error) {
-      setProblem(commandMessage(error, t("Could not open the verified installer")));
-      onUpdateHandoffFailed();
-    } finally {
-      setOpening(false);
-    }
-  }
-
-  async function copyLink(url: string) {
-    try {
-      await bridge.copyReleaseUrl(url);
-      onNotice(t("Release link copied"));
-    } catch (error) {
-      onNotice(commandMessage(error, t("Could not copy the release link")));
-    }
-  }
-
-  async function copyCommand(kind: "package_manager" | "staged_install") {
-    try {
-      await bridge.copyUpdateCommand(kind);
-      onNotice(kind === "package_manager" ? t("Upgrade command copied") : t("Install command copied"));
-    } catch (error) {
-      onNotice(commandMessage(error, kind === "package_manager" ? t("Could not copy the upgrade command") : t("Could not copy the install command")));
-    }
-  }
-
-  const isManagedByPackageManager = Boolean(result?.packageManagerCommand);
-  const allowDirectDownload = Boolean(result?.available && result.verified2of2 && result.installSource !== "flatpak");
-  const handoffLabel = downloaded
-    ? (downloaded.handoffKind === "reveal_deb"
-        ? t("Lock vault & reveal .deb")
-        : downloaded.handoffKind === "reveal_appimage"
-          ? t("Lock vault & reveal AppImage")
-          : t("Lock vault & open installer"))
-    : "";
-
-  return <>
-    <h3 className="settings-heading">{version ? t("Updates · version {version}", { version }) : t("Updates")}</h3>
-    <p className="review-hint">{t("This app never checks for updates on its own. Checking asks GitHub once for the latest desktop release number; nothing is downloaded or installed automatically.")}</p>
-    <label className="check-row"><input type="checkbox" checked={checkUpdatesPeriodically} disabled={locked} onChange={(event) => onCheckUpdatesPeriodically(event.target.checked)} /> {t("Check periodically for new releases")}</label>
-    <p className="review-hint">{t("Off by default. When turned on, asks GitHub once every 24 hours for the latest desktop release and shows a quiet notice. Nothing is ever downloaded or installed automatically.")}</p>
-    <div className="form-actions">
-      <button className="secondary" disabled={checking || downloading || opening} onClick={() => void check()}>{checking ? t("Checking…") : t("Check for updates")}</button>
-      {result?.available && result.packageManagerCommand && !downloaded && (
-        <button className="generate-button" onClick={() => void copyCommand("package_manager")}>{t("Copy upgrade command")}</button>
-      )}
-      {allowDirectDownload && !isManagedByPackageManager && !downloaded && (
-        <button className="generate-button" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>
-      )}
-      {downloaded && (
-        <button className="generate-button" disabled={opening} onClick={() => void openVerified()}>{opening ? t("Opening…") : handoffLabel}</button>
-      )}
-      {downloaded?.installCommand && (
-        <button className="secondary" onClick={() => void copyCommand("staged_install")}>{t("Copy install command")}</button>
-      )}
-      {result?.available && <button className="secondary" onClick={() => void copyLink(result.releaseUrl)}>{t("Copy release link")}</button>}
-    </div>
-    {result && (result.available
-      ? <p className="review-hint">{t("Desktop {latest} is available{published}: ", { latest: result.latest, published: result.publishedAt ? ` (${result.publishedAt})` : "" })}<code>{result.releaseUrl}</code></p>
-      : <p className="review-hint">{t("Up to date ({current}).", { current: result.current })}</p>)}
-    {result?.available && result.verified2of2 && result.manifestKeyId && result.rekorLogIndex !== null && (
-      <p className="review-hint">{t("2-of-2 verified (key {keyId} · Rekor #{logIndex})", { keyId: result.manifestKeyId, logIndex: result.rekorLogIndex })}</p>
-    )}
-    {result?.available && result.verified2of2 && result.packageManagerCommand && result.artifactSha256 && (
-      <p className="review-hint">{t("Verified installer SHA-256 ({name}): ", { name: result.artifactName ?? "" })}<code>{result.artifactSha256}</code></p>
-    )}
-    {result?.available && result.packageManagerCommand && (
-      <p className="review-hint">
-        {result.installSource === "homebrew_cask"
-          ? t("Installed via Homebrew Cask. Update with Homebrew so Caskroom stays in sync: ")
-          : result.installSource === "flatpak"
-            ? t("Installed via Flatpak. Update through Flatpak so sandbox permissions stay intact: ")
-            : t("Installed via WinGet. Update with WinGet: ")}
-        <code>{result.packageManagerCommand}</code>
-      </p>
-    )}
-    {result?.available && isManagedByPackageManager && allowDirectDownload && !downloaded && (
-      <div className="update-override">
-        <button type="button" className="link-button" aria-expanded={showManualOverride} onClick={() => setShowManualOverride((open) => !open)}>
-          {result.installSource === "homebrew_cask"
-            ? (showManualOverride ? t("Hide direct .dmg download") : t("Download verified .dmg directly instead"))
-            : (showManualOverride ? t("Hide direct installer download") : t("Download verified installer directly instead"))}
-        </button>
-        {showManualOverride && <>
-          <p className="review-hint update-drift-warning">
-            {result.installSource === "homebrew_cask"
-              ? <>{t("Replacing Open Secret Manager.app directly from a .dmg leaves Homebrew Caskroom on the older version. To resync Homebrew afterward, run: ")}<code>brew reinstall --cask open-secret-manager</code></>
-              : t("You can also download and run the 2-of-2 verified Windows installer directly; it updates the installed version in place.")}
-          </p>
-          <div className="form-actions">
-            <button className="secondary" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>
-          </div>
-        </>}
-      </div>
-    )}
-    {result?.available && !result.verified2of2 && result.verificationNote && (
-      <p className="field-hint">{result.verificationNote}</p>
-    )}
-    {downloaded && <>
-      <p className="review-hint">{t("Verified installer ready ({name}) · SHA-256 ", { name: downloaded.artifactName })}<code>{downloaded.artifactSha256}</code></p>
-      {downloaded.installCommand && <p className="review-hint">{t("Install from a terminal with: ")}<code>{downloaded.installCommand}</code></p>}
-    </>}
-    {problem && <p className="field-hint">{problem}</p>}
-  </>;
-}
-
-/** This device's password changed, given the current one. */
-function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [current, setCurrent] = useState("");
-  const [password, setPassword] = useState("");
-  const [again, setAgain] = useState("");
-  const [working, setWorking] = useState(false);
-
-  async function change() {
-    if (password.length < 12) { onNotice(t("Use at least 12 characters for this device password")); return; }
-    if (password !== again) { onNotice(t("The two passwords differ")); return; }
-    setWorking(true);
-    try {
-      await bridge.changePassword(current, password);
-      setCurrent("");
-      setPassword("");
-      setAgain("");
-      onPasswordChanged();
-      onNotice(t("Password changed · unlock with the new one from now on"));
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      onNotice(code === "invalid_credentials" ? t("That is not this device's current password · nothing was changed") : commandMessage(error, t("The password was not changed")));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  return <>
-    <h3 className="settings-heading">{t("This device's password")}</h3>
-    <label>{t("Current password")}<input aria-label={t("Current device password")} type="password" value={current} disabled={working} onChange={(event) => setCurrent(event.target.value)} /></label>
-    <label>{t("New password")}<input aria-label={t("New device password")} type="password" value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></label>
-    <label>{t("New password again")}<input aria-label={t("New device password again")} type="password" value={again} disabled={working} onChange={(event) => setAgain(event.target.value)} /></label>
-    <div className="form-actions"><button className="generate-button" disabled={working || !current || !password || !again} onClick={() => void change()}>{working ? t("Changing…") : t("Change this device's password")}</button></div>
-    <p className="review-hint">{t("Only this device's password changes: your other devices keep their own, and the recovery key and backups open the vault as before.")}</p>
-  </>;
-}
-
-const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
-  { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
-  { format: "1password-1pux", name: "1Password (.1pux)", detail: "Structured 1Password archive (logins, cards, identities, notes, and tags)" },
-  { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
-  { format: "protonpass", name: "Proton Pass (JSON)", detail: "Unencrypted JSON export (data.json)" },
-  { format: "protonpass-csv", name: "Proton Pass (CSV)", detail: "Logins, cards, identities, and notes as CSV" },
-  { format: "cxf", name: "FIDO CXF", detail: "Passkeys and credentials in Credential Exchange JSON" },
-  { format: "apple", name: "Apple Passwords / Safari", detail: "Passwords and verification codes exported as CSV" },
-  { format: "lastpass", name: "LastPass", detail: "Logins, folders, and secure notes exported as CSV" },
-  { format: "1password", name: "1Password (CSV)", detail: "Logins and notes exported as CSV" },
-  { format: "keepassxc", name: "KeePassXC", detail: "Entries exported as CSV" },
-  { format: "chrome", name: "Chrome", detail: "Passwords exported as CSV" },
-  { format: "firefox", name: "Firefox", detail: "Logins exported as CSV" },
-];
-
-function describeCounts(counts: { logins: number; notes: number; cards: number; identities: number }): string {
-  const parts: string[] = [];
-  if (counts.logins > 0) parts.push(counts.logins === 1 ? tStatic("{count} login", { count: counts.logins }) : tStatic("{count} logins", { count: counts.logins }));
-  if (counts.notes > 0) parts.push(counts.notes === 1 ? tStatic("{count} secure note", { count: counts.notes }) : tStatic("{count} secure notes", { count: counts.notes }));
-  if (counts.cards > 0) parts.push(counts.cards === 1 ? tStatic("{count} card", { count: counts.cards }) : tStatic("{count} cards", { count: counts.cards }));
-  if (counts.identities > 0) parts.push(counts.identities === 1 ? tStatic("{count} identity", { count: counts.identities }) : tStatic("{count} identities", { count: counts.identities }));
-  return parts.join(", ");
-}
-
-/**
- * Brings in another app's export: the owner picks the file in the system's
- * dialog, which the shell reads, sees what it would add, and confirms.
- */
-function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [summary, setSummary] = useState<ImportSummary | null>(null);
-  const [kdbxFile, setKdbxFile] = useState<string | null>(null);
-  const [kdbxKeyfile, setKdbxKeyfile] = useState<string | null>(null);
-  const [kdbxPassword, setKdbxPassword] = useState("");
-  const [kdbxError, setKdbxError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function choose(format: ImportFormat) {
-    setBusy(true);
-    try {
-      if (format === "kdbx") {
-        const picked = await bridge.chooseKdbxImport();
-        if (picked) {
-          setKdbxFile(picked);
-          setKdbxKeyfile(null);
-          setKdbxPassword("");
-          setKdbxError(null);
-        }
-        return;
-      }
-      const read = await bridge.chooseImport(format);
-      if (read) setSummary(read);
-    } catch (error) {
-      onNotice(commandMessage(error, t("That file could not be read")));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function pickKeyfile() {
-    setBusy(true);
-    try {
-      const picked = await bridge.chooseKdbxKeyfile();
-      if (picked) {
-        setKdbxKeyfile(picked);
-        setKdbxError(null);
-      }
-    } catch (error) {
-      setKdbxError(commandMessage(error, t("That file could not be read")));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeKeyfile() {
-    try {
-      await bridge.clearKdbxKeyfile();
-      setKdbxKeyfile(null);
-    } catch {
-      // Ignore cleanup errors.
-    }
-  }
-
-  async function unlockKdbx() {
-    if ((!kdbxPassword && !kdbxKeyfile) || busy) return;
-    const submitted = kdbxPassword;
-    setKdbxPassword("");
-    setKdbxError(null);
-    setBusy(true);
-    try {
-      const read = await bridge.unlockKdbxImport(submitted);
-      setKdbxFile(null);
-      setKdbxKeyfile(null);
-      setSummary(read);
-    } catch (error) {
-      setKdbxError(commandMessage(error, t("Could not decrypt that KeePass database")));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirm() {
-    setBusy(true);
-    try {
-      onImported(await bridge.confirmImport());
-    } catch (error) {
-      onNotice(commandMessage(error, t("Nothing was imported")));
-      setBusy(false);
-    }
-  }
-
-  if (kdbxFile && !summary) {
-    return <div className="entry-form" data-testid="kdbx-unlock-form">
-      <p className="review-hint">{t("Decrypt {file} directly in native memory without exporting a plaintext CSV. Your database password is never stored.", { file: kdbxFile })}</p>
-      <label>{t("KeePass database password")}<input aria-label={t("KeePass database password")} type="password" autoComplete="off" autoFocus placeholder={t("Database password (optional if using key file)")} value={kdbxPassword} disabled={busy} onChange={(event) => { setKdbxPassword(event.target.value); if (kdbxError) setKdbxError(null); }} onKeyDown={(event) => { if (event.key === "Enter" && (kdbxPassword || kdbxKeyfile)) void unlockKdbx(); }} /></label>
-      <div className="form-actions">
-        <span className="review-hint">{t("Key file (optional)")}: {kdbxKeyfile ? <code>{kdbxKeyfile}</code> : "—"}</span>
-        <button type="button" className="secondary" disabled={busy} onClick={() => void pickKeyfile()}>{t("Choose key file…")}</button>
-        {kdbxKeyfile && <button type="button" className="secondary" disabled={busy} onClick={() => void removeKeyfile()}>{t("Remove")}</button>}
-      </div>
-      {kdbxError && <p className="field-hint" role="alert">{kdbxError}</p>}
-      <div className="form-actions">
-        <button type="button" className="secondary" disabled={busy} onClick={() => { setKdbxPassword(""); setKdbxFile(null); setKdbxKeyfile(null); setKdbxError(null); void bridge.cancelImport().catch(() => {}); }}>{t("Back")}</button>
-        <button type="button" className="generate-button" disabled={busy || (!kdbxPassword && !kdbxKeyfile)} onClick={() => void unlockKdbx()}>{busy ? t("Decrypting…") : t("Decrypt & preview")}</button>
-      </div>
-    </div>;
-  }
-
-  if (!summary) {
-    return <div className="entry-form">
-      <p className="review-hint">{t("Export your logins from the other app first, then choose the export here. It is read on this computer, and nothing is added until you confirm.")}</p>
-      <div className="import-sources">{importSources.map((source) => <button key={source.format} className="version-card import-source" disabled={busy} onClick={() => void choose(source.format)}><strong>{source.name}</strong><span>{t(source.detail)}</span></button>)}</div>
-    </div>;
-  }
-  const described = describeCounts(summary);
-  const itemsLabel = summary.items === 1 ? t("{count} item", { count: summary.items }) : t("{count} items", { count: summary.items });
-  const attachmentLabel = summary.attachments && summary.attachments > 0
-    ? (summary.attachments === 1 ? t(" · {count} attachment", { count: summary.attachments }) : t(" · {count} attachments", { count: summary.attachments }))
-    : "";
-  return <div className="entry-form" aria-label={t("What the import adds")}>
-    <div className="version-card">
-      <div className="version-meta"><strong>{summary.file}</strong></div>
-      <span className="import-count">{t("{items} to add: {described}", { items: itemsLabel, described })}{attachmentLabel}</span>
-      {summary.already > 0 && <span className="review-hint">{summary.already === 1 ? t("{count} of them looks like an item you already have (the same website and username). It is added all the same; delete what you do not need.", { count: summary.already }) : t("{count} of them look like items you already have (the same website and username). They are added all the same; delete what you do not need.", { count: summary.already })}</span>}
-      {summary.warnings.length > 0 && <details className="import-skipped"><summary>{summary.warnings.length === 1 ? t("{count} entry was skipped", { count: summary.warnings.length }) : t("{count} entries were skipped", { count: summary.warnings.length })}</summary><ul>{summary.warnings.slice(0, 50).map((warning, index) => <li key={index}>{t("Entry {row}: {message}", { row: warning.row, message: warning.message })}</li>)}{summary.warnings.length > 50 && <li>{t("and {count} more", { count: summary.warnings.length - 50 })}</li>}</ul></details>}
-    </div>
-    <p className="review-hint">{summary.encryptedSource ? t("Your .kdbx database stays encrypted and untouched on disk. Nothing is added until you confirm.") : t("The export holds your passwords unencrypted. Once they are here, delete it and empty the trash.")}</p>
-    <div className="form-actions"><button className="generate-button" disabled={busy} onClick={() => void confirm()}>{t("Add {items}", { items: itemsLabel })}</button><button className="secondary" disabled={busy} onClick={() => { setSummary(null); void bridge.cancelImport().catch(() => {}); }}>{t("Choose another")}</button></div>
-  </div>;
-}
-
-/**
- * Exports all live vault items as unencrypted FIDO CXF 1.0 JSON directly from
- * native code after confirming this device's vault password. No exported secret
- * ever crosses into the window.
- */
-function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => void; onNotice: (text: string) => void }) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [includePasskeys, setIncludePasskeys] = useState(true);
-  const [exporting, setExporting] = useState(false);
-  const [exported, setExported] = useState<ExportedCxf | null>(null);
-
-  async function runExport() {
-    if (!password || exporting) return;
-    setExporting(true);
-    try {
-      const result = await bridge.exportFidoCxf(password, includePasskeys);
-      setPassword("");
-      if (result) setExported(result);
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      if (code === "invalid_credentials") {
-        onNotice(t("That is not this device's current password · nothing was exported"));
-      } else if (code === "exists") {
-        onNotice(t("A file of that name is already there · an existing file is never replaced, so choose another name"));
-      } else {
-        onNotice(commandMessage(error, t("The vault could not be exported")));
-      }
-    } finally {
-      setExporting(false);
-    }
-  }
-
-  const kinds = exported ? describeCounts(exported) : "";
-  const passkeyDetail = exported
-    ? exported.passkeys > 0
-      ? (exported.passkeys === 1 ? t(" · {count} passkey", { count: exported.passkeys }) : t(" · {count} passkeys", { count: exported.passkeys }))
-      : exported.skippedPasskeys > 0
-        ? (exported.skippedPasskeys === 1 ? t(" · {count} passkey omitted", { count: exported.skippedPasskeys }) : t(" · {count} passkeys omitted", { count: exported.skippedPasskeys }))
-        : ""
-    : "";
-
-  return <div className="entry-form" aria-label={t("Export vault as FIDO CXF")}>
-    <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Unencrypted file")}</strong><span>{t("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete it and empty the trash.")}</span></div></div>
-    <p className="review-hint">{t("Exports all live items (excluding Recently deleted) directly from native storage with owner-only permissions. For an encrypted backup with full history, use Back up instead.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
-    <label className="check-row"><input type="checkbox" checked={includePasskeys} disabled={exporting} onChange={(event) => setIncludePasskeys(event.target.checked)} /> {t("Include passkey private keys")}</label>
-    <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for export")} type="password" placeholder={t("Current device password")} value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void runExport(); }} /></label>
-    {exported && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>{t("Exported as FIDO CXF")}</strong><span>{exported.path}</span><span>{exported.items === 1 ? t("{count} item", { count: exported.items }) : t("{count} items", { count: exported.items })}{kinds ? `: ${kinds}` : ""}{passkeyDetail}</span></div></div>}
-    <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password} onClick={() => void runExport()}>{exporting ? t("Exporting…") : exported ? t("Export another copy") : t("Choose where to export")}</button></div>
-  </div>;
-}
-
-/** The keystore is there but did not give this device its network key. */
-const KEYSTORE_UNAVAILABLE: MessageKey = "This computer's keystore (the Keychain on macOS, the keyring on Linux) did not answer, so this device has no network key and cannot pair or sync with your other devices. Your vault works here as before. Allow Open Secret Manager in the keystore, or unlock the keyring, then lock and unlock the vault to try again.";
-/** The keystore answered that this device's network key is gone. */
-const KEYSTORE_LOST: MessageKey = "This computer's keystore no longer holds this device's network key, so it cannot sync with your other devices. Remove this device from the vault on another device, then join again.";
-/** The same as a command's answer, with or without a vault on this device. */
-const KEYSTORE_REFUSED: MessageKey = "This computer's keystore (the Keychain on macOS, the keyring on Linux) did not answer, so this device has no network key and cannot pair or sync · allow Open Secret Manager in the keystore, or unlock the keyring, and try again";
-
-function commandMessage(error: unknown, fallback: string): string {
-  const code = (error as { code?: string } | null)?.code;
-  if (code === "keystore_unavailable") return tStatic(KEYSTORE_REFUSED);
-  if (code === "keystore_lost") return tStatic(KEYSTORE_LOST);
-  if (code === "control_missing") return tStatic("This device does not hold the vault's record of its devices · start over from this device's copy (Devices)");
-  if (code === "conflict") return tStatic("This item changed since you opened it · reopen to edit");
-  if (code === "unresolved") return tStatic("This item has conflicting versions · review them first");
-  if (code === "missing_parent") return tStatic("That change builds on one this device has not received yet · sync first");
-  if (code === "not_confirmed") return tStatic("The pairing was declined");
-  if (code === "pin_mismatch") return tStatic("That device is not the one in the invitation");
-  if (code === "invitation_expired") return tStatic("The invitation has expired · create a new one");
-  if (code === "invalid_invitation") return tStatic("That is not a valid invitation");
-  if (code === "no_relay") return tStatic("This computer is not connected to a relay · set one up first (Devices, “On different networks?”)");
-  if (code === "invalid_relay_code") return tStatic("That is not a relay code · copy the whole code the relay printed");
-  if (code === "quorum_unavailable") return tStatic("Not enough of your devices are reachable · most of them must be online to add or remove one · nothing was changed");
-  if (code === "invalid_credentials") return tStatic("That password was rejected · nothing was changed");
-  if (code === "no_archive") return tStatic("{fallback} · it is no longer there or no longer open", { fallback });
-  if (code === "only_device") return tStatic("This is the vault's only device · there is no other vault to join");
-  if (code === "joining") return tStatic("Finish or cancel joining first");
-  if (code === "not_removed") return tStatic("Only a device that was removed from its vault can be reset");
-  if (code === "removed") return tStatic("This device was removed from the vault");
-  if (code === "change_in_progress") return tStatic("Another device is still being added or removed · finish or cancel that first");
-  if (code === "enrollment_refused") return tStatic("Your other devices did not accept this device");
-  if (code === "enrollment_timeout") return tStatic("This device was not enrolled in time · cancel it on the inviting device and try again");
-  if (code === "vault_mismatch") return tStatic("That invitation is for a different vault");
-  if (code === "vault_exists" || code === "already_managed") return tStatic("This device already belongs to a vault's devices");
-  if (code === "rejected") return `${fallback} · ${(error as { message?: string }).message ?? tStatic("your devices refused it")}`;
-  if (code === "invalid_recovery_key") return tStatic("That is not this vault's recovery key");
-  if (code === "upgrade_requires_password") return tStatic("Unlock with your password once to upgrade this vault");
-  if (code === "network" || code === "timeout") return `${fallback} · ${(error as { message?: string }).message ?? tStatic("network error")}`;
-  if (code === "invalid_item") return (error as { message?: string }).message ?? fallback;
-  if (code === "locked") return tStatic("Unlock the vault first");
-  if (code === "invalid_import") return tStatic("That is not such an export · {reason}", { reason: (error as { message?: string }).message ?? tStatic("it could not be read") });
-  if (code === "no_import") return tStatic("Choose an export first");
-  if (code === "no_password") return tStatic("This item has no password");
-  if (code === "clipboard") return tStatic("The clipboard is not available · nothing was copied");
-  if (code === "invalid_setting") return tStatic("That is not one of the choices");
-  if (code === "too_soon") return tStatic("Wait a moment before approving this request");
-  if (code === "rows_changed") return tStatic("Confirm the file change warning before starting over");
-  if (
-    code === "biometric_cancelled" ||
-    code === "biometric_locked_out" ||
-    code === "biometric_unavailable" ||
-    code === "biometric_disabled" ||
-    code === "biometric_invalidated" ||
-    code === "biometric_keystore_unavailable" ||
-    code === "biometric_failed"
-  ) {
-    return (error as { message?: string }).message ?? fallback;
-  }
-  return fallback;
 }
 
 const entryKinds: { value: EntryKind; label: MessageKey }[] = [
@@ -4958,255 +3560,6 @@ function TransferItemPanel({ sourceSlotId, slots, onCancel, onConfirm }: {
         <button type="button" className="secondary" onClick={onCancel}>{t("Cancel")}</button>
         <button type="button" className="generate-button" disabled={!destSlotId} onClick={() => onConfirm(destSlotId, moveItem)}>{moveItem ? t("Move item") : t("Copy item")}</button>
       </div>
-    </div>
-  );
-}
-
-type PaletteCommand = {
-  id: string;
-  section: "items" | "vaults" | "actions";
-  title: string;
-  subtitle?: string;
-  shortcut?: string;
-  vaultColor?: string;
-  kind?: EntryKind;
-  run: () => void;
-};
-
-/** Zero-plaintext keyboard command palette over live item metadata, vault slots, and UI actions. */
-function CommandPalettePanel({
-  entries,
-  slots,
-  activeSlotId,
-  unlockedSlotCount,
-  canCopyPassword,
-  canCopyTotp,
-  devicesUnavailable,
-  onClose,
-  onSelectEntry,
-  onSelectSlot,
-  onNewItem,
-  onCopyPassword,
-  onCopyTotp,
-  onOpenGenerator,
-  onOpenSettings,
-  onOpenDevices,
-  onLock,
-  onLockAll,
-  onOpenShortcuts,
-}: {
-  entries: VaultEntry[];
-  slots: VaultSlotSummary[];
-  activeSlotId: string | null;
-  unlockedSlotCount: number;
-  canCopyPassword: boolean;
-  canCopyTotp: boolean;
-  devicesUnavailable: boolean;
-  onClose: () => void;
-  onSelectEntry: (id: string) => void;
-  onSelectSlot: (slotId: string) => void;
-  onNewItem: () => void;
-  onCopyPassword: () => void;
-  onCopyTotp: () => void;
-  onOpenGenerator: () => void;
-  onOpenSettings: () => void;
-  onOpenDevices: () => void;
-  onLock: () => void;
-  onLockAll: () => void;
-  onOpenShortcuts: () => void;
-}) {
-  const { t } = useI18n();
-  const [search, setSearch] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
-  const needle = search.trim().toLowerCase();
-
-  const commands = useMemo<PaletteCommand[]>(() => {
-    const list: PaletteCommand[] = [];
-    const matchedEntries = entries.filter((entry) => {
-      if (!needle) return true;
-      const haystack = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
-      return haystack.includes(needle);
-    }).slice(0, needle ? 8 : 5);
-    for (const entry of matchedEntries) {
-      list.push({
-        id: `entry:${entry.id}`,
-        section: "items",
-        title: entry.title,
-        subtitle: subtitle(entry),
-        kind: entry.kind,
-        run: () => {
-          onSelectEntry(entry.id);
-          onClose();
-        },
-      });
-    }
-
-    if (slots.length > 1) {
-      slots.forEach((slot, idx) => {
-        if (slot.slotId === activeSlotId) return;
-        const statusText = slot.status === "unlocked" ? t("Unlocked") : slot.status === "locked" ? t("Locked") : t("Setup");
-        if (needle && !`${slot.name} ${statusText} vault`.toLowerCase().includes(needle)) return;
-        list.push({
-          id: `slot:${slot.slotId}`,
-          section: "vaults",
-          title: slot.name,
-          subtitle: statusText,
-          vaultColor: slot.badgeColor,
-          shortcut: idx < MAX_VAULT_SLOTS ? `${MOD_LABEL} ${idx + 1}` : undefined,
-          run: () => {
-            onClose();
-            onSelectSlot(slot.slotId);
-          },
-        });
-      });
-    }
-
-    const actions: { id: string; key: MessageKey; keywords: string; shortcut?: string; run: () => void }[] = [
-      { id: "act:new", key: "New item", keywords: "create add new login note card", shortcut: `${MOD_LABEL} N`, run: () => { onClose(); onNewItem(); } },
-      ...(canCopyPassword ? [{ id: "act:copy-pw", key: "Copy password" as MessageKey, keywords: "copy password secret", shortcut: `${MOD_LABEL} ⇧ C`, run: () => { onClose(); onCopyPassword(); } }] : []),
-      ...(canCopyTotp ? [{ id: "act:copy-totp", key: "Copy one-time code" as MessageKey, keywords: "copy totp 2fa otp code", shortcut: `${MOD_LABEL} ⇧ T`, run: () => { onClose(); onCopyTotp(); } }] : []),
-      { id: "act:gen", key: "Password generator", keywords: "generate password passphrase", run: () => { onClose(); onOpenGenerator(); } },
-      { id: "act:settings", key: "Settings", keywords: "settings preferences theme language storage", run: () => { onClose(); onOpenSettings(); } },
-      ...(!devicesUnavailable ? [{ id: "act:devices", key: "Devices and sync" as MessageKey, keywords: "devices sync relay pairing", run: () => { onClose(); onOpenDevices(); } }] : []),
-      { id: "act:lock", key: "Lock vault", keywords: "lock vault security", shortcut: `${MOD_LABEL} L`, run: () => { onClose(); onLock(); } },
-      ...(unlockedSlotCount > 1 ? [{ id: "act:lock-all", key: "Lock all vaults" as MessageKey, keywords: "lock all vaults", shortcut: `${MOD_LABEL} ⇧ L`, run: () => { onClose(); onLockAll(); } }] : []),
-      { id: "act:shortcuts", key: "Keyboard shortcuts", keywords: "keyboard shortcuts hotkeys help ?", shortcut: "?", run: () => { onClose(); onOpenShortcuts(); } },
-    ];
-
-    for (const action of actions) {
-      const label = t(action.key);
-      if (needle && !`${label} ${action.key} ${action.keywords}`.toLowerCase().includes(needle)) continue;
-      list.push({
-        id: action.id,
-        section: "actions",
-        title: label,
-        shortcut: action.shortcut,
-        run: action.run,
-      });
-    }
-    return list;
-  }, [entries, slots, activeSlotId, unlockedSlotCount, canCopyPassword, canCopyTotp, devicesUnavailable, needle, t, onClose, onSelectEntry, onSelectSlot, onNewItem, onCopyPassword, onCopyTotp, onOpenGenerator, onOpenSettings, onOpenDevices, onLock, onLockAll, onOpenShortcuts]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [needle]);
-
-  const clampedIndex = commands.length > 0 ? Math.min(activeIndex, commands.length - 1) : -1;
-
-  function onInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown" && commands.length > 0) {
-      event.preventDefault();
-      setActiveIndex((current) => (current + 1) % commands.length);
-    } else if (event.key === "ArrowUp" && commands.length > 0) {
-      event.preventDefault();
-      setActiveIndex((current) => (current - 1 + commands.length) % commands.length);
-    } else if (event.key === "Enter" && clampedIndex >= 0) {
-      event.preventDefault();
-      commands[clampedIndex]?.run();
-    }
-  }
-
-  let lastSection: PaletteCommand["section"] | null = null;
-  return (
-    <div className="palette-panel">
-      <div className="palette-search">
-        <Search size={16} aria-hidden="true" />
-        <input
-          type="text"
-          autoFocus
-          aria-label={t("Search items, vaults, or actions")}
-          placeholder={t("Jump to an item, vault, or action…")}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          onKeyDown={onInputKeyDown}
-        />
-      </div>
-      <div className="palette-list" role="region" aria-label={t("Quick search and commands")}>
-        {commands.length === 0 ? (
-          <p className="palette-empty">{t("No matching items or actions")}</p>
-        ) : (
-          commands.map((command, index) => {
-            const showHeading = command.section !== lastSection;
-            lastSection = command.section;
-            const sectionLabel = command.section === "items" ? t("Items") : command.section === "vaults" ? t("Vaults") : t("Actions");
-            return (
-              <div key={command.id}>
-                {showHeading && <p className="palette-section-title">{sectionLabel}</p>}
-                <button
-                  type="button"
-                  className={`palette-row ${index === clampedIndex ? "active" : ""}`}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onClick={() => command.run()}
-                >
-                  {command.vaultColor ? (
-                    <span className={`vault-dot vault-color-${command.vaultColor}`} aria-hidden="true" />
-                  ) : command.kind ? (
-                    <span className={`entry-logo logo-${command.kind}`} aria-hidden="true">{command.kind === "secure_note" ? "▤" : command.title.slice(0, 1)}</span>
-                  ) : null}
-                  <span className="palette-row-copy">
-                    <strong>{command.title}</strong>
-                    {command.subtitle && <span>{command.subtitle}</span>}
-                  </span>
-                  {command.shortcut && <kbd className="shortcut-kbd" aria-hidden="true">{command.shortcut}</kbd>}
-                </button>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Reference sheet of all desktop keyboard shortcuts. */
-function KeyboardShortcutsPanel() {
-  const { t } = useI18n();
-  const groups: { title: MessageKey; rows: { label: MessageKey; keys: string[] }[] }[] = [
-    {
-      title: "Navigation & search",
-      rows: [
-        { label: "Quick search and commands", keys: [MOD_LABEL, "K"] },
-        { label: "Focus item search", keys: ["/"] },
-        { label: "Move through item list", keys: ["↑", "↓"] },
-        { label: "Show keyboard shortcuts", keys: ["?"] },
-        { label: "Close dialog or panel", keys: ["Esc"] },
-      ],
-    },
-    {
-      title: "Items & clipboard",
-      rows: [
-        { label: "New item", keys: [MOD_LABEL, "N"] },
-        { label: "Copy selected password (clears in 30 seconds)", keys: [MOD_LABEL, "⇧", "C"] },
-        { label: "Copy selected one-time code (clears in 30 seconds)", keys: [MOD_LABEL, "⇧", "T"] },
-      ],
-    },
-    {
-      title: "Security & vaults",
-      rows: [
-        { label: "Lock current vault", keys: [MOD_LABEL, "L"] },
-        { label: "Lock all vaults", keys: [MOD_LABEL, "⇧", "L"] },
-        { label: "Switch vault workspace", keys: [MOD_LABEL, "1–8"] },
-      ],
-    },
-  ];
-
-  return (
-    <div className="shortcuts-panel">
-      {groups.map((group) => (
-        <section key={group.title} className="shortcuts-group">
-          <h3>{t(group.title)}</h3>
-          <div className="shortcuts-list">
-            {group.rows.map((row) => (
-              <div key={row.label} className="shortcut-row">
-                <span>{t(row.label)}</span>
-                <span className="shortcut-keys" aria-hidden="true">
-                  {row.keys.map((key) => <kbd key={key} className="shortcut-kbd">{key}</kbd>)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
     </div>
   );
 }
