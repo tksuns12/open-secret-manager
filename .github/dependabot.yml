@@ -36,6 +36,9 @@ updates:
     ignore:
       - dependency-name: "windows-sys"
         versions: [">= 0.62.0"]
+      # windows-future 0.4+ / 0.101+ requires a coordinated upgrade with windows 0.62+.
+      - dependency-name: "windows-future"
+        versions: [">= 0.4.0"]
     groups:
       rust-desktop:
         update-types:
