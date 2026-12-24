@@ -313,6 +313,23 @@ export type BackupAge = {
   device: string | null;
 };
 
+/** Schedule options for opt-in automatic local encrypted backups (#95). */
+export type AutoBackupSchedule = "on_change" | "daily" | "weekly";
+
+/** Non-secret per-vault automatic local backup status; full paths stay in Rust. */
+export type AutoBackupStatus = {
+  enabled: boolean;
+  hasFolder: boolean;
+  folderLabel: string | null;
+  schedule: AutoBackupSchedule;
+  keepCount: number;
+  recoveryEnabled: boolean;
+  lastSnapshotAt: number | null;
+  lastSnapshotName: string | null;
+  lastError: string | null;
+  snapshotCount: number;
+};
+
 /** Local installation source detected strictly from read-only OS/runtime paths. */
 export type InstallSource =
   | "homebrew_cask"
@@ -929,6 +946,12 @@ export type DesktopBridge = {
   exportFidoCxf: (currentPassword: string, includePasskeys: boolean) => Promise<ExportedCxf | null>;
   /** How long the unlocked vault has gone without a backup from this device. */
   backupAge: () => Promise<BackupAge>;
+  /** Opt-in per-vault automatic local encrypted backup snapshots with rotation (#95). */
+  autoBackupStatus: () => Promise<AutoBackupStatus>;
+  chooseAutoBackupFolder: () => Promise<AutoBackupStatus | null>;
+  configureAutoBackup: (enabled: boolean, schedule: AutoBackupSchedule, keepCount: number) => Promise<AutoBackupStatus>;
+  clearAutoBackupFolder: () => Promise<AutoBackupStatus>;
+  runAutoBackupNow: () => Promise<AutoBackupStatus>;
   /** Asks for a backup to restore; resolves to its file name, or `null`. The path stays with the shell. */
   chooseBackup: () => Promise<string | null>;
   /** Restores the chosen backup as a new vault on this device, which has none. */

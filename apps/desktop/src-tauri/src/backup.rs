@@ -146,8 +146,8 @@ pub async fn save_backup<R: Runtime>(
         return Ok(None);
     };
     let saved = write_slot(&slot, &path).await?;
-    // For the vault's other devices to learn of it.
-    network::schedule_sync_slot(&app, &slot);
+    // For the vault's other devices to learn of it (without triggering an auto-backup loop).
+    network::schedule_sync_slot_only(&app, &slot);
     Ok(Some(saved))
 }
 

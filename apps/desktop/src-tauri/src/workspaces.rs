@@ -52,6 +52,10 @@ pub(crate) struct VaultSlot {
     pub(crate) health_budget: std::sync::Mutex<HealthBudget>,
     /// Opt-in biometric / Windows Hello unlock for this slot.
     pub(crate) biometric: biometric::BiometricUnlock,
+    /// Monotonic token cancelling pending debounced auto-backup snapshots on lock/re-schedule.
+    pub(crate) auto_backup_generation: std::sync::atomic::AtomicU64,
+    /// Serializes automatic local backup writes on this slot.
+    pub(crate) auto_backup_lock: Mutex<()>,
 }
 
 impl VaultSlot {
@@ -78,6 +82,8 @@ impl VaultSlot {
             rows_seen: rows_seen::Checkpoint::new(rows_seen_store),
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
+            auto_backup_generation: std::sync::atomic::AtomicU64::new(0),
+            auto_backup_lock: Mutex::new(()),
         })
     }
 
@@ -103,6 +109,8 @@ impl VaultSlot {
             rows_seen,
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
+            auto_backup_generation: std::sync::atomic::AtomicU64::new(0),
+            auto_backup_lock: Mutex::new(()),
         }
     }
 
@@ -110,6 +118,8 @@ impl VaultSlot {
     /// attachments, health cache, and in-flight pairing. Returns `true` if the
     /// vault or an archive was open.
     pub(crate) async fn lock_state(&self) -> bool {
+        self.auto_backup_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut budget) = self.health_budget.lock() {
             budget.clear_cache();
         }

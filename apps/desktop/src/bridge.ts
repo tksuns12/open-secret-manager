@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { bridge as nativeBridge, hasNativeBridge } from "./bridge.native";
 import { cardBrand, cardDigits } from "./card";
-import type { AttachmentSummary, BiometricUnlockStatus, CardDetail, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 export { hasNativeBridge };
 
@@ -558,6 +558,23 @@ let previewAttachCounter = 0;
 let previewPendingCounter = 0;
 const previewPendingAttachments = new Map<string, PendingAttachment>();
 let previewPendingSshImport: { id: string; expectedRevision: string; comment?: string; fileName: string } | null = null;
+const previewAutoBackupBySlot = new Map<string, AutoBackupStatus>();
+function getPreviewAutoBackup(slotId: string): AutoBackupStatus {
+  const existing = previewAutoBackupBySlot.get(slotId);
+  if (existing) return { ...existing };
+  return {
+    enabled: false,
+    hasFolder: false,
+    folderLabel: null,
+    schedule: "on_change",
+    keepCount: 5,
+    recoveryEnabled: true,
+    lastSnapshotAt: null,
+    lastSnapshotName: null,
+    lastError: null,
+    snapshotCount: 0,
+  };
+}
 
 function previewDetail(entry: VaultEntry): EntryDetail {
   const details = activePreviewSlot().details;
@@ -940,6 +957,71 @@ const previewBridge: DesktopBridge = {
   async backupAge() {
     if (previewAsks("no-backup")) return { days: null, due: true, device: null };
     return previewAsks("backup-due") ? { days: 45, due: true, device: null } : { days: 2, due: false, device: null };
+  },
+  async autoBackupStatus() {
+    return getPreviewAutoBackup(activePreviewSlot().slotId);
+  },
+  async chooseAutoBackupFolder() {
+    const slotId = activePreviewSlot().slotId;
+    const current = getPreviewAutoBackup(slotId);
+    const updated: AutoBackupStatus = {
+      ...current,
+      hasFolder: true,
+      folderLabel: "OSM-Backups",
+      lastError: null,
+    };
+    previewAutoBackupBySlot.set(slotId, updated);
+    return { ...updated };
+  },
+  async configureAutoBackup(enabled: boolean, schedule: AutoBackupSchedule, keepCount: number) {
+    if (!Number.isInteger(keepCount) || keepCount < 1 || keepCount > 50) {
+      throw { code: "invalid_setting", message: "keep between 1 and 50 automatic backups" };
+    }
+    const slotId = activePreviewSlot().slotId;
+    const current = getPreviewAutoBackup(slotId);
+    if (enabled && !current.hasFolder) {
+      throw { code: "invalid_setting", message: "choose a backup folder before enabling automatic backups" };
+    }
+    const updated: AutoBackupStatus = {
+      ...current,
+      enabled,
+      schedule,
+      keepCount,
+      lastError: null,
+    };
+    previewAutoBackupBySlot.set(slotId, updated);
+    return { ...updated };
+  },
+  async clearAutoBackupFolder() {
+    const slotId = activePreviewSlot().slotId;
+    const current = getPreviewAutoBackup(slotId);
+    const updated: AutoBackupStatus = {
+      ...current,
+      enabled: false,
+      hasFolder: false,
+      folderLabel: null,
+      lastError: null,
+      snapshotCount: 0,
+    };
+    previewAutoBackupBySlot.set(slotId, updated);
+    return { ...updated };
+  },
+  async runAutoBackupNow() {
+    const slotId = activePreviewSlot().slotId;
+    const current = getPreviewAutoBackup(slotId);
+    if (!current.hasFolder) {
+      throw { code: "invalid_setting", message: "choose a backup folder first" };
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const updated: AutoBackupStatus = {
+      ...current,
+      lastSnapshotAt: now,
+      lastSnapshotName: "osm-auto-a7c3e91b-20261224-120000.osmbackup",
+      lastError: null,
+      snapshotCount: Math.min(current.keepCount, current.snapshotCount + 1),
+    };
+    previewAutoBackupBySlot.set(slotId, updated);
+    return { ...updated };
   },
   chooseBackup: previewOnly,
   restoreBackup: previewOnly,
