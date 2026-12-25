@@ -660,6 +660,23 @@ export type ExportedCxf = {
   skippedPasskeys: number;
 };
 
+/** Outer cipher choice for encrypted KeePass `.kdbx` v4.0 export. */
+export type KdbxExportCipher = "chacha20" | "aes256";
+
+/** Non-secret summary of an encrypted KeePass `.kdbx` v4.0 export written to disk. */
+export type ExportedKdbx = {
+  path: string;
+  items: number;
+  logins: number;
+  notes: number;
+  cards: number;
+  identities: number;
+  attachments: number;
+  skippedAttachments: number;
+  skippedPasskeys: number;
+  skippedSshKeys: number;
+};
+
 /** What restoring a backup as a new vault produced. */
 export type Restored = {
   /** The new vault's recovery key, shown once. */
@@ -947,6 +964,12 @@ export type DesktopBridge = {
   verifyBackup: (recoveryKey?: string) => Promise<VerifiedBackup | null>;
   /** Confirms this device's current password, asks where to export, and writes unencrypted FIDO CXF 1.0 JSON directly from native code; `null` if cancelled. */
   exportFidoCxf: (currentPassword: string, includePasskeys: boolean) => Promise<ExportedCxf | null>;
+  /** Picks an optional KeePass key file (`<= 1 MiB`) staged in Rust RAM for `.kdbx` export; `null` if cancelled. */
+  chooseKdbxExportKeyfile: () => Promise<string | null>;
+  /** Clears any optional KeePass key file staged for `.kdbx` export. */
+  clearKdbxExportKeyfile: () => Promise<void>;
+  /** Confirms this device's current password, asks where to save, and writes an encrypted KeePass `.kdbx` v4.0 archive directly from native code; `null` if cancelled. */
+  exportKdbx: (currentPassword: string, exportPassword: string, cipher: KdbxExportCipher) => Promise<ExportedKdbx | null>;
   /** How long the unlocked vault has gone without a backup from this device. */
   backupAge: () => Promise<BackupAge>;
   /** Opt-in per-vault automatic local encrypted backup snapshots with rotation (#95). */

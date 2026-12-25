@@ -5,7 +5,7 @@
 // sample data, mock state, or URL query parameter switches (CWE-489).
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, FillAsked, HeldChange, HistoryEntry, ImportSummary, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -99,6 +99,9 @@ export const bridge: DesktopBridge = {
   saveBackup: () => call("save_backup"),
   verifyBackup: (recoveryKey) => call<VerifiedBackup | null>("verify_backup", { recoveryKey: recoveryKey ?? null }),
   exportFidoCxf: (currentPassword, includePasskeys) => call<ExportedCxf | null>("export_fido_cxf", { currentPassword, includePasskeys }),
+  chooseKdbxExportKeyfile: () => call<string | null>("choose_kdbx_export_keyfile"),
+  clearKdbxExportKeyfile: () => call<void>("clear_kdbx_export_keyfile"),
+  exportKdbx: (currentPassword, exportPassword, cipher: KdbxExportCipher) => call<ExportedKdbx | null>("export_kdbx", { currentPassword, exportPassword, cipher }),
   backupAge: () => call<BackupAge>("backup_age"),
   autoBackupStatus: () => call<AutoBackupStatus>("auto_backup_status"),
   chooseAutoBackupFolder: () => call<AutoBackupStatus | null>("choose_auto_backup_folder"),

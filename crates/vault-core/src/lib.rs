@@ -42,8 +42,9 @@ pub use error::{Error, Result};
 pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
 pub use import::{count_existing_import_matches, preview_import};
 pub use kdbx::{
-    is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, KdbxLimits,
-    MAX_KDBX_BYTES, MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,
+    export_kdbx, is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, KdbxCipher,
+    KdbxExportAttachment, KdbxExportOptions, KdbxExportSummary, KdbxLimits, MAX_KDBX_BYTES,
+    MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,
 };
 pub use model::{
     normalize_extra_urls, normalize_tags, BackupCheck, BackupVerification, DeletedItem,
