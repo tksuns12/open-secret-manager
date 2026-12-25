@@ -15,11 +15,12 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, generator, detail, history, deleted, password, backup, cxfImport, cxfExport, remoteBrowsers, editor }
+    private enum Route { case items, settings, generator, detail, history, conflictReview, deleted, password, backup, cxfImport, cxfExport, remoteBrowsers, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
         if model.history != nil { return .history }
+        if model.conflictReview != nil { return .conflictReview }
         if model.deleted != nil { return .deleted }
         if model.passwordChange { return .password }
         if model.backupScreen { return .backup }
@@ -38,6 +39,7 @@ struct RootView: View {
         case .settings: return L("Settings")
         case .generator: return L("Password generator")
         case .history: return L("History")
+        case .conflictReview: return L("Review versions")
         case .deleted: return L("Recently deleted")
         case .password: return L("Change password")
         case .backup: return L("Back up & verify")
@@ -55,9 +57,10 @@ struct RootView: View {
         case .settings: (L("Items"), model.closeSettings)
         case .generator: (L("Items"), model.closeGenerator)
         case .history: (model.history?.detail.title ?? L("Item"), model.closeHistory)
+        case .conflictReview: (model.conflictReview?.detail.title ?? L("Item"), model.closeConflictReview)
         case .deleted: (L("Settings"), model.closeDeleted)
         case .password: (L("Settings"), model.closePasswordChange)
-        case .backup: (L("Settings"), model.closeBackup)
+        case .backup: (model.backupOpenedFromItems ? L("Items") : L("Settings"), model.closeBackup)
         case .cxfImport: (L("Settings"), model.closeCxfImport)
         case .cxfExport: (L("Settings"), model.closeCxfExport)
         case .remoteBrowsers: (L("Settings"), model.closeRemoteBrowsers)
@@ -223,6 +226,8 @@ struct RootView: View {
                 if let editor = model.editor { ItemEditor(model: model, editor: editor).id(editor) }
             case .history:
                 if let history = model.history { HistoryList(model: model, history: history) }
+            case .conflictReview:
+                if let review = model.conflictReview { ConflictReviewScreen(model: model, review: review) }
             case .deleted:
                 if let deleted = model.deleted { DeletedList(model: model, deleted: deleted) }
             case .password:
@@ -483,6 +488,22 @@ private struct Items: View {
                 }
                 .listRowBackground(OSM.card)
             }
+            if let age = model.backupAge, age.due {
+                Section {
+                    HStack(spacing: 12) {
+                        Text(backupReminderSummary(age))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Button(L("Back up & verify"), action: model.openBackupFromBanner)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.accent)
+                            .accessibilityIdentifier("backup-reminder-action")
+                    }
+                    .accessibilityIdentifier("backup-reminder")
+                }
+                .listRowBackground(OSM.card)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(ItemFilter.allCases, id: \.self) { option in
@@ -520,7 +541,7 @@ private struct Items: View {
                         ItemAvatar(title: item.title, kind: item.kind)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.body.weight(.semibold))
-                            let below = item.conflict ? L("Needs a decision on your computer")
+                            let below = item.conflict ? L("Needs your decision · tap to review")
                                 : item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding, attachments: item.attachments)
                                 : loginLine(username: item.username, passkeys: item.passkeys, attachments: item.attachments, hasSshKey: item.hasSshKey)
                             if !below.isEmpty {
@@ -921,12 +942,19 @@ private struct Detail: View {
             }
             if detail.conflict {
                 Section {
-                    Label(
-                        L("Two devices changed this at once. Choose which version to keep on your computer."),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(OSM.dangerForeground)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(L("Needs your decision"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.dangerForeground)
+                        Text(L("Two devices changed this item at once. Review versions and choose which one to keep."))
+                            .font(.subheadline)
+                            .foregroundStyle(OSM.dangerForeground)
+                        Button(L("Review versions")) { model.openConflictReview(detail) }
+                            .buttonStyle(.wide)
+                            .padding(.top, 2)
+                            .accessibilityIdentifier("review-conflict")
+                    }
+                    .padding(.vertical, 2)
                 }
                 .listRowBackground(OSM.dangerBackground)
             }
@@ -1288,7 +1316,7 @@ private struct HistoryList: View {
             Section {
                 Text("Newest first. Restoring a version makes it the newest; the others stay. Each time is by the clock of the device that saved the version; versions saved before times were kept have none.")
                 if !restorable {
-                    Text("Items in conflict are restored on your computer.")
+                    Text(L("Resolve the conflict first to restore an earlier version."))
                         .accessibilityIdentifier("restore-elsewhere")
                 }
             }
@@ -1333,6 +1361,179 @@ private struct HistoryList: View {
             Button("Keep the current", role: .cancel) {}.accessibilityIdentifier("keep")
         } message: {
             Text("It becomes the newest version on all your devices. The current one stays in the history.")
+        }
+    }
+}
+
+private func backupReminderSummary(_ age: BackupAge) -> String {
+    guard let days = age.days else {
+        return L("No backup of this vault yet")
+    }
+    if let device = age.device {
+        return days == 1
+            ? L("Last backup 1 day ago, from device %@", device)
+            : L("Last backup %llu days ago, from device %@", days, device)
+    }
+    return days == 1
+        ? L("Last backup 1 day ago, from this phone")
+        : L("Last backup %llu days ago, from this phone", days)
+}
+
+/// In-app conflict review showing competing head versions' non-secret metadata,
+/// attachments, and differing field names (never competing plaintext secrets)
+/// with explicit confirmation before keeping one version across all devices.
+private struct ConflictReviewScreen: View {
+    @ObservedObject var model: VaultModel
+    let review: ConflictReview
+    @State private var confirming: ConflictVersion?
+
+    var body: some View {
+        List {
+            Group {
+                Section {
+                    Text(L("Two devices changed this item at once. Choose which version to keep across all your devices. Passwords and other secrets are not shown here — only which fields differ."))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(review.versions.enumerated()), id: \.element.revision) { index, version in
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(version.thisDevice ? L("This phone") : L("Device %@", version.device))
+                                    .font(.headline)
+                                Spacer(minLength: 0)
+                                Text(version.savedAt.map(savedTime) ?? L("Time not recorded"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if version.deleted {
+                                Text(L("Deleted this item"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(OSM.dangerForeground)
+                            } else {
+                                if !version.title.isEmpty {
+                                    Text(version.title)
+                                        .font(.body.weight(.semibold))
+                                }
+                                if !version.username.isEmpty {
+                                    Text("\(L("Username")): \(version.username)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !version.url.isEmpty {
+                                    Text("\(L("Website")): \(version.url)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !version.extraUrls.isEmpty {
+                                    Text("\(L("Additional websites")): \(version.extraUrls.joined(separator: ", "))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let card = version.card {
+                                    let expiry: String? = (!card.expiryMonth.isEmpty || !card.expiryYear.isEmpty)
+                                        ? "\(card.expiryMonth.isEmpty ? "--" : card.expiryMonth)/\(card.expiryYear.isEmpty ? "----" : card.expiryYear)"
+                                        : nil
+                                    let cardSummary = [
+                                        card.brand.isEmpty ? nil : card.brand,
+                                        card.numberEnding.map { "•••• \($0)" },
+                                        expiry,
+                                        card.cardholder.isEmpty ? nil : card.cardholder,
+                                    ].compactMap { $0 }.joined(separator: " · ")
+                                    if !cardSummary.isEmpty {
+                                        Text(cardSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if let identity = version.identity {
+                                    let fullName = [identity.titlePrefix, identity.firstName, identity.middleName, identity.lastName]
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: " ")
+                                    let idSummary = [fullName, identity.company, identity.email, identity.phone]
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: " · ")
+                                    if !idSummary.isEmpty {
+                                        Text(idSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !version.tags.isEmpty {
+                                    Text(version.tags.map { "#\($0)" }.joined(separator: " "))
+                                        .font(.caption)
+                                        .foregroundStyle(OSM.accent)
+                                }
+                                if !version.notes.isEmpty {
+                                    Text(version.notes)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(4)
+                                }
+                                if version.passkeyCount > 0 || version.hasSshKey {
+                                    let extras: [String] = [
+                                        version.passkeyCount == 0 ? nil
+                                            : version.passkeyCount == 1 ? L("1 passkey")
+                                            : L("%u passkeys", version.passkeyCount),
+                                        version.hasSshKey ? L("SSH key") : nil,
+                                    ].compactMap { $0 }
+                                    Text(extras.joined(separator: " · "))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !version.attachments.isEmpty {
+                                    let attList = version.attachments
+                                        .map { "\($0.filename) (\(formatAttachmentSize($0.plaintextSize)))" }
+                                        .joined(separator: ", ")
+                                    Text("\(L("Attachments")): \(attList)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !version.differs.isEmpty {
+                                    Text(L("Differs in: %@", version.differs.map(L).joined(separator: ", ")))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(OSM.warnForeground)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(OSM.warnBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(OSM.warnBorder, lineWidth: 1))
+                                        .accessibilityIdentifier("conflict-differs-\(index)")
+                                }
+                            }
+                            Button(version.deleted ? L("Keep deletion") : L("Keep this version")) {
+                                confirming = version
+                            }
+                            .buttonStyle(.wide)
+                            .padding(.top, 4)
+                            .accessibilityIdentifier("keep-version-\(index)")
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityIdentifier("conflict-version-\(index)")
+                    }
+                }
+            }
+            .listRowBackground(OSM.card)
+        }
+        .osmList()
+        .alert(
+            confirming?.deleted == true ? L("Keep this deletion?") : L("Keep this version?"),
+            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
+        ) {
+            Button(confirming?.deleted == true ? L("Keep deletion") : L("Keep this version")) {
+                if let version = confirming {
+                    confirming = nil
+                    model.resolveConflict(version)
+                }
+            }
+            .accessibilityIdentifier("confirm-keep-version")
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(
+                confirming?.deleted == true
+                    ? L("This item will be moved to Recently deleted on all your devices. All versions stay in the vault's history.")
+                    : L("This version becomes the current one on all your devices. The other versions stay in the history, and passkeys from all versions are kept.")
+            )
         }
     }
 }

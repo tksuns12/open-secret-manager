@@ -666,3 +666,31 @@
 "Verified backup · %@ (v%u)" = "검증된 백업 · %@ (v%u)";
 "Matches this active vault" = "현재 활성 보관함과 일치";
 "Valid archive for another vault" = "다른 보관함의 유효한 백업 아카이브";
+
+/* Shared backup reminders & in-app conflict resolution (#96) */
+"Two devices changed this item at once · review versions to choose which to keep" = "두 기기에서 이 항목을 동시에 변경했습니다 · 버전을 검토해 유지할 버전을 선택하세요";
+"Two devices changed this card at once · open Open Secret Manager to choose a version" = "두 기기에서 이 카드를 동시에 변경했습니다 · Open Secret Manager 앱에서 버전을 선택하세요";
+"Review versions" = "버전 검토";
+"Needs your decision" = "결정이 필요합니다";
+"Needs your decision · tap to review" = "결정이 필요합니다 · 눌러서 검토";
+"Two devices changed this item at once. Review versions and choose which one to keep." = "두 기기에서 이 항목을 동시에 변경했습니다. 버전을 검토하고 유지할 버전을 선택하세요.";
+"Resolve the conflict first to restore an earlier version." = "이전 버전을 복원하려면 먼저 충돌을 해결하세요.";
+"No backup of this vault yet" = "이 볼트의 백업이 아직 없습니다";
+"Last backup 1 day ago, from this phone" = "마지막 백업: 1일 전 (이 휴대폰)";
+"Last backup %llu days ago, from this phone" = "마지막 백업: %llu일 전 (이 휴대폰)";
+"Last backup 1 day ago, from device %@" = "마지막 백업: 1일 전 (기기 %@)";
+"Last backup %llu days ago, from device %@" = "마지막 백업: %llu일 전 (기기 %@)";
+"Two devices changed this item at once. Choose which version to keep across all your devices. Passwords and other secrets are not shown here — only which fields differ." = "두 기기에서 이 항목을 동시에 변경했습니다. 모든 기기에 유지할 버전을 선택하세요. 비밀번호와 비밀 값은 표시되지 않으며 다른 필드 이름만 표시됩니다.";
+"Deleted this item" = "이 항목을 삭제함";
+"Differs in: %@" = "다른 필드: %@";
+"Keep this version" = "이 버전 유지";
+"Keep deletion" = "삭제 유지";
+"Keep this version?" = "이 버전을 유지할까요?";
+"Keep this deletion?" = "이 삭제를 유지할까요?";
+"This version becomes the current one on all your devices. The other versions stay in the history, and passkeys from all versions are kept." = "이 버전이 모든 기기의 최신 버전이 됩니다. 다른 버전은 기록에 남으며 모든 버전의 패스키도 유지됩니다.";
+"This item will be moved to Recently deleted on all your devices. All versions stay in the vault's history." = "이 항목은 모든 기기에서 최근 삭제됨으로 이동합니다. 모든 버전은 볼트 기록에 남습니다.";
+"Resolving conflict…" = "충돌 해결 중…";
+"Conflict resolved" = "충돌이 해결되었습니다";
+"Conflict resolved · item deleted" = "충돌이 해결되었습니다 · 항목 삭제됨";
+"Another version arrived · review again" = "새 버전이 도착했습니다 · 다시 검토하세요";
+"attachments" = "첨부 파일";

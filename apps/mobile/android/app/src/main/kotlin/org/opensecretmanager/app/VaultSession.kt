@@ -42,12 +42,14 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.AttachmentSummary
+import org.opensecretmanager.vault.BackupAge
 import org.opensecretmanager.vault.BackupExportSummary
 import org.opensecretmanager.vault.BackupVerificationSummary
 import org.opensecretmanager.vault.BreachCheckReport
 import org.opensecretmanager.vault.BrowserPairingPrompt
 import org.opensecretmanager.vault.BrowserPairingStart
 import org.opensecretmanager.vault.CardFill
+import org.opensecretmanager.vault.ConflictVersion
 import org.opensecretmanager.vault.CxfExportSummary
 import org.opensecretmanager.vault.CxfImportSummary
 import org.opensecretmanager.vault.DeletedEntry
@@ -141,10 +143,16 @@ data class UiState(
     val pendingEditorAttachments: List<PendingEditorAttachment> = emptyList(),
     /** An item's versions, while its history is open. */
     val history: History? = null,
+    /** Competing versions of a conflicted item, while conflict review is open. */
+    val conflictReview: ConflictReview? = null,
     /** The items deleted, while that list is open. */
     val deleted: List<DeletedEntry>? = null,
     /** The last unlock found records taken out of the vault's file. */
     val rowsChanged: Boolean = false,
+    /** Backup age and reminder state from local `backups.json` and synced `osm-backups` notes. */
+    val backupAge: BackupAge? = null,
+    /** True when BackupScreen was opened directly from the vault list reminder banner. */
+    val backupOpenedFromItems: Boolean = false,
     /** Total encrypted attachment bytes stored locally for the active unlocked vault (null when locked). */
     val attachmentStorageBytes: ULong? = null,
     /** Count of active item attachments missing local encrypted blobs (awaiting peer sync). */
@@ -197,6 +205,9 @@ data class UiState(
 
 /** The versions of [detail], newest first. */
 data class History(val detail: ItemDetail, val versions: List<HistoryEntry>)
+
+/** Competing head versions of a conflicted item awaiting owner decision (no secrets). */
+data class ConflictReview(val detail: ItemDetail, val versions: List<ConflictVersion>)
 
 /**
  * An item being made (`detail` null) or edited. After a save met a change
@@ -715,6 +726,11 @@ class VaultSession(private val context: Context, private val folder: File) {
         } else {
             false
         }
+        val backupAge = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            runCatching { activeDevice.backupAge() }.getOrNull()
+        } else {
+            null
+        }
         val remotePair = findPendingRemoteRequest()
         _state.update { current ->
             current.copy(
@@ -731,6 +747,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                 joinCode = current.joinCode.takeIf { activeScreen == Screen.JOINING },
                 editor = current.editor.takeIf { activeScreen == Screen.UNLOCKED },
                 history = current.history.takeIf { activeScreen == Screen.UNLOCKED },
+                conflictReview = current.conflictReview?.takeIf { review ->
+                    activeScreen == Screen.UNLOCKED && activeItems.any { it.id == review.detail.id && it.conflict }
+                },
                 deleted = current.deleted.takeIf { activeScreen == Screen.UNLOCKED },
                 passwordChange = current.passwordChange && activeScreen == Screen.UNLOCKED,
                 cxfImport = current.cxfImport && activeScreen == Screen.UNLOCKED,
@@ -738,7 +757,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                 cxfExport = current.cxfExport && activeScreen == Screen.UNLOCKED,
                 lastExport = current.lastExport.takeIf { activeScreen == Screen.UNLOCKED },
                 backupScreen = current.backupScreen && activeScreen == Screen.UNLOCKED,
+                backupOpenedFromItems = current.backupOpenedFromItems && current.backupScreen && activeScreen == Screen.UNLOCKED,
                 recoveryEnabled = recoveryEnabled,
+                backupAge = backupAge,
                 lastBackupExport = current.lastBackupExport.takeIf { activeScreen == Screen.UNLOCKED },
                 lastBackupVerify = current.lastBackupVerify.takeIf { activeScreen == Screen.UNLOCKED },
                 remoteBrowsers = current.remoteBrowsers && activeScreen == Screen.UNLOCKED,
@@ -994,9 +1015,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                 browserPairJob = null
                 _state.update {
                     it.copy(
-                        detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                        detail = null, editor = null, history = null, conflictReview = null, deleted = null, passwordChange = false,
                         cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
-                        backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
+                        backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                         remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                         locks = it.locks + 1,
                     )
@@ -1016,9 +1037,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         currentSlotId = slotId
         _state.update {
             it.copy(
-                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                detail = null, editor = null, history = null, conflictReview = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
-                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
+                backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 joinCode = null,
             )
@@ -1041,9 +1062,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         browserPairJob = null
         _state.update {
             it.copy(
-                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                detail = null, editor = null, history = null, conflictReview = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
-                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
+                backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 joinCode = null,
                 notice = trText("Added vault {name}", "name" to created.name),
@@ -1093,9 +1114,9 @@ class VaultSession(private val context: Context, private val folder: File) {
                     clearPendingExport()
                     _state.update {
                         it.copy(
-                            detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                            detail = null, editor = null, history = null, conflictReview = null, deleted = null, passwordChange = false,
                             cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
-                            backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
+                            backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                             remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                             joinCode = null,
                             notice = trText("Vault removed"),
@@ -1164,9 +1185,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
         _state.update {
             it.copy(
-                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                detail = null, editor = null, history = null, conflictReview = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
-                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
+                backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 locks = it.locks + 1,
             )
@@ -1203,8 +1224,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update {
             it.copy(
                 screen = Screen.LOCKED, items = emptyList(), attention = emptyMap(), detail = null, editor = null, history = null,
-                deleted = null, passwordChange = false, cxfImport = false, importPreview = null,
-                cxfExport = false, lastExport = null, backupScreen = false, recoveryEnabled = false,
+                conflictReview = null, deleted = null, passwordChange = false, cxfImport = false, importPreview = null,
+                cxfExport = false, lastExport = null, backupScreen = false, backupOpenedFromItems = false, backupAge = null, recoveryEnabled = false,
                 lastBackupExport = null, lastBackupVerify = null, remoteBrowsers = false,
                 browserPairStart = null, browserPairPrompt = null, rowsChanged = false,
             )
@@ -1542,6 +1563,83 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(history = null) }
     }
 
+    fun openConflictReview(detail: ItemDetail) = run(null) {
+        val versions = device!!.conflictVersions(detail.id)
+        _state.update { it.copy(conflictReview = ConflictReview(detail, versions)) }
+    }
+
+    fun closeConflictReview() {
+        _state.update { it.copy(conflictReview = null) }
+    }
+
+    /**
+     * Resolves a conflict on this phone by keeping [version] (live item or
+     * deletion) over the reviewed heads. If another device changed the item
+     * meanwhile, reloads the competing versions so nothing is silently lost.
+     */
+    fun resolveConflict(version: ConflictVersion) = run(trText("Resolving conflict…"), invalidatesHealth = true) {
+        val device = device!!
+        val review = _state.value.conflictReview ?: return@run
+        val heads = review.versions.map { it.revision }
+        try {
+            device.resolveEntry(review.detail.id, version.revision, heads)
+            if (version.deleted) {
+                val stillPresent = runCatching { device.item(review.detail.id) }.getOrNull()
+                if (stillPresent != null && stillPresent.conflict) {
+                    val refreshed = device.conflictVersions(review.detail.id)
+                    _state.update {
+                        it.copy(
+                            detail = stillPresent,
+                            conflictReview = ConflictReview(stillPresent, refreshed),
+                            notice = trText("Another version arrived · review again"),
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            conflictReview = null,
+                            detail = stillPresent,
+                            notice = trText("Conflict resolved · item deleted"),
+                        )
+                    }
+                }
+            } else {
+                val now = device.item(review.detail.id)
+                if (now.conflict) {
+                    val refreshed = device.conflictVersions(review.detail.id)
+                    _state.update {
+                        it.copy(
+                            detail = now,
+                            conflictReview = ConflictReview(now, refreshed),
+                            notice = trText("Another version arrived · review again"),
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            conflictReview = null,
+                            detail = now,
+                            notice = trText("Conflict resolved"),
+                        )
+                    }
+                }
+            }
+        } catch (error: MobileException.ChangedElsewhere) {
+            val versions = runCatching { device.conflictVersions(review.detail.id) }.getOrNull()
+            if (versions != null && versions.size > 1) {
+                _state.update {
+                    it.copy(
+                        conflictReview = review.copy(versions = versions),
+                        notice = describe(error),
+                    )
+                }
+            } else {
+                _state.update { it.copy(conflictReview = null, notice = describe(error)) }
+            }
+        }
+        refresh()
+    }
+
     /**
      * Brings back what [version] held, as the newest version, following the
      * current versions the history showed. If the item changed since, the
@@ -1794,13 +1892,39 @@ class VaultSession(private val context: Context, private val folder: File) {
 
     fun openBackup() {
         clearPendingExport()
-        _state.update { it.copy(backupScreen = true, lastBackupExport = null, lastBackupVerify = null) }
+        _state.update {
+            it.copy(
+                backupScreen = true,
+                backupOpenedFromItems = false,
+                lastBackupExport = null,
+                lastBackupVerify = null,
+            )
+        }
+    }
+
+    fun openBackupFromBanner() {
+        clearPendingExport()
+        _state.update {
+            it.copy(
+                backupScreen = true,
+                backupOpenedFromItems = true,
+                lastBackupExport = null,
+                lastBackupVerify = null,
+            )
+        }
     }
 
     fun closeBackup() {
         awaitingFilePicker = false
         clearPendingExport()
-        _state.update { it.copy(backupScreen = false, lastBackupExport = null, lastBackupVerify = null) }
+        _state.update {
+            it.copy(
+                backupScreen = false,
+                backupOpenedFromItems = false,
+                lastBackupExport = null,
+                lastBackupVerify = null,
+            )
+        }
     }
 
     /** Enables encrypted `.osmbackup` export on this phone by verifying the vault's recovery key once. */
@@ -1808,9 +1932,11 @@ class VaultSession(private val context: Context, private val folder: File) {
         val dev = device ?: throw MobileException.NoVault()
         try {
             dev.enableRecovery(recoveryKey)
+            val age = runCatching { dev.backupAge() }.getOrNull()
             _state.update {
                 it.copy(
                     recoveryEnabled = true,
+                    backupAge = age,
                     notice = trText("Encrypted backups enabled on this phone"),
                 )
             }
@@ -1890,8 +2016,10 @@ class VaultSession(private val context: Context, private val folder: File) {
                     }
                 }
                 val items = if (summary.items == 1u) trText("{count} item", "count" to summary.items) else trText("{count} items", "count" to summary.items)
+                val updatedAge = device?.let { runCatching { it.backupAge() }.getOrNull() }
                 _state.update {
                     it.copy(
+                        backupAge = updatedAge ?: it.backupAge,
                         lastBackupExport = summary,
                         notice = trText("Saved encrypted backup ({items})", "items" to items),
                     )
@@ -2784,7 +2912,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.NotVerified -> trText("The site asks to verify it is you, which did not happen")
         is MobileException.InvalidItem -> error.reason
         is MobileException.ChangedElsewhere -> trText("This item changed since you opened it · open it again")
-        is MobileException.InConflict -> trText("Two devices changed this item at once · choose a version on your computer")
+        is MobileException.InConflict -> trText("Two devices changed this item at once · review versions to choose which to keep")
         is MobileException.NotEditableHere -> trText("Identities are edited on your computer")
         is MobileException.InvalidImport -> error.reason
         is MobileException.NoImport -> trText("Choose an export file first")

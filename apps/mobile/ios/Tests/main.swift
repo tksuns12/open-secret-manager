@@ -53,6 +53,21 @@ do {
     let titles = items.map { $0.title }
     check(titles.contains("Bank") && titles.contains("Mail"), "the items are listed: \(titles)")
     check(items.contains { $0.conflict }, "a conflict is shown as one")
+    // Backup age and in-app conflict resolution (#96) through Swift UniFFI bindings.
+    let initialBackupAge = try device.backupAge()
+    check(initialBackupAge.days == nil && !initialBackupAge.due, "freshly opened unbacked vault starts backup countdown without immediate reminder")
+    if let conflicted = items.first(where: { $0.conflict }) {
+        let versions = try device.conflictVersions(id: conflicted.id)
+        check(versions.count >= 2, "conflicted item returns competing versions")
+        let heads = versions.map(\.revision)
+        check(fails({
+            try device.resolveEntry(id: conflicted.id, keepRevision: "not-a-head", heads: heads)
+        }) { if case .InvalidItem = $0 { true } else { false } }, "resolveEntry refuses a revision outside reviewed heads")
+        if let keep = versions.first(where: { !$0.deleted }) {
+            try device.resolveEntry(id: conflicted.id, keepRevision: keep.revision, heads: heads)
+            check(!(try device.item(id: conflicted.id).conflict), "resolveEntry settles the conflict")
+        }
+    }
 
     let bank = try device.item(id: "fixture-bank")
     check(bank.title == "Bank" && bank.kind == .login && bank.username == "account 42", "an item reads as written")

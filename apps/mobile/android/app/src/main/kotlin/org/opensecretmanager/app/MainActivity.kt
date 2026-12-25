@@ -116,7 +116,9 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.SaveActivity
 import org.opensecretmanager.vault.AttachmentSummary
+import org.opensecretmanager.vault.BackupAge
 import org.opensecretmanager.vault.CardDraft
+import org.opensecretmanager.vault.ConflictVersion
 import org.opensecretmanager.vault.CustomFieldDraft
 import org.opensecretmanager.vault.CxfExportSummary
 import org.opensecretmanager.vault.CxfImportSummary
@@ -183,7 +185,7 @@ fun VaultScreen(
         remember(editor) { EditorFields(editor.detail, editor.draft, editor.generated) }
     }
     val atItems = fields == null && state.screen == Screen.UNLOCKED && state.detail == null && state.history == null &&
-        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
+        state.conflictReview == null && state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
     val inSettings = atItems && place.settings
     val inGenerator = atItems && !place.settings && place.generator
     // An item shown on its own, as after restoring one, is closed to the list, not to the settings it came from.
@@ -217,6 +219,7 @@ fun VaultScreen(
                 title = {
                     val heading = when {
                         fields == null && state.history != null -> tr("History")
+                        fields == null && state.conflictReview != null -> tr("Review versions")
                         fields == null && state.deleted != null -> tr("Recently deleted")
                         fields == null && state.passwordChange -> tr("Change password")
                         fields == null && state.cxfImport -> tr("Import FIDO CXF")
@@ -279,7 +282,7 @@ fun VaultScreen(
         // The keyboard's own room: edge to edge, the window no longer shrinks for it.
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             val showSwitcher = state.slots.size > 1 && fields == null && !inSettings && !inGenerator &&
-                state.detail == null && state.history == null && state.deleted == null &&
+                state.detail == null && state.history == null && state.conflictReview == null && state.deleted == null &&
                 !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
             if (showSwitcher) {
                 VaultSwitcherStrip(
@@ -345,6 +348,7 @@ fun VaultScreen(
                     Screen.LOCKED -> Unlock(state, session, activeBiometric, onUnlockWithBiometric, onRememberWithBiometric)
                     Screen.UNLOCKED -> fields?.let { ItemEditor(it, state.editor?.detail, state.editor?.changedElsewhere.orEmpty(), state.pendingEditorAttachments, session) }
                         ?: state.history?.let { HistoryList(it, session) }
+                        ?: state.conflictReview?.let { ConflictReviewScreen(it, session) }
                         ?: state.deleted?.let { DeletedList(it, session) }
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
                         ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
@@ -809,6 +813,7 @@ private fun Items(state: UiState, session: VaultSession, place: ListPlace) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.rowsChanged) RowsChanged(session)
+            state.backupAge?.takeIf { it.due }?.let { BackupReminderBanner(it, session) }
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1550,6 +1555,41 @@ private fun RowsChanged(session: VaultSession) {
     }
 }
 
+/** Calm reminder banner when this vault is due for an encrypted `.osmbackup`. */
+@Composable
+private fun BackupReminderBanner(age: BackupAge, session: VaultSession) {
+    val summary = when {
+        age.days == null -> tr("No backup of this vault yet")
+        age.device != null && age.days == 1uL -> tr("Last backup 1 day ago, from device {device}", "device" to age.device!!)
+        age.device != null -> tr("Last backup {days} days ago, from device {device}", "days" to age.days!!, "device" to age.device!!)
+        age.days == 1uL -> tr("Last backup 1 day ago, from this phone")
+        else -> tr("Last backup {days} days ago, from this phone", "days" to age.days!!)
+    }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("backup-reminder"),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = session::openBackupFromBanner,
+                modifier = Modifier.testTag("backup-reminder-action"),
+            ) { Text(tr("Back up & verify")) }
+        }
+    }
+}
+
 @Composable
 private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> Unit) {
     val attentionDesc = tr("Needs attention")
@@ -1569,7 +1609,7 @@ private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> U
                 loginLine(item.username, item.passkeys, item.attachments, item.hasSshKey)
             }
             if (item.conflict) {
-                Text(tr("Needs a decision on your computer"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(tr("Needs your decision · tap to review"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else if (below.isNotEmpty()) {
                 Text(
                     below,
@@ -1680,12 +1720,22 @@ private fun Detail(
                 border = BorderStroke(1.dp, MaterialTheme.osm.errorBorder),
                 modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
             ) {
-                Text(
-                    tr("Two devices changed this at once. Choose which version to keep on your computer."),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(16.dp),
-                )
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr("Needs your decision"),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        tr("Two devices changed this item at once. Review versions and choose which one to keep."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Button(
+                        onClick = { session.openConflictReview(detail) },
+                        modifier = Modifier.fillMaxWidth().testTag("review-conflict"),
+                    ) { Text(tr("Review versions")) }
+                }
             }
         }
         if (attention.isNotEmpty()) {
@@ -2041,7 +2091,7 @@ private fun said(version: HistoryEntry): String = when {
     version.deleted -> trText("Deleted the item")
     version.first -> trText("Made the item")
     version.merged -> trText("Settled a conflict between versions")
-    version.changed.isNotEmpty() -> trText("Changed {fields}", "fields" to version.changed.joinToString(", "))
+    version.changed.isNotEmpty() -> trText("Changed {fields}", "fields" to version.changed.joinToString(", ") { trText(it) })
     else -> trText("Saved without a change")
 }
 
@@ -2066,7 +2116,7 @@ private fun HistoryList(history: History, session: VaultSession) {
             )
             if (!restorable) {
                 Text(
-                    tr("Items in conflict are restored on your computer."),
+                    tr("Resolve the conflict first to restore an earlier version."),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).testTag("restore-elsewhere"),
                 )
@@ -2135,6 +2185,192 @@ private fun HistoryList(history: History, session: VaultSession) {
             },
             dismissButton = {
                 TextButton(onClick = { confirming = null }, modifier = Modifier.testTag("keep")) { Text(tr("Keep the current")) }
+            },
+        )
+    }
+}
+
+/**
+ * In-app conflict review showing competing head versions' non-secret metadata,
+ * attachments, and differing field names (never competing plaintext secrets)
+ * with explicit confirmation before keeping one version across all devices.
+ */
+@Composable
+private fun ConflictReviewScreen(review: ConflictReview, session: VaultSession) {
+    var confirming by remember(review) { mutableStateOf<ConflictVersion?>(null) }
+    BackHandler(onBack = session::closeConflictReview)
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        item {
+            TextButton(onClick = session::closeConflictReview, modifier = Modifier.testTag("back")) {
+                Text("‹ ${review.detail.title}")
+            }
+            Text(
+                tr("Two devices changed this item at once. Choose which version to keep across all your devices. Passwords and other secrets are not shown here — only which fields differ."),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+        }
+        itemsIndexed(review.versions, key = { _, version -> version.revision }) { index, version ->
+            Card(Modifier.testTag("conflict-version-$index")) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (version.thisDevice) tr("This phone") else tr("Device {device}", "device" to version.device),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            version.savedAt?.let(::savedTime) ?: tr("Time not recorded"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (version.deleted) {
+                        Text(
+                            tr("Deleted this item"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        if (version.title.isNotEmpty()) {
+                            Text(version.title, style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (version.username.isNotEmpty()) {
+                            Text(
+                                "${tr("Username")}: ${version.username}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (version.url.isNotEmpty()) {
+                            Text(
+                                "${tr("Website")}: ${version.url}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (version.extraUrls.isNotEmpty()) {
+                            Text(
+                                "${tr("Additional websites")}: ${version.extraUrls.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        version.card?.let { card ->
+                            val cardSummary = listOfNotNull(
+                                card.brand.takeIf { it.isNotEmpty() },
+                                card.numberEnding?.let { "•••• $it" },
+                                if (card.expiryMonth.isNotEmpty() || card.expiryYear.isNotEmpty()) {
+                                    "${card.expiryMonth.ifEmpty { "--" }}/${card.expiryYear.ifEmpty { "----" }}"
+                                } else {
+                                    null
+                                },
+                                card.cardholder.takeIf { it.isNotEmpty() },
+                            ).joinToString(" · ")
+                            if (cardSummary.isNotEmpty()) {
+                                Text(cardSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        version.identity?.let { id ->
+                            val idName = listOf(id.titlePrefix, id.firstName, id.middleName, id.lastName)
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" ")
+                            val idSummary = listOf(idName, id.company, id.email, id.phone)
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · ")
+                            if (idSummary.isNotEmpty()) {
+                                Text(idSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (version.tags.isNotEmpty()) {
+                            Text(
+                                version.tags.joinToString(" ") { "#$it" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (version.notes.isNotEmpty()) {
+                            Text(
+                                version.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (version.passkeyCount > 0u || version.hasSshKey) {
+                            val extras = buildList {
+                                if (version.passkeyCount == 1u) add(tr("1 passkey"))
+                                else if (version.passkeyCount > 1u) add(tr("{count} passkeys", "count" to version.passkeyCount))
+                                if (version.hasSshKey) add(tr("SSH key"))
+                            }.joinToString(" · ")
+                            Text(extras, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (version.attachments.isNotEmpty()) {
+                            val attList = version.attachments.joinToString(", ") {
+                                "${it.filename} (${formatAttachmentSize(it.plaintextSize)})"
+                            }
+                            Text(
+                                "${tr("Attachments")}: $attList",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (version.differs.isNotEmpty()) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.osm.warnBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    tr("Differs in: {fields}", "fields" to version.differs.joinToString(", ") { trText(it) }),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).testTag("conflict-differs-$index"),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { confirming = version },
+                        modifier = Modifier.fillMaxWidth().testTag("keep-version-$index"),
+                    ) {
+                        Text(if (version.deleted) tr("Keep deletion") else tr("Keep this version"))
+                    }
+                }
+            }
+        }
+    }
+    confirming?.let { version ->
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(if (version.deleted) tr("Keep this deletion?") else tr("Keep this version?")) },
+            text = {
+                Text(
+                    if (version.deleted) {
+                        tr("This item will be moved to Recently deleted on all your devices. All versions stay in the vault's history.")
+                    } else {
+                        tr("This version becomes the current one on all your devices. The other versions stay in the history, and passkeys from all versions are kept.")
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = null
+                        session.resolveConflict(version)
+                    },
+                    modifier = Modifier.testTag("confirm-keep-version"),
+                ) { Text(if (version.deleted) tr("Keep deletion") else tr("Keep this version")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = null }) { Text(tr("Cancel")) }
             },
         )
     }
@@ -2483,7 +2719,9 @@ private fun BackupScreen(state: UiState, session: VaultSession) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TextButton(onClick = session::closeBackup, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
+        TextButton(onClick = session::closeBackup, modifier = Modifier.testTag("back")) {
+            Text(if (state.backupOpenedFromItems) tr("‹ All items") else tr("‹ Settings"))
+        }
         SectionLabel(tr("Encrypted backup (.osmbackup)"))
         Text(
             tr("Saves every item, full history, held changes, and encrypted file attachments sealed under your vault's recovery key. Your password alone cannot open a backup."),

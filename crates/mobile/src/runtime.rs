@@ -41,16 +41,18 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
+    backup_age,
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    AttachmentSummary, BackupExportSummary, BackupVerificationSummary, BreachCheckPlan,
+    AttachmentSummary, BackupAge, BackupExportSummary, BackupVerificationSummary, BreachCheckPlan,
     BreachCheckReport, BreachedLogin, BrowserPairingPrompt, BrowserPairingStart, CardDetail,
-    CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState, DraftGuard,
-    HistoryEntry, IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion,
-    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
-    ItemDraft, ItemSummary, MobileError, OneTimeCode, PairedBrowserInfo, PasskeyCaller,
-    PasskeyChoice, PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit,
-    RemoteBrowserKind, RemoteBrowserRequest, RemotePasskeyOption, ReusedPassword, SaveCandidate,
-    SyncState, SyncStatus, WeakPassword, Weakness,
+    CardFill, ConflictAttachmentRef, ConflictVersion, CxfExportSummary, CxfImportSummary,
+    DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail, IdentityFill,
+    ImportWarning, IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
+    IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
+    PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal,
+    PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind, RemoteBrowserRequest,
+    RemotePasskeyOption, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword,
+    Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -770,6 +772,130 @@ impl Runtime {
             .collect())
     }
 
+    pub(crate) async fn conflict_versions(
+        &self,
+        id: &str,
+    ) -> Result<Vec<ConflictVersion>, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let this_device = vault.device_id();
+        let versions = vault.versions(id)?;
+        let live: Vec<&Item> = versions.iter().filter_map(|v| v.item.as_ref()).collect();
+        let differs_for = |item: &Item| -> Vec<String> {
+            let mut names = Vec::new();
+            for other in &live {
+                for name in item.changed_from(other) {
+                    if !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_owned());
+                    }
+                }
+            }
+            names
+        };
+        Ok(versions
+            .iter()
+            .map(|version| {
+                let item = version.item.as_ref();
+                ConflictVersion {
+                    revision: version.revision.clone(),
+                    deleted: item.is_none(),
+                    device: short_device(&version.author_device_id),
+                    this_device: Some(version.author_device_id) == this_device,
+                    saved_at: version.saved_at,
+                    kind: item
+                        .map(|i| i.kind.into())
+                        .unwrap_or(crate::ItemKind::Login),
+                    title: item.map(|i| i.title.clone()).unwrap_or_default(),
+                    username: item.map(|i| i.username.clone()).unwrap_or_default(),
+                    url: item.map(|i| i.url.clone()).unwrap_or_default(),
+                    extra_urls: item.map(|i| i.extra_urls.clone()).unwrap_or_default(),
+                    tags: item.map(|i| i.tags.clone()).unwrap_or_default(),
+                    notes: item.map(|i| i.notes.clone()).unwrap_or_default(),
+                    favorite: item.is_some_and(|i| i.favorite),
+                    card: item
+                        .filter(|i| i.kind == ItemKind::Card)
+                        .map(CardDetail::of),
+                    identity: item
+                        .filter(|i| i.kind == ItemKind::Identity)
+                        .map(IdentityDetail::of),
+                    passkey_count: item
+                        .map(|i| u32::try_from(i.passkeys.len()).unwrap_or(u32::MAX))
+                        .unwrap_or(0),
+                    has_ssh_key: item.is_some_and(|i| i.ssh_key.is_some()),
+                    differs: item.map(differs_for).unwrap_or_default(),
+                    attachments: item
+                        .map(|i| {
+                            i.attachments
+                                .iter()
+                                .map(|desc| {
+                                    let r = desc.reference();
+                                    ConflictAttachmentRef {
+                                        id: r.id,
+                                        filename: r.filename,
+                                        plaintext_size: r.plaintext_size,
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }
+            })
+            .collect())
+    }
+
+    pub(crate) async fn resolve_entry(
+        self: &Arc<Self>,
+        id: &str,
+        keep_revision: &str,
+        heads: &[String],
+    ) -> Result<(), MobileError> {
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if !vault.is_unlocked() {
+                return Err(MobileError::Locked);
+            }
+            if heads.is_empty() || !heads.iter().any(|head| head == keep_revision) {
+                return Err(MobileError::InvalidItem {
+                    reason: "the kept version must be one of the reviewed versions".into(),
+                });
+            }
+            let current_versions = vault.versions(id)?;
+            if !heads
+                .iter()
+                .all(|head| current_versions.iter().any(|v| v.revision == *head))
+            {
+                return Err(MobileError::ChangedElsewhere);
+            }
+            let kept = current_versions
+                .into_iter()
+                .find(|version| version.revision == keep_revision)
+                .ok_or(MobileError::ChangedElsewhere)?;
+            vault.resolve(id, kept.item, heads)?;
+        }
+        self.sync_soon().await;
+        Ok(())
+    }
+
+    pub(crate) async fn backup_age(&self) -> Result<BackupAge, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        let this_device = vault.device_id();
+        let noted = vault
+            .last_backup()?
+            .map(|(at, by)| (at, (Some(by) != this_device).then(|| short_device(&by))));
+        Ok(backup_age::backup_age_with(
+            &self.directory,
+            &vault.vault_id(),
+            vault.recovery_enabled(),
+            noted,
+            now(),
+        ))
+    }
+
     pub(crate) async fn deleted_items(&self) -> Result<Vec<DeletedEntry>, MobileError> {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
@@ -924,9 +1050,11 @@ impl Runtime {
                 other => other.into(),
             })?;
             let verification = vault.verify_backup_with_vault(path)?;
-            // Record the cross-device backup note in `osm-backups`; failure to
-            // note the timestamp never invalidates the already-verified archive.
+            // Record both the cross-device `osm-backups` note and this phone's
+            // local `backups.json` timestamp; failure to note never invalidates
+            // the already-verified archive.
             let _ = vault.note_backup();
+            let _ = backup_age::note_local_backup(&self.directory, &vault.vault_id(), now());
             verification
         };
         self.sync_soon().await;
