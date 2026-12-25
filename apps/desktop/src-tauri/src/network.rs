@@ -68,12 +68,12 @@ pub struct SyncStatus {
     /// `local` (no other device to sync with), `idle`, `syncing`, `synced`,
     /// `received`, `error`, or `removed`.
     pub(crate) state: &'static str,
-    last_synced_at: Option<u64>,
+    pub(crate) last_synced_at: Option<u64>,
     pub(crate) message: Option<String>,
     /// How many other devices this one syncs with.
     devices: usize,
     /// Revisions received while locked, waiting for unlock.
-    pending: usize,
+    pub(crate) pending: usize,
     /// Members, as hex device IDs, at whose address something answered
     /// with a certificate other than the one membership records. This
     /// device refuses that, and nothing proves why it happened; it is what
@@ -2042,6 +2042,132 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
         network_key,
         relay,
     })
+}
+
+/// One remote member snapshot handed to the explicit diagnostics command.
+pub(crate) struct DiagnosticPeerTarget {
+    pub(crate) device_hex: String,
+    pub(crate) votes: bool,
+    pub(crate) cut_off: bool,
+    pub(crate) pq_ready: bool,
+    pub(crate) replaced: bool,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) pin: Option<[u8; 32]>,
+}
+
+/// Read-only control-plane and relay snapshot collected exclusively when the
+/// user explicitly triggers connection diagnostics (never polled automatically).
+pub(crate) struct DiagnosticSnapshot {
+    pub(crate) setup: &'static str,
+    pub(crate) this_device_hex: Option<String>,
+    pub(crate) own_addresses: Vec<String>,
+    pub(crate) epoch: u64,
+    pub(crate) epoch_pq: &'static str,
+    pub(crate) quorum: usize,
+    pub(crate) sync: SyncStatus,
+    pub(crate) endpoint: Option<MemberEndpoint>,
+    pub(crate) peers: Vec<DiagnosticPeerTarget>,
+    pub(crate) relay: Option<(Relay, Zeroizing<String>)>,
+}
+
+pub(crate) async fn diagnostic_snapshot(slot: &VaultSlot) -> DiagnosticSnapshot {
+    let net = &slot.network;
+    let sync = net.status_snapshot();
+    let this_device = slot
+        .vault
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|vault| vault.device_id());
+    let has_vault = this_device.is_some();
+    let joining = net.join.lock().await.is_some();
+    let empty = |setup| DiagnosticSnapshot {
+        setup,
+        this_device_hex: this_device.map(|device| hex(&device)),
+        own_addresses: Vec::new(),
+        epoch: 0,
+        epoch_pq: "none",
+        quorum: 0,
+        sync: sync.clone(),
+        endpoint: None,
+        peers: Vec::new(),
+        relay: None,
+    };
+    if has_vault && net.is_removed() {
+        return empty("removed");
+    }
+    if has_vault && net.control_missing() {
+        return empty("control_missing");
+    }
+    let Some(control) = net.control().await else {
+        return empty(if !has_vault {
+            "none"
+        } else if paired_before(slot).await {
+            "paired-before"
+        } else if let Some(refused) = net.keystore_refused() {
+            refused
+        } else {
+            "unmanaged"
+        });
+    };
+    let state = control.node.state();
+    if joining || state.epoch == 0 {
+        return empty("joining");
+    }
+    let listed = state.members();
+    let cut_off = state.cut_off();
+    let mut all_members: Vec<(DeviceId, bool)> = listed
+        .iter()
+        .map(|device| (*device, false))
+        .chain(cut_off.into_iter().map(|device| (device, true)))
+        .collect();
+    all_members.sort_unstable();
+    let peers = all_members
+        .into_iter()
+        .filter(|(device, _)| *device != control.device)
+        .map(|(device, is_cut_off)| {
+            let device_hex = hex(&device_id_to_bytes(device));
+            DiagnosticPeerTarget {
+                replaced: sync.replaced.contains(&device_hex),
+                device_hex,
+                votes: if is_cut_off {
+                    !state.without_vote.contains(&device)
+                } else {
+                    state.votes(device)
+                },
+                cut_off: is_cut_off,
+                pq_ready: state
+                    .enrolled_node(device)
+                    .and_then(|node| node.pq_recipient_key.as_ref())
+                    .is_some(),
+                addresses: control.endpoint.addresses().all(device),
+                pin: control.endpoint.member_pin(device),
+            }
+        })
+        .collect();
+    let relay = control
+        .relay
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|running| (running.relay.clone(), running.code.clone()));
+    let epoch_pq = match state.epoch_has_only_hybrid_envelopes(state.epoch) {
+        Some(true) => "hybrid",
+        Some(false) => "classical",
+        None => "local",
+    };
+    DiagnosticSnapshot {
+        setup: if net.is_removed() { "removed" } else { "ready" },
+        this_device_hex: this_device.map(|device| hex(&device)),
+        own_addresses: control.endpoint.own_addresses(),
+        epoch: state.epoch,
+        epoch_pq,
+        quorum: state.voters().len() / 2 + 1,
+        sync,
+        endpoint: Some(control.endpoint.clone()),
+        peers,
+        relay,
+    }
 }
 
 /// The running control plane of a vault slot that is unlocked and still a

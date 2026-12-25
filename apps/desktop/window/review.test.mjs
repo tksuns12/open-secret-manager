@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { start, titles } from "./harness.mjs";
+import { SMALLEST_SIZE, scrollsSideways, start, titles } from "./harness.mjs";
 
 let window;
 before(async () => {
@@ -57,5 +57,45 @@ test("an item changed on two devices shows both versions, and keeping one settle
   await page.locator(".entry-row", { hasText: "northstar-ops" }).waitFor();
   assert.equal(await page.locator(".detail-column").getByRole("button", { name: "Review versions" }).count(), 0);
   assert.ok((await titles(page)).includes("GitHub"));
+  assert.deepEqual(errors, []);
+});
+
+test("conflict review compares versions side by side, highlights metadata diffs, and shows boolean-only secret badges (#84)", async () => {
+  const { page, errors } = await window.open("?conflict", SMALLEST_SIZE);
+  await page.locator(".entry-row", { hasText: "GitHub" }).click();
+  await page.locator(".detail-column").getByRole("button", { name: "Review versions" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "GitHub" });
+  await dialog.waitFor();
+  const secretStrip = dialog.getByTestId("conflict-secret-changes");
+  await secretStrip.waitFor();
+  const secretText = await secretStrip.textContent();
+  assert.match(secretText, /Password changed/);
+  assert.match(secretText, /One-time code changed/);
+  assert.match(secretText, /Passkeys differ/);
+
+  const grid = dialog.getByTestId("conflict-compare-grid");
+  await grid.waitFor();
+  const cards = grid.locator(".version-card");
+  assert.equal(await cards.count(), 2);
+
+  // Side-by-side placement at desktop width + highlighted diff fields.
+  const [leftBox, rightBox] = [await cards.nth(0).boundingBox(), await cards.nth(1).boundingBox()];
+  assert.ok(leftBox && rightBox && rightBox.x > leftBox.x, "conflict versions should sit side-by-side");
+  assert.ok(await cards.nth(0).locator('dd[data-diff="true"]').count() >= 4);
+  assert.match(await cards.nth(0).textContent(), /gist\.github\.com.*work, dev.*Primary engineering account/);
+  assert.match(await cards.nth(1).textContent(), /api\.github\.com.*work, ops.*Updated on laptop for ops/);
+  assert.equal(await scrollsSideways(page), false, "Conflict review dialog must not scroll sideways");
+  assert.deepEqual(errors, []);
+});
+
+test("conflict review renders Korean localization cleanly at minimum width (#84)", async () => {
+  const { page, errors } = await window.open("?conflict&lang=ko", SMALLEST_SIZE);
+  await page.locator(".entry-row", { hasText: "GitHub" }).click();
+  await page.locator(".detail-column").getByRole("button", { name: "버전 검토" }).click();
+  const dialog = page.getByRole("dialog", { name: "GitHub" });
+  await dialog.waitFor();
+  await dialog.getByTestId("conflict-secret-changes").getByText("비밀번호 변경됨").waitFor();
+  assert.equal(await scrollsSideways(page), false, "Korean conflict review must not scroll sideways");
   assert.deepEqual(errors, []);
 });

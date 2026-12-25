@@ -160,6 +160,11 @@ const WORKSPACE_VIEWS = [
     await page.getByLabel("Export vault as FIDO CXF").waitFor();
   }],
   ["the devices", "?devices", (page) => page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click()],
+  ["the devices with diagnostics", "?devices", async (page) => {
+    await page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click();
+    await page.getByTestId("sync-diagnostics-card").getByRole("button", { name: "Run connection check" }).click();
+    await page.getByTestId("sync-diagnostics-results").waitFor();
+  }],
 ];
 
 for (const size of SIZES) {

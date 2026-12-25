@@ -3515,6 +3515,183 @@ button.history-note:hover {
   color: #000000;
 }
 
+/* ────────────────────────────── Sync Diagnostics & Side-by-Side Conflict Diff (#84) ────────────────────────────── */
+
+.diag-card {
+  gap: 12px;
+}
+
+.diag-heading-icon {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+
+.diag-results {
+  display: grid;
+  gap: 10px;
+}
+
+.diag-meta-line {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-fg);
+  overflow-wrap: anywhere;
+}
+
+.diag-peer-list {
+  display: grid;
+  gap: 8px;
+}
+
+.diag-peer-card {
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle, var(--surface-card));
+  min-width: 0;
+}
+
+.diag-peer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diag-address-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.diag-address-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.diag-address-row code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.diag-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.diag-ok {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.diag-warn {
+  background: color-mix(in srgb, var(--danger-fg) 12%, transparent);
+  color: var(--danger-fg);
+  border: 1px solid color-mix(in srgb, var(--danger-fg) 30%, transparent);
+}
+
+.diag-neutral {
+  background: transparent;
+  color: var(--muted-fg);
+  border: 1px solid var(--surface-border);
+}
+
+.diag-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-fg);
+}
+
+.diag-hints-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  font-size: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.diag-hints-box ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--muted-fg);
+}
+
+.conflict-secret-strip {
+  margin-top: 10px;
+}
+
+.conflict-secret-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.diff-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--ink);
+}
+
+.generator-modal.conflict-modal {
+  width: min(740px, calc(100vw - 48px));
+}
+
+.conflict-compare-grid {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-items: start;
+}
+
+.conflict-compare-grid .version-card {
+  min-width: 0;
+}
+
+.conflict-dl dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.conflict-dl dd[data-diff="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-left: 2px solid var(--accent);
+  font-weight: 600;
+}
+
+.conflict-notes-cell {
+  max-height: 92px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
 @media print {
   @page {
     margin: 14mm;

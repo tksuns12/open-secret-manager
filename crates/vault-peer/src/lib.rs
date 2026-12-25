@@ -50,9 +50,9 @@ pub use error::{Error, Result};
 pub use keystore::{Keystore, KeystoreError, MemoryKeystore, NoKeystore};
 pub use local::{local_addresses, MAX_INVITATION_ADDRESSES};
 pub use members::{
-    serve_members, serve_relayed, start_node, AddressBook, ControlConnection, ControlLink,
-    Incoming, MemberContact, MemberEndpoint, MemberSync, MAX_CONTACTS, MAX_OWN_ADDRESSES,
-    MEMBER_PROTOCOL_VERSION,
+    serve_members, serve_relayed, start_node, AddressBook, AddressProbe, AddressProbeStatus,
+    ControlConnection, ControlLink, Incoming, MemberContact, MemberEndpoint, MemberSync,
+    MAX_CONTACTS, MAX_OWN_ADDRESSES, MEMBER_PROTOCOL_VERSION,
 };
 pub use osm_peer_tls::{BrowserKind, BrowserLinkCode};
 pub use pairing::{
@@ -64,7 +64,10 @@ pub use peers::{KeyKept, Peer, PeerStore, TransportIdentity};
 pub use pq::tls_crypto_provider;
 #[cfg(feature = "relay-ws")]
 pub use relay::serve_relay_with_ws;
-pub use relay::{serve_relay, Relay, RelayCode, RELAY_PROTOCOL_VERSION};
+pub use relay::{
+    probe_relay_endpoint, serve_relay, Relay, RelayCode, RelayProbe, RelayProbeStatus,
+    RELAY_PROTOCOL_VERSION,
+};
 #[cfg(feature = "relay-ws")]
 pub use relay_ws::{ProxyIpHeader, RelayWsConfig, OSM_CHROME_EXTENSION_ORIGIN, WS_PATH};
 pub use session::{SyncMessage, SyncReport, SyncSession, PROTOCOL_VERSION};

@@ -1645,11 +1645,12 @@ impl StandaloneVault {
         heads
             .into_iter()
             .map(|rev| {
-                let (item, _) = self.open_version(rev)?;
+                let (item, saved_at) = self.open_version(rev)?;
                 Ok(ItemVersion {
                     revision: rev.revision_id(),
                     author_device_id: rev.author_device_id,
                     item,
+                    saved_at,
                 })
             })
             .collect()
@@ -1835,11 +1836,13 @@ impl StandaloneVault {
                 break;
             }
             let Some(last) = last else { continue };
+            let (last_item, last_saved_at) = self.open_version(last)?;
             deleted.push(DeletedItem {
                 last: ItemVersion {
                     revision: last.revision_id(),
                     author_device_id: last.author_device_id,
-                    item: Some(self.open_item(last)?),
+                    item: last_item,
+                    saved_at: last_saved_at,
                 },
                 heads: heads.iter().map(|r| r.revision_id()).collect(),
                 deleted_by: newest.author_device_id,

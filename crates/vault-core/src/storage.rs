@@ -1550,16 +1550,12 @@ impl Vault {
         heads
             .iter()
             .map(|revision| {
-                let item = if revision.tombstone {
-                    self.open_revision(revision)?;
-                    None
-                } else {
-                    Some(self.open_item(revision)?)
-                };
+                let (item, saved_at) = self.open_version(revision)?;
                 Ok(ItemVersion {
                     revision: revision.revision_id(),
                     author_device_id: revision.author_device_id,
                     item,
+                    saved_at,
                 })
             })
             .collect()
@@ -1702,11 +1698,13 @@ impl Vault {
             }
             // A deletion with nothing before it here cannot be brought back.
             let Some(last) = last else { continue };
+            let (last_item, last_saved_at) = self.open_version(&last)?;
             deleted.push(DeletedItem {
                 last: ItemVersion {
                     revision: last.revision_id(),
                     author_device_id: last.author_device_id,
-                    item: Some(self.open_item(&last)?),
+                    item: last_item,
+                    saved_at: last_saved_at,
                 },
                 heads: heads.iter().map(EncryptedRevision::revision_id).collect(),
                 deleted_by: newest.author_device_id,

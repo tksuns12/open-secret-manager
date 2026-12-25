@@ -16,6 +16,12 @@ mod breach;
 mod browser;
 #[cfg(all(test, unix))]
 mod browser_tests;
+mod conflict;
+#[cfg(test)]
+mod conflict_tests;
+mod diagnostics;
+#[cfg(test)]
+mod diagnostics_tests;
 mod export;
 #[cfg(test)]
 mod export_tests;
@@ -2496,6 +2502,7 @@ pub fn run() {
             attachments::attachment_storage_bytes,
             delete_entry,
             list_versions,
+            conflict::conflict_diff,
             resolve_entry,
             list_held,
             accept_held,
@@ -2527,6 +2534,8 @@ pub fn run() {
             network::sync_status,
             network::sync_now,
             network::devices,
+            diagnostics::diagnose_sync_connections,
+            diagnostics::copy_diagnostics_summary,
             network::set_relay,
             network::found_control_plane,
             network::remove_device,
@@ -2668,6 +2677,7 @@ mod tests {
             revision: format!("revision-{author}"),
             author_device_id: [author; 16],
             item,
+            saved_at: None,
         };
         let summaries = version_summaries(
             vec![

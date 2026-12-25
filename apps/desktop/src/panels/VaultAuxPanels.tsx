@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, Search } from "lucide-react";
+import { Archive, CircleAlert, Search } from "lucide-react";
 import { bridge } from "../bridge";
 import { tStatic, useI18n } from "../i18n";
 import type { MessageKey } from "../locales/ko";
-import { commandMessage, deviceName, kindLabel, MAX_VAULT_SLOTS, MOD_LABEL, savedTime, subtitle } from "../uiHelpers";
-import type { ArchivedItem, ArchiveInfo, DeletedEntry, EntryKind, HeldChange, HistoryEntry, VaultEntry, VaultSlotSummary } from "../types";
+import { commandMessage, deviceName, formatBytes, kindLabel, MAX_VAULT_SLOTS, MOD_LABEL, savedTime, subtitle } from "../uiHelpers";
+import type { ArchivedItem, ArchiveInfo, ConflictDiffSummary, DeletedEntry, EntryKind, HeldChange, HistoryEntry, VaultEntry, VaultSlotSummary } from "../types";
 
 /** How an archived item relates to the vault here now. */
 function relationLabel(item: ArchivedItem): string {
@@ -422,4 +422,142 @@ export function KeyboardShortcutsPanel() {
       ))}
     </div>
   );
+}
+
+/** Side-by-side field-level conflict comparison (#84). Non-secret metadata is
+ * compared directly with highlighted differences; secret fields are compared in
+ * constant time inside Rust and surfaced strictly as boolean changed badges. */
+export function ConflictReviewPanel({
+  diff,
+  onKeep,
+}: {
+  diff: ConflictDiffSummary;
+  onKeep: (revision: string) => void;
+}) {
+  const { t } = useI18n();
+  const changed = new Set(diff.changedMetadataFields);
+  const secretLabels: MessageKey[] = [];
+  if (diff.secretChanges.password) secretLabels.push("Password changed");
+  if (diff.secretChanges.totp) secretLabels.push("One-time code changed");
+  if (diff.secretChanges.cardNumber) secretLabels.push("Card number changed");
+  if (diff.secretChanges.cardSecurityCode) secretLabels.push("Card security code changed");
+  if (diff.secretChanges.identitySsn) secretLabels.push("Social security number changed");
+  if (diff.secretChanges.identityPassport) secretLabels.push("Passport number changed");
+  if (diff.secretChanges.identityLicense) secretLabels.push("License number changed");
+  if (diff.secretChanges.customFields) secretLabels.push("Custom field values changed");
+  if (diff.secretChanges.sshKey) secretLabels.push("SSH key changed");
+  if (diff.secretChanges.passkeys) secretLabels.push("Passkeys differ");
+
+  const hasAnyExtraUrls = diff.versions.some((v) => v.extraUrls.length > 0);
+  const hasAnyTags = diff.versions.some((v) => v.tags.length > 0);
+  const hasAnyNotes = diff.versions.some((v) => v.notes.trim().length > 0);
+  const hasAnyCard = diff.versions.some((v) => Boolean(v.cardMeta));
+  const hasAnyIdentity = diff.versions.some((v) => Boolean(v.identityMeta));
+  const hasAnyCustomNames = diff.versions.some((v) => v.customFieldNames.length > 0);
+  const hasAnyAttachments = diff.versions.some((v) => v.attachments.length > 0);
+
+  return <>
+    <p className="review-hint">
+      {t("These versions were changed independently. Keep one; it replaces all of them.")}
+      {(diff.secretChanges.passkeys || diff.versions.some((v) => v.differs.includes("passkeys")))
+        && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}
+    </p>
+    {secretLabels.length > 0 && (
+      <div className="conflict-banner conflict-secret-strip" data-testid="conflict-secret-changes">
+        <CircleAlert size={16} aria-hidden="true" />
+        <div>
+          <strong>{t("Secret fields differ (compared in native memory — values are never shown here):")}</strong>
+          <div className="conflict-secret-badges">
+            {secretLabels.map((label) => <span key={label} className="diff-chip">{t(label)}</span>)}
+          </div>
+        </div>
+      </div>
+    )}
+    <div className="version-list conflict-compare-grid" data-testid="conflict-compare-grid">
+      {diff.versions.map((version) => (
+        <div key={version.revision} className="version-card">
+          <div className="version-meta">
+            <strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong>
+            <code>{version.revision.slice(0, 10)}</code>
+          </div>
+          <span className="history-time">{version.savedAt === null ? t("Time not recorded") : savedTime(version.savedAt)}</span>
+          {version.deleted
+            ? <span className="version-deleted">{t("Deleted this item")}</span>
+            : <dl className="conflict-dl">
+              <dt>{t("Title")}</dt>
+              <dd data-diff={changed.has("title") ? "true" : undefined}>{version.title || "—"}</dd>
+              <dt>{t("Username")}</dt>
+              <dd data-diff={changed.has("username") ? "true" : undefined}>{version.username || "—"}</dd>
+              <dt>{t("Website")}</dt>
+              <dd data-diff={changed.has("url") ? "true" : undefined}>{version.url || "—"}</dd>
+              {hasAnyExtraUrls && <>
+                <dt>{t("Additional websites")}</dt>
+                <dd data-diff={changed.has("extraUrls") ? "true" : undefined}>
+                  {version.extraUrls.length > 0 ? version.extraUrls.join(", ") : "—"}
+                </dd>
+              </>}
+              {hasAnyTags && <>
+                <dt>{t("Tags")}</dt>
+                <dd data-diff={changed.has("tags") ? "true" : undefined}>
+                  {version.tags.length > 0 ? version.tags.join(", ") : "—"}
+                </dd>
+              </>}
+              {hasAnyNotes && <>
+                <dt>{t("Notes")}</dt>
+                <dd className="conflict-notes-cell" data-diff={changed.has("notes") ? "true" : undefined}>
+                  {version.notes || "—"}
+                </dd>
+              </>}
+              {hasAnyCard && <>
+                <dt>{t("Card")}</dt>
+                <dd data-diff={changed.has("cardMeta") ? "true" : undefined}>
+                  {version.cardMeta
+                    ? [
+                      version.cardMeta.brand,
+                      version.cardMeta.numberEnding ? `•••• ${version.cardMeta.numberEnding}` : "",
+                      version.cardMeta.cardholder,
+                      version.cardMeta.expiryMonth && version.cardMeta.expiryYear
+                        ? `${version.cardMeta.expiryMonth}/${version.cardMeta.expiryYear}`
+                        : "",
+                    ].filter(Boolean).join(" · ") || "—"
+                    : "—"}
+                </dd>
+              </>}
+              {hasAnyIdentity && <>
+                <dt>{t("Identity")}</dt>
+                <dd data-diff={changed.has("identityMeta") ? "true" : undefined}>
+                  {version.identityMeta
+                    ? [
+                      `${version.identityMeta.firstName} ${version.identityMeta.lastName}`.trim(),
+                      version.identityMeta.company,
+                      version.identityMeta.email,
+                      version.identityMeta.phone,
+                    ].filter(Boolean).join(" · ") || "—"
+                    : "—"}
+                </dd>
+              </>}
+              {hasAnyCustomNames && <>
+                <dt>{t("Custom fields")}</dt>
+                <dd>{version.customFieldNames.length > 0 ? version.customFieldNames.join(", ") : "—"}</dd>
+              </>}
+              {hasAnyAttachments && <>
+                <dt>{t("Attachments")}</dt>
+                <dd data-diff={changed.has("attachments") ? "true" : undefined}>
+                  {version.attachments.length > 0
+                    ? version.attachments.map((attachment) => `${attachment.filename} (${formatBytes(attachment.plaintextSize)})`).join(", ")
+                    : t("None")}
+                </dd>
+              </>}
+              {version.differs.length > 0 && <>
+                <dt>{t("Differs in")}</dt>
+                <dd>{version.differs.join(", ")}</dd>
+              </>}
+            </dl>}
+          <button type="button" className="generate-button" onClick={() => onKeep(version.revision)}>
+            {version.deleted ? t("Keep deletion") : t("Keep this version")}
+          </button>
+        </div>
+      ))}
+    </div>
+  </>;
 }
