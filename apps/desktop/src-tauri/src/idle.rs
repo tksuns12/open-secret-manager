@@ -79,6 +79,23 @@ pub(crate) fn arm_backstop<R: Runtime>(app: &AppHandle<R>) {
     waiting.1 = Some(spawn_lock_timer(app, after));
 }
 
+/// Ensures a native auto-lock timer is running when hiding the window to the
+/// system tray, **without** aborting or extending an already-armed countdown.
+pub(crate) fn ensure_armed_without_extending<R: Runtime>(app: &AppHandle<R>) {
+    let Some(idle) = app.try_state::<IdleLock>() else {
+        return;
+    };
+    let after = max_wait(app);
+    let mut waiting = idle
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if waiting.1.is_some() {
+        return;
+    }
+    waiting.1 = Some(spawn_lock_timer(app, after));
+}
+
 /// Stops any pending idle timer.
 #[cfg(test)]
 pub(crate) fn disarm<R: Runtime>(app: &AppHandle<R>) {
@@ -272,5 +289,59 @@ mod tests {
             .as_ref()
             .unwrap()
             .is_unlocked());
+    }
+
+    #[tokio::test]
+    async fn hiding_to_tray_does_not_extend_an_armed_idle_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        Vault::create(&path, "device password").unwrap();
+        let network =
+            network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = browser::Browser::open(&path);
+        let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+            crate::rows_seen::MemoryRowsSeen::default(),
+        ));
+        let app = mock_builder()
+            .manage(IdleLock::default())
+            .manage(AppState::for_single_slot_test(
+                Vault::open(&path).ok(),
+                path,
+                network,
+                browser,
+                rows_seen,
+                crate::biometric::BiometricUnlock::disabled_for_tests(),
+            ))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let state = app.state::<AppState>();
+        state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .unlock("device password")
+            .unwrap();
+
+        // Arm a short remaining countdown, then simulate hiding to tray.
+        hand_over(app.handle(), Some(Duration::from_millis(120)), 1);
+        ensure_armed_without_extending(app.handle());
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
+
+        // If no timer was armed at all, ensure_armed_without_extending arms one.
+        disarm(app.handle());
+        assert!(app.state::<IdleLock>().0.lock().unwrap().1.is_none());
+        ensure_armed_without_extending(app.handle());
+        assert!(app.state::<IdleLock>().0.lock().unwrap().1.is_some());
     }
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { bridge as nativeBridge, hasNativeBridge } from "./bridge.native";
 import { cardBrand, cardDigits } from "./card";
-import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, ConflictDiffSummary, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncDiagnosticsReport, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, ConflictDiffSummary, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncDiagnosticsReport, TrayStatus, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 export { hasNativeBridge };
 
@@ -192,11 +192,13 @@ const previewKdbxSummary: ImportSummary = { file: "sample-vault.kdbx", items: 3,
 let previewImportChosen: "plain" | "kdbx" | null = null;
 let previewPendingKdbx: { file: string; keyfile: string | null } | null = null;
 let previewKdbxExportKeyfile: string | null = null;
+let previewTrayError: string | null = null;
 let previewSettings: Settings = {
   autoLockMinutes: 5,
   copyTotpOnFill: true,
   checkUpdatesPeriodically: false,
   sshAgentEnabled: previewAsks("ssh-agent"),
+  keepInTray: false,
   generator: {
     length: 20,
     lowercase: true,
@@ -1594,6 +1596,31 @@ const previewBridge: DesktopBridge = {
   async setCheckUpdatesPeriodically(enabled) {
     previewSettings = { ...previewSettings, checkUpdatesPeriodically: enabled };
     return previewSettings;
+  },
+  async trayStatus(): Promise<TrayStatus> {
+    if (previewAsks("tray-unavailable") && previewTrayError) {
+      return { enabled: false, active: false, error: previewTrayError };
+    }
+    return {
+      enabled: Boolean(previewSettings.keepInTray),
+      active: Boolean(previewSettings.keepInTray),
+      error: previewTrayError,
+    };
+  },
+  async setKeepInTray(enabled): Promise<TrayStatus> {
+    if (!enabled) {
+      previewSettings = { ...previewSettings, keepInTray: false };
+      previewTrayError = null;
+      return { enabled: false, active: false, error: null };
+    }
+    if (previewAsks("tray-unavailable")) {
+      previewSettings = { ...previewSettings, keepInTray: false };
+      previewTrayError = "system tray is unavailable in this session: StatusNotifier service not found";
+      return { enabled: false, active: false, error: previewTrayError };
+    }
+    previewSettings = { ...previewSettings, keepInTray: true };
+    previewTrayError = null;
+    return { enabled: true, active: true, error: null };
   },
   async biometricUnlockStatus() {
     return { ...previewBiometric };

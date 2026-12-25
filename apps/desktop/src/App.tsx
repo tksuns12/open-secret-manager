@@ -467,6 +467,14 @@ function App() {
       bridge.listen<string>("vault-locked", (reason) => {
         loadWorkspaces();
         if (reason === "idle") { showIdleLocked(); return; }
+        if (reason === "tray") {
+          showLocked();
+          const cancelled = endPairing();
+          setNotice(cancelled
+            ? tStatic("All vaults locked from the system tray · the pairing was cancelled")
+            : tStatic("All vaults locked from the system tray"));
+          return;
+        }
         showLocked();
         const cancelled = endPairing();
         if (!reason) return;

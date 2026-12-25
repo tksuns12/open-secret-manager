@@ -76,6 +76,13 @@ export type SshAgentStatus = {
   error: string | null;
 };
 
+/** Opt-in Desktop system tray / menu bar status for Settings (#85). */
+export type TrayStatus = {
+  enabled: boolean;
+  active: boolean;
+  error: string | null;
+};
+
 /** Non-secret prompt shown in the Desktop modal on `SSH_AGENTC_SIGN_REQUEST`. */
 export type SshSignAsked = {
   requestId: string;
@@ -393,6 +400,8 @@ export type Settings = {
   checkUpdatesPeriodically: boolean;
   /** Opt-in local SSH Agent socket/pipe listener (default false; ADR-0006). */
   sshAgentEnabled?: boolean;
+  /** Opt-in system tray / menu bar mode when closing the window (default false; #85). */
+  keepInTray?: boolean;
 };
 
 /** What the generator makes: random characters (8–64) or a multi-word passphrase (3–12 words). */
@@ -1208,6 +1217,9 @@ export type DesktopBridge = {
   setGenerator: (choice: GeneratorChoice) => Promise<Settings>;
   setCopyTotpOnFill: (enabled: boolean) => Promise<Settings>;
   setCheckUpdatesPeriodically: (enabled: boolean) => Promise<Settings>;
+  /** Opt-in system tray / menu bar status and toggle (#85). */
+  trayStatus: () => Promise<TrayStatus>;
+  setKeepInTray: (enabled: boolean) => Promise<TrayStatus>;
   /** Whether Touch ID / Face ID / Windows Hello vault unlock is available and enabled for this vault. */
   biometricUnlockStatus: () => Promise<BiometricUnlockStatus>;
   /** Verifies `password` and prompts OS biometrics to enable biometric vault unlock. */

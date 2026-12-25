@@ -300,6 +300,7 @@ pub(crate) async fn slot_summaries(state: &AppState) -> Vec<VaultSlotSummary> {
 }
 
 pub(crate) fn emit_workspaces_changed<R: Runtime>(app: &AppHandle<R>) {
+    crate::tray::schedule_sync_lock_menu(app);
     let _ = app.emit("workspaces-changed", ());
 }
 
