@@ -35,7 +35,7 @@ func describe(_ error: Error) -> String {
     case .NotVerified: return L("The site asks to verify it is you, which did not happen")
     case let .InvalidItem(reason): return reason
     case .ChangedElsewhere: return L("This item changed since you opened it · open it again")
-    case .InConflict: return L("Two devices changed this item at once · choose a version on your computer")
+    case .InConflict: return L("Two devices changed this item at once · review versions to choose which to keep")
     case .NotEditableHere: return L("Identities are edited on your computer")
     case let .InvalidImport(reason): return reason
     case .NoImport: return L("Choose an export file first")

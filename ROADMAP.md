@@ -138,14 +138,15 @@ surface. The project explicitly does **not** intend to:
    `.osmbackup` v5 snapshots with verified atomic rotation (#95/#140),
    multiple URLs / origins per login item with strict exact HTTPS origin
    matching across Desktop, Browser Extension, Android, iOS, and `osm-cli`
-   (#81), and bounded batched ingress processing with opt-in 512 MiB
-   backup/ingress stress tests (#63) are implemented while preserving
-   zero-plaintext UI, write-only secrets, vault-agnostic browser messaging,
-   and Raft membership invariants in
+   (#81), encrypted KeePass `.kdbx` v4.0 export across `vault-core` and Desktop
+   (#83/#142), explicit user-triggered Desktop P2P / `osm-relay` connection
+   diagnostics and side-by-side non-secret field-level conflict diff UI
+   (#84/#143), mobile shared backup reminder banner and in-app conflict
+   resolution UI across Android and iOS (#96), and bounded batched ingress
+   processing with opt-in 512 MiB backup/ingress stress tests (#63) are
+   implemented while preserving zero-plaintext UI, write-only secrets,
+   vault-agnostic browser messaging, and Raft membership invariants in
    [`docs/threat-model.md`](docs/threat-model.md). Scoped next tracks live in
    GitHub Issues: optional local keyfile 2FA (#82) and FIDO2 `hmac-secret`
-   hardware key 2FA (#98) for vault unlock, encrypted KeePass `.kdbx` v4
-   export (#83), P2P / `osm-relay` connection diagnostics and field-level
-   conflict diff UI (#84), opt-in Desktop system tray mode and global
-   quick-access shortcut (#85), and mobile backup reminder & conflict
-   resolution UI (#96).
+   hardware key 2FA (#98) for vault unlock, and opt-in Desktop system tray mode
+   and global quick-access shortcut (#85).

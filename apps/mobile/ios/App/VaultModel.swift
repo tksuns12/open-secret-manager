@@ -33,6 +33,12 @@ struct History: Equatable {
     let versions: [HistoryEntry]
 }
 
+/// Competing head versions of a conflicted item awaiting owner decision (no secrets).
+struct ConflictReview: Equatable {
+    let detail: ItemDetail
+    let versions: [ConflictVersion]
+}
+
 /// Non-secret display state for one configured vault slot on this iPhone.
 struct VaultSlotUi: Identifiable, Equatable {
     var id: String { slotId }
@@ -83,10 +89,16 @@ final class VaultModel: ObservableObject {
     private var pendingEditorAttachmentURLs: [String: URL] = [:]
     /// While an item's history is open.
     @Published private(set) var history: History?
+    /// Competing versions of a conflicted item, while conflict review is open.
+    @Published private(set) var conflictReview: ConflictReview?
     /// The items deleted, while that list is open.
     @Published private(set) var deleted: [DeletedEntry]?
     /// The last unlock found records taken out of the vault's file.
     @Published private(set) var rowsChanged = false
+    /// Backup age and reminder state from local `backups.json` and synced `osm-backups` notes.
+    @Published private(set) var backupAge: BackupAge? = nil
+    /// True when BackupScreen was opened directly from the vault list reminder banner.
+    @Published private(set) var backupOpenedFromItems = false
     /// Total encrypted attachment bytes stored locally for the active unlocked vault (nil when locked).
     @Published private(set) var attachmentStorageBytes: UInt64? = nil
     /// Count of active item attachments missing local encrypted blobs (awaiting peer sync).
@@ -264,6 +276,7 @@ final class VaultModel: ObservableObject {
             let attachmentBytes: UInt64?
             let missingAttachments: UInt32
             let recoveryEnabled: Bool
+            let backupAge: BackupAge?
             let paired: [PairedBrowserInfo]
             let wsUrl: String?
             let remote: (VaultSlotInfo, RemoteBrowserRequest)?
@@ -324,6 +337,7 @@ final class VaultModel: ObservableObject {
             let attachmentBytes: UInt64? = activeScreen == .unlocked ? (try? activeDevice?.attachmentStorageBytes()) : nil
             let missingAttachments: UInt32 = activeScreen == .unlocked ? ((try? activeDevice?.missingAttachmentCount()) ?? 0) : 0
             let recoveryEnabled: Bool = activeScreen == .unlocked ? ((try? activeDevice?.recoveryEnabled()) ?? false) : false
+            let backupAge: BackupAge? = activeScreen == .unlocked ? (try? activeDevice?.backupAge()) : nil
             let orderedInfos = infos.sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
             var foundRemote: (VaultSlotInfo, RemoteBrowserRequest)? = nil
             for info in orderedInfos {
@@ -344,6 +358,7 @@ final class VaultModel: ObservableObject {
                 attachmentBytes: attachmentBytes,
                 missingAttachments: missingAttachments,
                 recoveryEnabled: recoveryEnabled,
+                backupAge: backupAge,
                 paired: paired,
                 wsUrl: wsUrl,
                 remote: foundRemote
@@ -371,6 +386,7 @@ final class VaultModel: ObservableObject {
         self.attachmentStorageBytes = snap.attachmentBytes
         self.missingAttachmentCount = snap.missingAttachments
         self.recoveryEnabled = snap.recoveryEnabled
+        self.backupAge = snap.backupAge
         self.pairedBrowsers = snap.paired
         if let wsUrl = snap.wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
         if self.remoteRequest != snap.remote?.1 || self.remoteRequestSlotId != snap.remote?.0.slotId {
@@ -380,15 +396,21 @@ final class VaultModel: ObservableObject {
             self.remoteRequestBadgeColor = snap.remote?.0.badgeColor
         }
         if let detail, !(screen == .unlocked && items.contains { $0.id == detail.id }) { self.detail = nil }
+        if let review = conflictReview, !(screen == .unlocked && items.contains { $0.id == review.detail.id && $0.conflict }) {
+            self.conflictReview = nil
+        }
         if screen != .joining { joinCode = nil }
         if screen != .unlocked {
             breachReport = nil
             baseAttention = [:]
             editor = nil
             history = nil
+            conflictReview = nil
             deleted = nil
             passwordChange = false
             backupScreen = false
+            backupOpenedFromItems = false
+            backupAge = nil
             recoveryEnabled = false
             lastBackupExport = nil
             lastBackupVerify = nil
@@ -659,9 +681,12 @@ final class VaultModel: ObservableObject {
         detail = nil
         editor = nil
         history = nil
+        conflictReview = nil
         deleted = nil
         passwordChange = false
         backupScreen = false
+        backupOpenedFromItems = false
+        backupAge = nil
         lastBackupExport = nil
         lastBackupVerify = nil
         cxfImport = false
@@ -1237,6 +1262,73 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    func openConflictReview(_ detail: ItemDetail) {
+        Task {
+            if let versions = await call(nil, { try $0.conflictVersions(id: detail.id) }) {
+                conflictReview = ConflictReview(detail: detail, versions: versions)
+            }
+        }
+    }
+
+    func closeConflictReview() {
+        conflictReview = nil
+    }
+
+    /// Resolves a conflict on this phone by keeping `version` (live item or
+    /// deletion) over the reviewed heads. If another device changed the item
+    /// meanwhile, reloads the competing versions so nothing is silently lost.
+    func resolveConflict(_ version: ConflictVersion) {
+        guard let device, let review = conflictReview else { return }
+        let heads = review.versions.map(\.revision)
+        Task {
+            busy = L("Resolving conflict…")
+            notice = nil
+            defer { busy = nil }
+            do {
+                try await onQueue {
+                    try device.resolveEntry(id: review.detail.id, keepRevision: version.revision, heads: heads)
+                }
+                if version.deleted {
+                    let stillPresent = try? await onQueue { try device.item(id: review.detail.id) }
+                    if let stillPresent, stillPresent.conflict {
+                        let refreshed = try await onQueue { try device.conflictVersions(id: review.detail.id) }
+                        detail = stillPresent
+                        conflictReview = ConflictReview(detail: stillPresent, versions: refreshed)
+                        notice = L("Another version arrived · review again")
+                    } else {
+                        conflictReview = nil
+                        detail = stillPresent
+                        notice = L("Conflict resolved · item deleted")
+                    }
+                } else {
+                    let now = try await onQueue { try device.item(id: review.detail.id) }
+                    if now.conflict {
+                        let refreshed = try await onQueue { try device.conflictVersions(id: review.detail.id) }
+                        detail = now
+                        conflictReview = ConflictReview(detail: now, versions: refreshed)
+                        notice = L("Another version arrived · review again")
+                    } else {
+                        conflictReview = nil
+                        detail = now
+                        notice = L("Conflict resolved")
+                    }
+                }
+            } catch MobileError.ChangedElsewhere {
+                if let versions = try? await onQueue({ try device.conflictVersions(id: review.detail.id) }),
+                   versions.count > 1 {
+                    conflictReview = ConflictReview(detail: review.detail, versions: versions)
+                } else {
+                    conflictReview = nil
+                }
+                notice = describe(MobileError.ChangedElsewhere)
+            } catch {
+                notice = describe(error)
+            }
+            markHealthStale()
+            await refresh()
+        }
+    }
+
     func openSettings() {
         generator = false
         settings = true
@@ -1468,6 +1560,16 @@ final class VaultModel: ObservableObject {
 
     func openBackup() {
         clearPendingExport()
+        backupOpenedFromItems = false
+        backupScreen = true
+        lastBackupExport = nil
+        lastBackupVerify = nil
+        Task { await refresh(checkHealth: false) }
+    }
+
+    func openBackupFromBanner() {
+        clearPendingExport()
+        backupOpenedFromItems = true
         backupScreen = true
         lastBackupExport = nil
         lastBackupVerify = nil
@@ -1477,6 +1579,7 @@ final class VaultModel: ObservableObject {
     func closeBackup() {
         clearPendingExport()
         backupScreen = false
+        backupOpenedFromItems = false
         lastBackupExport = nil
         lastBackupVerify = nil
     }
@@ -1540,6 +1643,7 @@ final class VaultModel: ObservableObject {
             lastBackupExport = summary
             let itemsText = summary.items == 1 ? L("1 item") : L("%u items", summary.items)
             notice = L("Saved encrypted backup (%@)", itemsText)
+            Task { await refresh(checkHealth: false) }
         }
     }
 

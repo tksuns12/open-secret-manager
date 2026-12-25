@@ -756,13 +756,13 @@ final class FillModel: ObservableObject {
     /// What of `entry` can be inserted, once the owner chose it.
     func chooseToInsert(_ entry: AttributedFillItem) {
         if entry.item.kind == .card && entry.item.conflict {
-            notice = L("Two devices changed this card at once · choose a version on your computer")
+            notice = L("Two devices changed this card at once · open Open Secret Manager to choose a version")
             return
         }
         Task {
             guard let detail = await call(nil, slotId: entry.slotId, { try $0.item(id: entry.item.id) }) else { return }
             if detail.kind == .card && detail.conflict {
-                notice = L("Two devices changed this card at once · choose a version on your computer")
+                notice = L("Two devices changed this card at once · open Open Secret Manager to choose a version")
                 return
             }
             insertingFrom = (entry, InsertField.of(detail))

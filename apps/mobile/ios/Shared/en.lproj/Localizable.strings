@@ -666,3 +666,31 @@
 "Verified backup · %@ (v%u)" = "Verified backup · %@ (v%u)";
 "Matches this active vault" = "Matches this active vault";
 "Valid archive for another vault" = "Valid archive for another vault";
+
+/* Shared backup reminders & in-app conflict resolution (#96) */
+"Two devices changed this item at once · review versions to choose which to keep" = "Two devices changed this item at once · review versions to choose which to keep";
+"Two devices changed this card at once · open Open Secret Manager to choose a version" = "Two devices changed this card at once · open Open Secret Manager to choose a version";
+"Review versions" = "Review versions";
+"Needs your decision" = "Needs your decision";
+"Needs your decision · tap to review" = "Needs your decision · tap to review";
+"Two devices changed this item at once. Review versions and choose which one to keep." = "Two devices changed this item at once. Review versions and choose which one to keep.";
+"Resolve the conflict first to restore an earlier version." = "Resolve the conflict first to restore an earlier version.";
+"No backup of this vault yet" = "No backup of this vault yet";
+"Last backup 1 day ago, from this phone" = "Last backup 1 day ago, from this phone";
+"Last backup %llu days ago, from this phone" = "Last backup %llu days ago, from this phone";
+"Last backup 1 day ago, from device %@" = "Last backup 1 day ago, from device %@";
+"Last backup %llu days ago, from device %@" = "Last backup %llu days ago, from device %@";
+"Two devices changed this item at once. Choose which version to keep across all your devices. Passwords and other secrets are not shown here — only which fields differ." = "Two devices changed this item at once. Choose which version to keep across all your devices. Passwords and other secrets are not shown here — only which fields differ.";
+"Deleted this item" = "Deleted this item";
+"Differs in: %@" = "Differs in: %@";
+"Keep this version" = "Keep this version";
+"Keep deletion" = "Keep deletion";
+"Keep this version?" = "Keep this version?";
+"Keep this deletion?" = "Keep this deletion?";
+"This version becomes the current one on all your devices. The other versions stay in the history, and passkeys from all versions are kept." = "This version becomes the current one on all your devices. The other versions stay in the history, and passkeys from all versions are kept.";
+"This item will be moved to Recently deleted on all your devices. All versions stay in the vault's history." = "This item will be moved to Recently deleted on all your devices. All versions stay in the vault's history.";
+"Resolving conflict…" = "Resolving conflict…";
+"Conflict resolved" = "Conflict resolved";
+"Conflict resolved · item deleted" = "Conflict resolved · item deleted";
+"Another version arrived · review again" = "Another version arrived · review again";
+"attachments" = "attachments";

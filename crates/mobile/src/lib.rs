@@ -15,15 +15,16 @@
 //! owner's edits cross the other way, into the shared code, which keeps
 //! them only in the vault.
 //!
-//! On a phone the owner creates, edits, deletes, and restores logins, secure
-//! notes, cards, and identities, and saves what another app's login form
-//! submitted; conflicts between devices stay on a computer.
+//! On a phone the owner creates, edits, deletes, restores, and resolves
+//! conflicts on logins, secure notes, cards, and identities, and saves what
+//! another app's login form submitted.
 //!
 //! This crate's own code has no `unsafe`; the foreign function interface
 //! that UniFFI generates around it is made of it.
 
 #![deny(unsafe_code)]
 
+mod backup_age;
 mod fill;
 mod runtime;
 
@@ -108,7 +109,7 @@ pub enum MobileError {
     /// The item changed since it was read, here or on another device.
     #[error("the item changed since it was opened")]
     ChangedElsewhere,
-    /// Two devices changed the item at once; a computer resolves that.
+    /// Two devices changed the item at once; resolve the conflict before editing.
     #[error("two devices changed the item at once")]
     InConflict,
     /// Reserved for item kinds edited on a computer only.
@@ -343,7 +344,7 @@ pub struct ItemSummary {
     pub extra_urls: Vec<String>,
     pub favorite: bool,
     pub tags: Vec<String>,
-    /// Two devices changed it at once; a computer resolves that.
+    /// Two devices changed it at once; open the item to review and resolve versions.
     pub conflict: bool,
     /// For a card, the last four digits of its number, which may be shown:
     /// nothing else of the number is here.
@@ -1386,6 +1387,70 @@ pub struct CxfExportSummary {
     pub skipped_passkeys: u32,
 }
 
+/// How long this vault has gone without a backup, combining this phone's
+/// `backups.json` record and cross-device `osm-backups` sync notes.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackupAge {
+    /// Whole days since the latest backup, or `None` if no backup is recorded yet.
+    pub days: Option<u64>,
+    /// True when recovery is enabled on this phone and a backup reminder is due
+    /// (1 whole day after first unlock with no backup, or 30 whole days after the
+    /// latest backup).
+    pub due: bool,
+    /// Short 8-hex device prefix of another device that saved the latest backup,
+    /// or `None` when this phone saved it (or no backup exists yet).
+    pub device: Option<String>,
+}
+
+/// Non-secret attachment metadata on one competing conflict version
+/// (never carries attachment keys or file bytes).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConflictAttachmentRef {
+    pub id: String,
+    pub filename: String,
+    pub plaintext_size: u64,
+}
+
+impl std::fmt::Debug for ConflictAttachmentRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConflictAttachmentRef([REDACTED])")
+    }
+}
+
+/// Non-secret summary of one competing head revision of a conflicted item.
+/// Never carries passwords, TOTP secrets, card numbers/CVVs, government IDs,
+/// custom field values, SSH private keys, or passkey private keys.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ConflictVersion {
+    pub revision: String,
+    /// True when this competing version deleted the item.
+    pub deleted: bool,
+    /// First eight hex digits of the device that saved this version.
+    pub device: String,
+    pub this_device: bool,
+    /// When this version was saved, by that device's clock, in Unix seconds.
+    pub saved_at: Option<u64>,
+    pub kind: ItemKind,
+    pub title: String,
+    pub username: String,
+    pub url: String,
+    pub extra_urls: Vec<String>,
+    pub tags: Vec<String>,
+    pub notes: String,
+    pub favorite: bool,
+    /// Non-secret card metadata (never full card number or security code).
+    pub card: Option<CardDetail>,
+    /// Non-secret identity metadata (never SSN, passport, or license number).
+    pub identity: Option<IdentityDetail>,
+    pub passkey_count: u32,
+    pub has_ssh_key: bool,
+    /// Canonical field names in which this version differs from the other
+    /// competing versions (secret fields compared in constant time in Rust).
+    pub differs: Vec<String>,
+    /// Non-secret attachment descriptors on this version.
+    pub attachments: Vec<ConflictAttachmentRef>,
+}
+
 /// Non-secret summary of an encrypted `.osmbackup` archive written and verified on disk.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct BackupExportSummary {
@@ -2171,6 +2236,31 @@ impl Device {
         self.tokio.block_on(self.inner.history(&id))
     }
 
+    /// Competing head revisions of a conflicted item, with non-secret metadata
+    /// and differing field names (never secret values).
+    pub fn conflict_versions(&self, id: String) -> Result<Vec<ConflictVersion>, MobileError> {
+        self.tokio.block_on(self.inner.conflict_versions(&id))
+    }
+
+    /// Resolves a conflict on `id` by keeping `keep_revision` (live item or
+    /// deletion) over the reviewed `heads`. A newer head arriving concurrently
+    /// stays visible rather than being silently discarded. Online, syncs at once.
+    pub fn resolve_entry(
+        &self,
+        id: String,
+        keep_revision: String,
+        heads: Vec<String>,
+    ) -> Result<(), MobileError> {
+        self.tokio
+            .block_on(self.inner.resolve_entry(&id, &keep_revision, &heads))
+    }
+
+    /// How long this vault has gone without a backup, merging this phone's
+    /// local `backups.json` record with synced `osm-backups` notes.
+    pub fn backup_age(&self) -> Result<BackupAge, MobileError> {
+        self.tokio.block_on(self.inner.backup_age())
+    }
+
     /// The items deleted, most recently first.
     pub fn deleted_items(&self) -> Result<Vec<DeletedEntry>, MobileError> {
         self.tokio.block_on(self.inner.deleted_items())
@@ -2793,7 +2883,7 @@ pub fn remove_vault_slot(
                 let _ = std::fs::remove_file(slot_dir.join(format!("{base}{suffix}")));
             }
         }
-        for name in ["app-logins.json", "removed"] {
+        for name in ["app-logins.json", "backups.json", "removed"] {
             let _ = std::fs::remove_file(slot_dir.join(name));
         }
     } else {
