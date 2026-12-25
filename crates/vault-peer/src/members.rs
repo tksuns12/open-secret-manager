@@ -683,6 +683,43 @@ struct Inner {
     blob_per_device: KeyLimiter<DeviceId>,
 }
 
+/// Non-secret outcome of an explicit, read-only direct peer address probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressProbeStatus {
+    /// TCP connected, pinned mTLS 1.3 handshake verified the expected peer pin,
+    /// and the member protocol replied `Welcome`.
+    Reachable,
+    /// TCP connection was refused at this address.
+    Refused,
+    /// TCP connect, TLS handshake, or opening exchange timed out.
+    Timeout,
+    /// Another device or service answered with a certificate that does not match
+    /// the peer's committed pin.
+    TlsMismatch,
+    /// TLS handshake failed for another reason.
+    TlsError,
+    /// Peer answered `OpenReply::Removed` (this device was removed).
+    Removed,
+    /// Peer answered `OpenReply::VaultMismatch` (different vault).
+    VaultMismatch,
+    /// Peer answered `OpenReply::NotAMember`.
+    NotAMember,
+    /// Peer answered `OpenReply::UnsupportedVersion`.
+    UnsupportedVersion,
+    /// Other network/routing error before reaching the peer.
+    Unreachable,
+}
+
+/// Non-secret result of probing one direct peer address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressProbe {
+    pub address: String,
+    pub status: AddressProbeStatus,
+    pub latency_ms: Option<u64>,
+    pub tls_verified: bool,
+    pub detail: Option<String>,
+}
+
 /// This device's end of the connections between a vault's members.
 #[derive(Clone)]
 pub struct MemberEndpoint {
@@ -1356,6 +1393,217 @@ impl MemberEndpoint {
         let mut stream = self.open(device, pin, Channel::Control).await?;
         let _ = stream.shutdown().await;
         Ok(())
+    }
+
+    /// Returns the committed TLS certificate pin for an enrolled member, if known.
+    pub fn member_pin(&self, device: DeviceId) -> Option<[u8; 32]> {
+        self.directory().ok()?.members().get(&device).copied()
+    }
+
+    /// Explicitly probes one direct `address` for `device` (expecting `pin`)
+    /// using TCP + pinned mTLS 1.3 + `Open`/`Welcome` without mutating address
+    /// books, membership state, or vault contents.
+    pub async fn probe_address(
+        &self,
+        pin: [u8; 32],
+        address: &str,
+        timeout: Duration,
+    ) -> AddressProbe {
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let remaining = || {
+            deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|d| !d.is_zero())
+        };
+        let tcp = match tokio::time::timeout(timeout, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                let status = if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                    AddressProbeStatus::Refused
+                } else {
+                    AddressProbeStatus::Unreachable
+                };
+                return AddressProbe {
+                    address: address.to_owned(),
+                    status,
+                    latency_ms: None,
+                    tls_verified: false,
+                    detail: Some(error.kind().to_string()),
+                };
+            }
+            Err(_) => {
+                return AddressProbe {
+                    address: address.to_owned(),
+                    status: AddressProbeStatus::Timeout,
+                    latency_ms: None,
+                    tls_verified: false,
+                    detail: Some("connection timed out".into()),
+                };
+            }
+        };
+        let config = match client_config(&self.inner.identity, pin) {
+            Ok(cfg) => cfg,
+            Err(_) => {
+                return AddressProbe {
+                    address: address.to_owned(),
+                    status: AddressProbeStatus::TlsError,
+                    latency_ms: None,
+                    tls_verified: false,
+                    detail: Some("failed to build pinned TLS config".into()),
+                };
+            }
+        };
+        let Some(rem) = remaining() else {
+            return AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Timeout,
+                latency_ms: None,
+                tls_verified: false,
+                detail: Some("TLS handshake timed out".into()),
+            };
+        };
+        let connector = TlsConnector::from(config);
+        let mut stream =
+            match tokio::time::timeout(rem, connector.connect(server_name(), tcp)).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(error)) => {
+                    let mapped = handshake_error(error);
+                    let status = match mapped {
+                        Error::PinMismatch => AddressProbeStatus::TlsMismatch,
+                        _ => AddressProbeStatus::TlsError,
+                    };
+                    return AddressProbe {
+                        address: address.to_owned(),
+                        status,
+                        latency_ms: None,
+                        tls_verified: false,
+                        detail: Some(mapped.to_string()),
+                    };
+                }
+                Err(_) => {
+                    return AddressProbe {
+                        address: address.to_owned(),
+                        status: AddressProbeStatus::Timeout,
+                        latency_ms: None,
+                        tls_verified: false,
+                        detail: Some("TLS handshake timed out".into()),
+                    };
+                }
+            };
+        let Some(rem) = remaining() else {
+            let _ = stream.shutdown().await;
+            return AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Timeout,
+                latency_ms: None,
+                tls_verified: true,
+                detail: Some("protocol greeting timed out".into()),
+            };
+        };
+        if tokio::time::timeout(
+            rem,
+            write_frame(
+                &mut stream,
+                &Open {
+                    version: MEMBER_PROTOCOL_VERSION,
+                    vault_id: self.inner.vault_id,
+                    channel: Channel::Control,
+                    listen_port: self.listen_port(),
+                    roster: Vec::new(),
+                },
+            ),
+        )
+        .await
+        .map_or(true, |res| res.is_err())
+        {
+            let _ = stream.shutdown().await;
+            return AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Timeout,
+                latency_ms: None,
+                tls_verified: true,
+                detail: Some("failed sending protocol greeting".into()),
+            };
+        }
+        let Some(rem) = remaining() else {
+            let _ = stream.shutdown().await;
+            return AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Timeout,
+                latency_ms: None,
+                tls_verified: true,
+                detail: Some("protocol greeting timed out".into()),
+            };
+        };
+        let reply = tokio::time::timeout(
+            rem,
+            read_frame_within::<_, OpenReply>(&mut stream, MAX_HANDSHAKE_FRAME_BYTES),
+        )
+        .await;
+        let _ = stream.shutdown().await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        match reply {
+            Ok(Ok(OpenReply::Welcome { .. })) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Reachable,
+                latency_ms: Some(latency_ms),
+                tls_verified: true,
+                detail: None,
+            },
+            Ok(Ok(OpenReply::Removed)) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Removed,
+                latency_ms: Some(latency_ms),
+                tls_verified: true,
+                detail: Some("peer reports this device was removed".into()),
+            },
+            Ok(Ok(OpenReply::VaultMismatch)) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::VaultMismatch,
+                latency_ms: Some(latency_ms),
+                tls_verified: true,
+                detail: Some("peer serves a different vault".into()),
+            },
+            Ok(Ok(OpenReply::NotAMember)) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::NotAMember,
+                latency_ms: Some(latency_ms),
+                tls_verified: true,
+                detail: Some("peer does not list this device as a member".into()),
+            },
+            Ok(Ok(OpenReply::UnsupportedVersion)) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::UnsupportedVersion,
+                latency_ms: Some(latency_ms),
+                tls_verified: true,
+                detail: Some("protocol version mismatch".into()),
+            },
+            Ok(Err(error)) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Unreachable,
+                latency_ms: None,
+                tls_verified: true,
+                detail: Some(error.to_string()),
+            },
+            Err(_) => AddressProbe {
+                address: address.to_owned(),
+                status: AddressProbeStatus::Timeout,
+                latency_ms: None,
+                tls_verified: true,
+                detail: Some("protocol greeting timed out".into()),
+            },
+        }
+    }
+
+    /// Explicitly probes the configured `osm-relay` TCP + pinned TLS endpoint
+    /// using this device's transport identity without transmitting the relay token.
+    pub async fn probe_relay(
+        &self,
+        code: &crate::RelayCode,
+        timeout: Duration,
+    ) -> crate::RelayProbe {
+        crate::probe_relay_endpoint(code, &self.inner.identity, timeout).await
     }
 
     /// Announces this device to every accepted device with a known

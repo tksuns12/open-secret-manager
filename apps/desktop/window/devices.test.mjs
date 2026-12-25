@@ -217,3 +217,51 @@ test("Devices marks a peer without a registered post-quantum key", async () => {
   assert.match(await panel.locator(".pq-card").textContent(), /Waiting for 1 device to register a post-quantum key/);
   assert.deepEqual(errors, []);
 });
+
+test("connection diagnostics runs only on explicit click, reports peers, relay/WSS, hints, and copies scrubbed summary (#84)", async () => {
+  const { page, errors } = await window.open("?devices");
+  const panel = await openDevices(page);
+  const card = panel.getByTestId("sync-diagnostics-card");
+  await card.waitFor();
+
+  // Strictly no automatic background probe on mount.
+  assert.equal(await card.getByTestId("sync-diagnostics-results").count(), 0);
+
+  // Configure a relay first so WSS + relay diagnostics appear too.
+  await panel.getByRole("button", { name: /through a relay you run/ }).click();
+  await panel.getByLabel("Relay code").fill("OSM-RELAY1-PREVIEW-SAMPLE");
+  await panel.getByRole("button", { name: "Use this relay" }).click();
+  await panel.locator(".relay-row").waitFor();
+
+  // Trigger explicit user check.
+  await card.getByRole("button", { name: "Run connection check" }).click();
+  const results = card.getByTestId("sync-diagnostics-results");
+  await results.waitFor();
+  const text = await results.textContent();
+  assert.match(text, /Epoch 1 \(hybrid\)/);
+  assert.match(text, /192\.168\.1\.23:47820/);
+  assert.match(text, /Reachable · pinned mTLS · 4 ms/);
+  assert.match(text, /Timed out · mTLS unverified/);
+  assert.match(text, /Relay \(relay\.example:47830\)/);
+  assert.match(text, /WSS endpoint wss:\/\/relay\.example\/osm-relay: Reachable · 24 ms/);
+
+  // Copy scrubbed diagnostics summary.
+  await card.getByRole("button", { name: "Copy diagnostics summary" }).click();
+  await toast(page).filter({ hasText: "Scrubbed diagnostics summary copied" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("connection diagnostics surfaces troubleshooting hints when peers are unreachable and no relay is set (#84)", async () => {
+  const { page, errors } = await window.open("?devices&diag-offline");
+  const panel = await openDevices(page);
+  const card = panel.getByTestId("sync-diagnostics-card");
+  await card.getByRole("button", { name: "Run connection check" }).click();
+  const results = card.getByTestId("sync-diagnostics-results");
+  await results.waitFor();
+  const text = await results.textContent();
+  assert.match(text, /Unreachable/);
+  assert.match(text, /Refused/);
+  assert.match(text, /Relay not configured/);
+  assert.match(text, /Troubleshooting hints/);
+  assert.deepEqual(errors, []);
+});

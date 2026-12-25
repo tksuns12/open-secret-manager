@@ -59,6 +59,10 @@ pub(crate) struct VaultSlot {
     pub(crate) auto_backup_generation: std::sync::atomic::AtomicU64,
     /// Serializes automatic local backup writes on this slot.
     pub(crate) auto_backup_lock: Mutex<()>,
+    /// Last scrubbed P2P/relay diagnostics summary produced in Rust RAM for this
+    /// slot; cleared on lock or vault switch so clipboard copy never accepts
+    /// arbitrary WebView text.
+    pub(crate) last_diagnostics_summary: std::sync::Mutex<Option<String>>,
 }
 
 impl VaultSlot {
@@ -88,6 +92,7 @@ impl VaultSlot {
             biometric,
             auto_backup_generation: std::sync::atomic::AtomicU64::new(0),
             auto_backup_lock: Mutex::new(()),
+            last_diagnostics_summary: std::sync::Mutex::new(None),
         })
     }
 
@@ -116,6 +121,7 @@ impl VaultSlot {
             biometric,
             auto_backup_generation: std::sync::atomic::AtomicU64::new(0),
             auto_backup_lock: Mutex::new(()),
+            last_diagnostics_summary: std::sync::Mutex::new(None),
         }
     }
 
@@ -127,6 +133,9 @@ impl VaultSlot {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut budget) = self.health_budget.lock() {
             budget.clear_cache();
+        }
+        if let Ok(mut summary) = self.last_diagnostics_summary.lock() {
+            *summary = None;
         }
         self.pending_attachments.clear();
         let was_open = {
@@ -318,6 +327,9 @@ pub async fn select_vault_slot<R: Runtime>(
     };
     if !Arc::ptr_eq(&previous, &selected) {
         previous.pending_kdbx_export_keyfile.lock().await.take();
+        if let Ok(mut summary) = previous.last_diagnostics_summary.lock() {
+            *summary = None;
+        }
     }
     emit_workspaces_changed(&app);
     let _ = app.emit("vault-changed", ());

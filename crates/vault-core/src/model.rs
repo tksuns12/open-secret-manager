@@ -156,6 +156,114 @@ pub(crate) fn zeroize_value(value: &mut Value) {
     }
 }
 
+/// Constant-time byte-slice equality (compares lengths and every byte without
+/// early exit on content mismatch).
+fn ct_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn ct_str_eq(a: &str, b: &str) -> bool {
+    ct_bytes_eq(a.as_bytes(), b.as_bytes())
+}
+
+fn ct_opt_str_eq(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => ct_str_eq(x, y),
+        _ => false,
+    }
+}
+
+fn ct_custom_fields_eq(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut all_equal = true;
+    for ((ka, va), (kb, vb)) in a.iter().zip(b.iter()) {
+        let same_key = ct_str_eq(ka, kb);
+        let same_val = ct_str_eq(va, vb);
+        all_equal &= same_key & same_val;
+    }
+    all_equal
+}
+
+fn ct_ssh_key_eq(a: Option<&SshKey>, b: Option<&SshKey>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            let mut same = x.algorithm == y.algorithm
+                && x.created_at == y.created_at
+                && x.unknown_fields == y.unknown_fields;
+            same &= ct_str_eq(&x.private_key, &y.private_key);
+            same &= ct_str_eq(&x.public_key_blob, &y.public_key_blob);
+            same &= ct_str_eq(&x.fingerprint, &y.fingerprint);
+            same &= ct_str_eq(&x.comment, &y.comment);
+            same
+        }
+        _ => false,
+    }
+}
+
+fn ct_passkeys_eq(a: &[Passkey], b: &[Passkey]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut all_equal = true;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let same_meta = x.rp_id == y.rp_id
+            && x.algorithm == y.algorithm
+            && x.user_handle == y.user_handle
+            && x.user_name == y.user_name
+            && x.user_display_name == y.user_display_name
+            && x.created_at == y.created_at
+            && x.sign_count == y.sign_count
+            && x.unknown_fields == y.unknown_fields;
+        let same_cred = ct_str_eq(&x.credential_id, &y.credential_id);
+        let same_key = ct_str_eq(&x.key, &y.key);
+        all_equal &= same_meta & same_cred & same_key;
+    }
+    all_equal
+}
+
+/// Boolean-only comparison of sensitive fields between two versions of an item,
+/// computed in constant time without ever exposing secret values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecretFieldDiff {
+    pub password: bool,
+    pub totp: bool,
+    pub card_number: bool,
+    pub card_security_code: bool,
+    pub identity_ssn: bool,
+    pub identity_passport: bool,
+    pub identity_license: bool,
+    pub custom_fields: bool,
+    pub ssh_key: bool,
+    pub passkeys: bool,
+}
+
+impl SecretFieldDiff {
+    /// Merges another pair's differences into this summary via logical OR.
+    pub fn merge(&mut self, other: Self) {
+        self.password |= other.password;
+        self.totp |= other.totp;
+        self.card_number |= other.card_number;
+        self.card_security_code |= other.card_security_code;
+        self.identity_ssn |= other.identity_ssn;
+        self.identity_passport |= other.identity_passport;
+        self.identity_license |= other.identity_license;
+        self.custom_fields |= other.custom_fields;
+        self.ssh_key |= other.ssh_key;
+        self.passkeys |= other.passkeys;
+    }
+}
+
 impl Item {
     /// The fields this item has changed from `before`, by name: `title`,
     /// `type`, `username`, `password`, `website`, `one-time code`, `notes`,
@@ -167,19 +275,31 @@ impl Item {
             (before.title != self.title, "title"),
             (before.kind != self.kind, "type"),
             (before.username != self.username, "username"),
-            (before.password != self.password, "password"),
+            (!ct_str_eq(&before.password, &self.password), "password"),
             (
                 before.url != self.url || before.extra_urls != self.extra_urls,
                 "website",
             ),
-            (before.totp_secret != self.totp_secret, "one-time code"),
+            (
+                !ct_opt_str_eq(before.totp_secret.as_deref(), self.totp_secret.as_deref()),
+                "one-time code",
+            ),
             (before.notes != self.notes, "notes"),
-            (before.custom_fields != self.custom_fields, "other fields"),
+            (
+                !ct_custom_fields_eq(&before.custom_fields, &self.custom_fields),
+                "other fields",
+            ),
             (before.tags != self.tags, "tags"),
             (before.favorite != self.favorite, "favorite"),
-            (before.passkeys != self.passkeys, "passkeys"),
+            (
+                !ct_passkeys_eq(&before.passkeys, &self.passkeys),
+                "passkeys",
+            ),
             (before.attachments != self.attachments, "attachments"),
-            (before.ssh_key != self.ssh_key, "SSH key"),
+            (
+                !ct_ssh_key_eq(before.ssh_key.as_ref(), self.ssh_key.as_ref()),
+                "SSH key",
+            ),
             (
                 before.unknown_fields != self.unknown_fields,
                 "fields of a later version",
@@ -188,6 +308,68 @@ impl Item {
         .into_iter()
         .filter_map(|(changed, name)| changed.then_some(name))
         .collect()
+    }
+
+    /// Computes boolean-only differences for sensitive fields using constant-time
+    /// comparison so UI layers can report what changed without receiving any secret.
+    pub fn secret_field_diffs(&self, other: &Item) -> SecretFieldDiff {
+        fn field<'a>(item: &'a Item, key: &str) -> Option<&'a str> {
+            item.custom_fields.get(key).map(String::as_str)
+        }
+        let is_structured_secret_or_meta = |kind: ItemKind, key: &str| match kind {
+            ItemKind::Card => crate::card::CARD_FIELDS.contains(&key),
+            ItemKind::Identity => crate::identity::IDENTITY_FIELDS.contains(&key),
+            ItemKind::Login | ItemKind::SecureNote => false,
+        };
+        let extra_custom_a: BTreeMap<String, String> = self
+            .custom_fields
+            .iter()
+            .filter(|(k, _)| !is_structured_secret_or_meta(self.kind, k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let extra_custom_b: BTreeMap<String, String> = other
+            .custom_fields
+            .iter()
+            .filter(|(k, _)| !is_structured_secret_or_meta(other.kind, k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let diff = SecretFieldDiff {
+            password: !ct_str_eq(&self.password, &other.password),
+            totp: !ct_opt_str_eq(self.totp_secret.as_deref(), other.totp_secret.as_deref()),
+            card_number: !ct_opt_str_eq(
+                field(self, crate::card::NUMBER),
+                field(other, crate::card::NUMBER),
+            ),
+            card_security_code: !ct_opt_str_eq(
+                field(self, crate::card::SECURITY_CODE),
+                field(other, crate::card::SECURITY_CODE),
+            ),
+            identity_ssn: !ct_opt_str_eq(
+                field(self, crate::identity::SSN),
+                field(other, crate::identity::SSN),
+            ),
+            identity_passport: !ct_opt_str_eq(
+                field(self, crate::identity::PASSPORT_NUMBER),
+                field(other, crate::identity::PASSPORT_NUMBER),
+            ),
+            identity_license: !ct_opt_str_eq(
+                field(self, crate::identity::LICENSE_NUMBER),
+                field(other, crate::identity::LICENSE_NUMBER),
+            ),
+            custom_fields: !ct_custom_fields_eq(&extra_custom_a, &extra_custom_b),
+            ssh_key: !ct_ssh_key_eq(self.ssh_key.as_ref(), other.ssh_key.as_ref()),
+            passkeys: !ct_passkeys_eq(&self.passkeys, &other.passkeys),
+        };
+        // Zeroize temporary copies of extra custom fields before returning.
+        for (mut k, mut v) in extra_custom_a {
+            k.zeroize();
+            v.zeroize();
+        }
+        for (mut k, mut v) in extra_custom_b {
+            k.zeroize();
+            v.zeroize();
+        }
+        diff
     }
 
     /// Added and removed attachment references relative to `before` (names and
@@ -484,6 +666,9 @@ pub struct ItemVersion {
     pub author_device_id: [u8; 16],
     /// `None` when this head deletes the item.
     pub item: Option<Item>,
+    /// When this version was saved, in Unix seconds by the author device's clock
+    /// (`None` if not recorded by an older build).
+    pub saved_at: Option<u64>,
 }
 
 impl fmt::Debug for ItemVersion {
@@ -492,6 +677,7 @@ impl fmt::Debug for ItemVersion {
             .field("revision", &self.revision)
             .field("author_device_id", &self.author_device_id)
             .field("deleted", &self.item.is_none())
+            .field("saved_at", &self.saved_at)
             .finish()
     }
 }

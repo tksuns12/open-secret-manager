@@ -5,7 +5,7 @@
 // sample data, mock state, or URL query parameter switches (CWE-489).
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, ConflictDiffSummary, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncDiagnosticsReport, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -82,11 +82,14 @@ export const bridge: DesktopBridge = {
   attachmentStorageBytes: () => call<AttachmentStorageInfo>("attachment_storage_bytes"),
   deleteEntry: (id, expectedRevision) => call<void>("delete_entry", { id, expectedRevision }),
   listVersions: (id) => call<VersionSummary[]>("list_versions", { id }),
+  conflictDiff: (id) => call<ConflictDiffSummary>("conflict_diff", { id }),
   listHeld: () => call<HeldChange[]>("list_held"),
   acceptHeld: (revision) => call<void>("accept_held", { revision }),
   discardHeld: (revision) => call<void>("discard_held", { revision }),
   syncStatus: () => call<SyncStatus>("sync_status"),
   devices: () => call<DevicesInfo>("devices"),
+  diagnoseSyncConnections: () => call<SyncDiagnosticsReport>("diagnose_sync_connections"),
+  copyDiagnosticsSummary: () => call<void>("copy_diagnostics_summary"),
   setRelay: (code) => call<void>("set_relay", { code }),
   foundControlPlane: () => call("found_control_plane"),
   removeDevice: (device) => call<void>("remove_device", { device }),

@@ -1051,7 +1051,7 @@ fn set_clipboard_text(text: String) -> Result<(), CommandError> {
     })
 }
 
-async fn copy_plain_text<R: tauri::Runtime>(
+pub(crate) async fn copy_plain_text<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     text: String,
 ) -> Result<(), CommandError> {

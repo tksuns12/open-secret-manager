@@ -11,7 +11,7 @@ import { useTheme } from "./theme";
 import { commandMessage, formatBytes, kindLabel, LockedVaultHint, MAX_VAULT_SLOTS, minutesText, subtitle, syncDetail, VaultBadge, type InviteState } from "./uiHelpers";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, RecoveryKitData, Restored, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+import type { AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, CardFieldName, ConflictDiffSummary, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, RecoveryKitData, Restored, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, WeakReason } from "./types";
 
 const SettingsPanel = lazy(() => import("./panels/SettingsPanel"));
 const DevicesPanel = lazy(() => import("./panels/DevicesPanel").then((m) => ({ default: m.DevicesPanel })));
@@ -30,6 +30,7 @@ const HistoryPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({
 const DeletedPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.DeletedPanel })));
 const CommandPalettePanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.CommandPalettePanel })));
 const KeyboardShortcutsPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.KeyboardShortcutsPanel })));
+const ConflictReviewPanel = lazy(() => import("./panels/VaultAuxPanels").then((m) => ({ default: m.ConflictReviewPanel })));
 
 const PANEL_FALLBACK = <div className="device-panel" aria-busy="true" />;
 
@@ -91,7 +92,7 @@ function inFilter(entry: VaultEntry, filter: Filter, attention: ReadonlyMap<stri
 }
 type EditorState = { mode: "create" } | { mode: "edit"; detail: EntryDetail };
 type WorkspaceView = "settings" | "devices" | "deleted" | "backup" | "archives" | "browser" | "import" | "export";
-type ReviewState = { id: string; title: string; versions: VersionSummary[] };
+type ReviewState = { id: string; title: string; diff: ConflictDiffSummary };
 
 /** Topbar wording and colour for each sync state. */
 function syncLabel(status: SyncStatus): { tone: SyncState; text: string } {
@@ -981,9 +982,9 @@ function App() {
     const itemId = active.id;
     const itemTitle = active.title;
     try {
-      const versions = await bridge.listVersions(itemId);
+      const diff = await bridge.conflictDiff(itemId);
       if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
-      setReview({ id: itemId, title: itemTitle, versions });
+      setReview({ id: itemId, title: itemTitle, diff });
     } catch (error) {
       if (workspaceEpochRef.current !== epoch || lockedRef.current) return;
       setNotice(commandMessage(error, t("The conflicting versions could not be loaded")));
@@ -994,7 +995,7 @@ function App() {
     if (!review) return;
     const epoch = workspaceEpochRef.current;
     const reviewId = review.id;
-    const heads = review.versions.map((version) => version.revision);
+    const heads = review.diff.versions.map((version) => version.revision);
     try {
       // Name exactly the versions that were shown; one that arrived since
       // stays visible rather than being discarded unseen.
@@ -2277,7 +2278,7 @@ function App() {
           </div>
         </div>
       </ModalDialog>}
-      {review && <ModalDialog className="generator-modal modal-wide" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{review.versions.some((candidate) => (candidate.attachments?.length ?? 0) > 0) && <><dt>{t("Attachments")}</dt><dd>{version.attachments && version.attachments.length > 0 ? version.attachments.map((attachment) => `${attachment.filename} (${formatBytes(attachment.plaintextSize)})`).join(", ") : t("None")}</dd></>}{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
+      {review && <ModalDialog className="generator-modal modal-wide conflict-modal" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><Suspense fallback={PANEL_FALLBACK}><ConflictReviewPanel diff={review.diff} onKeep={(revision) => void keepVersion(revision)} /></Suspense></ModalDialog>}
       {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><Suspense fallback={PANEL_FALLBACK}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></Suspense></ModalDialog>}
       {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><Suspense fallback={PANEL_FALLBACK}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></Suspense></ModalDialog>}
       {addVaultOpen && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Add vault")} closeLabel={t("Close")} onClose={() => setAddVaultOpen(false)}><AddVaultPanel existingCount={vaultSlots.length} onCancel={() => setAddVaultOpen(false)} onCreate={(name, color) => void createSlot(name, color)} /></ModalDialog>}

@@ -462,6 +462,135 @@ export type VersionSummary = {
   attachments?: AttachmentRef[];
 };
 
+/** Non-secret card metadata shown during side-by-side conflict review. */
+export type ConflictCardMeta = {
+  cardholder: string;
+  expiryMonth: string;
+  expiryYear: string;
+  brand: string;
+  numberEnding: string | null;
+};
+
+/** Non-secret identity metadata shown during side-by-side conflict review. */
+export type ConflictIdentityMeta = {
+  firstName: string;
+  lastName: string;
+  company: string;
+  email: string;
+  phone: string;
+  city: string;
+  country: string;
+};
+
+/** Constant-time boolean-only flags indicating whether secret fields differ across conflicting versions. */
+export type ConflictSecretChanges = {
+  password: boolean;
+  totp: boolean;
+  cardNumber: boolean;
+  cardSecurityCode: boolean;
+  identitySsn: boolean;
+  identityPassport: boolean;
+  identityLicense: boolean;
+  customFields: boolean;
+  sshKey: boolean;
+  passkeys: boolean;
+};
+
+/** Non-secret metadata for one conflicting head revision (#84). */
+export type ConflictVersionDetail = {
+  revision: string;
+  deleted: boolean;
+  device: string;
+  thisDevice: boolean;
+  savedAt: number | null;
+  kind: EntryKind;
+  title: string;
+  username: string;
+  url: string;
+  extraUrls: string[];
+  tags: string[];
+  notes: string;
+  favorite: boolean;
+  cardMeta?: ConflictCardMeta | null;
+  identityMeta?: ConflictIdentityMeta | null;
+  customFieldNames: string[];
+  passkeyCount: number;
+  hasSshKey: boolean;
+  attachments: AttachmentRef[];
+  differs: string[];
+};
+
+/** Side-by-side non-secret metadata diff + constant-time boolean secret diff flags (#84). */
+export type ConflictDiffSummary = {
+  itemId: string;
+  versions: ConflictVersionDetail[];
+  changedMetadataFields: string[];
+  secretChanges: ConflictSecretChanges;
+};
+
+/** Result of an explicit, user-triggered probe of one direct peer address (#84). */
+export type AddressProbeReport = {
+  address: string;
+  status:
+    | "reachable"
+    | "refused"
+    | "timeout"
+    | "tls_mismatch"
+    | "tls_error"
+    | "removed"
+    | "vault_mismatch"
+    | "not_a_member"
+    | "unsupported_version"
+    | "unreachable";
+  latencyMs: number | null;
+  tlsVerified: boolean;
+  detail: string | null;
+};
+
+/** Non-secret diagnostic summary for one remote peer device (#84). */
+export type PeerDiagnostics = {
+  device: string;
+  votes: boolean;
+  cutOff: boolean;
+  pqReady: boolean;
+  replaced: boolean;
+  reachable: boolean;
+  addresses: AddressProbeReport[];
+  hints: string[];
+};
+
+/** Non-secret diagnostic summary for `osm-relay` TCP/mTLS and optional WSS (#84). */
+export type RelayDiagnostics = {
+  configured: boolean;
+  address: string | null;
+  connected: boolean;
+  status: string;
+  latencyMs: number | null;
+  wssEndpoint: string | null;
+  wssStatus: string | null;
+  wssLatencyMs: number | null;
+  detail: string | null;
+  hints: string[];
+};
+
+/** Complete scrubbed P2P & relay connection diagnostics report (#84). */
+export type SyncDiagnosticsReport = {
+  checkedAt: number;
+  setup: string;
+  thisDevice: string | null;
+  ownAddresses: string[];
+  epoch: number;
+  epochPq: string;
+  quorum: number;
+  syncState: string;
+  lastSyncedAt: number | null;
+  pendingRevisions: number;
+  peers: PeerDiagnostics[];
+  relay: RelayDiagnostics;
+  hints: string[];
+  summaryText: string;
+};
+
 /** A change held for review: written by a device that is not, or is no longer, one of the vault's devices. Secrets are never included. */
 export type HeldChange = {
   revision: string;
@@ -921,6 +1050,8 @@ export type DesktopBridge = {
   /** Returns encrypted attachment disk usage and configured bounds. */
   attachmentStorageBytes: () => Promise<AttachmentStorageInfo>;
   listVersions: (id: string) => Promise<VersionSummary[]>;
+  /** Returns non-secret metadata diffs + constant-time Rust boolean secret diff flags for a conflicting item (#84). */
+  conflictDiff: (id: string) => Promise<ConflictDiffSummary>;
   resolveEntry: (id: string, keepRevision: string, heads: string[]) => Promise<void>;
   /** Changes held for the owner's review; needs the vault unlocked. */
   listHeld: () => Promise<HeldChange[]>;
@@ -944,6 +1075,10 @@ export type DesktopBridge = {
   syncStatus: () => Promise<SyncStatus>;
   syncNow: () => Promise<void>;
   devices: () => Promise<DevicesInfo>;
+  /** Explicit user-triggered read-only P2P & osm-relay connection diagnostics (#84). Never polled automatically. */
+  diagnoseSyncConnections: () => Promise<SyncDiagnosticsReport>;
+  /** Copies the last Rust-generated scrubbed diagnostics summary to the clipboard (#84). */
+  copyDiagnosticsSummary: () => Promise<void>;
   /** Sets the relay the vault's devices use, from the code the relay printed, or with `null` stops using one. */
   setRelay: (code: string | null) => Promise<void>;
   /** For a pair set up by an older build: makes this device the first member. */

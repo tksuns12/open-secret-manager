@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useState } from "react";
-import { CircleAlert, Copy, Fingerprint, Globe, ShieldCheck } from "lucide-react";
+import { Activity, CircleAlert, Copy, Fingerprint, Globe, ShieldCheck } from "lucide-react";
 import { bridge } from "../bridge";
 import { tStatic, useI18n } from "../i18n";
 import { commandMessage, KEYSTORE_LOST, KEYSTORE_UNAVAILABLE, shortDevice, syncDetail, type InviteState } from "../uiHelpers";
-import type { BrowserInfo, BrowserStatus, DevicesInfo, InviteQr, MemberInfo, SyncStatus } from "../types";
+import type { AddressProbeReport, BrowserInfo, BrowserStatus, DevicesInfo, InviteQr, MemberInfo, SyncDiagnosticsReport, SyncStatus } from "../types";
 
 export type DevicesPanelProps = {
   sync: SyncStatus;
@@ -34,6 +34,133 @@ export type DevicesPanelProps = {
   /** The relay was set or taken away here. */
   onRelayChanged: () => void;
 };
+
+function probeStatusText(status: AddressProbeReport["status"] | string): string {
+  switch (status) {
+    case "reachable": return tStatic("Reachable");
+    case "connected": return tStatic("Connected");
+    case "refused": return tStatic("Refused");
+    case "timeout": return tStatic("Timed out");
+    case "tls_mismatch": return tStatic("Certificate mismatch");
+    case "tls_error": return tStatic("TLS error");
+    case "tls_verified_not_registered": return tStatic("TLS verified (not registered)");
+    case "removed": return tStatic("Removed");
+    case "vault_mismatch": return tStatic("Vault mismatch");
+    case "not_a_member": return tStatic("Not a member");
+    case "unsupported_version": return tStatic("Version mismatch");
+    case "not_enabled": return tStatic("Not enabled");
+    case "origin_or_policy": return tStatic("Active (origin policy)");
+    case "not_configured": return tStatic("Relay not configured");
+    default: return tStatic("Unreachable");
+  }
+}
+
+/** Explicit, user-triggered, read-only P2P & osm-relay connection diagnostics (#84).
+ * Never runs automatically on mount, startup, or timers. */
+function SyncDiagnosticsCard({ onNotice }: { onNotice: (text: string) => void }) {
+  const { t } = useI18n();
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState<SyncDiagnosticsReport | null>(null);
+
+  async function runCheck() {
+    if (running) return;
+    setRunning(true);
+    try {
+      setReport(await bridge.diagnoseSyncConnections());
+    } catch (error) {
+      onNotice(commandMessage(error, t("The connection check could not be run")));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function copySummary() {
+    try {
+      await bridge.copyDiagnosticsSummary();
+      onNotice(t("Scrubbed diagnostics summary copied"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Diagnostics summary could not be copied")));
+    }
+  }
+
+  return <section className="version-card diag-card" data-testid="sync-diagnostics-card" aria-label={t("Connection diagnostics")}>
+    <div className="pq-head">
+      <div>
+        <strong><Activity size={14} aria-hidden="true" className="diag-heading-icon" /> {t("Connection diagnostics")}</strong>
+        <span className="pq-status">{t("Runs only when you click the button — never in the background. Probes direct peer addresses (pinned mTLS), your configured osm-relay, and key epoch state.")}</span>
+      </div>
+    </div>
+    <div className="form-actions">
+      <button type="button" className="secondary" disabled={running} onClick={() => void runCheck()}>
+        {running ? t("Checking connections…") : report ? t("Run check again") : t("Run connection check")}
+      </button>
+      {report && <button type="button" className="secondary" disabled={running} onClick={() => void copySummary()}>
+        <Copy size={13} aria-hidden="true" /> {t("Copy diagnostics summary")}
+      </button>}
+    </div>
+    {report && <div className="diag-results" data-testid="sync-diagnostics-results">
+      <div className="diag-meta-line">
+        {t("Epoch {epoch} ({pq}) · Quorum {quorum} · Sync: {state}", {
+          epoch: report.epoch,
+          pq: report.epochPq,
+          quorum: report.quorum,
+          state: report.syncState,
+        })}
+      </div>
+
+      {report.peers.length === 0
+        ? <p className="review-hint">{t("No other devices are enrolled in this vault.")}</p>
+        : <div className="diag-peer-list">
+          {report.peers.map((peer) => <div key={peer.device} className="diag-peer-card" data-testid={`diag-peer-${peer.device}`}>
+            <div className="diag-peer-head">
+              <strong>{t("Device {device}", { device: peer.device })}</strong>
+              <span className={`diag-badge ${peer.reachable ? "diag-ok" : "diag-warn"}`}>
+                {peer.reachable ? t("Reachable") : t("Unreachable")}
+              </span>
+            </div>
+            {peer.addresses.length === 0
+              ? <span className="peer-addresses">{t("No direct address recorded")}</span>
+              : <ul className="diag-address-list">
+                {peer.addresses.map((addr) => <li key={addr.address} className="diag-address-row">
+                  <code>{addr.address}</code>
+                  <span className={`diag-badge ${addr.status === "reachable" ? "diag-ok" : "diag-warn"}`}>
+                    {probeStatusText(addr.status)}
+                    {addr.tlsVerified ? ` · ${t("pinned mTLS")}` : ` · ${t("mTLS unverified")}`}
+                    {addr.latencyMs !== null ? ` · ${addr.latencyMs} ms` : ""}
+                  </span>
+                </li>)}
+              </ul>}
+            {peer.hints.map((hint, idx) => <p key={idx} className="diag-hint">{hint}</p>)}
+          </div>)}
+        </div>}
+
+      <div className="diag-peer-card" data-testid="diag-relay-card">
+        <div className="diag-peer-head">
+          <strong>{report.relay.configured && report.relay.address ? t("Relay ({address})", { address: report.relay.address }) : t("Relay not configured")}</strong>
+          <span className={`diag-badge ${report.relay.connected ? "diag-ok" : report.relay.configured ? "diag-warn" : "diag-neutral"}`}>
+            {probeStatusText(report.relay.status)}
+            {report.relay.latencyMs !== null ? ` · ${report.relay.latencyMs} ms` : ""}
+          </span>
+        </div>
+        {report.relay.wssEndpoint && report.relay.wssStatus && (
+          <span className="peer-addresses">
+            {t("WSS endpoint {endpoint}: {status}", {
+              endpoint: report.relay.wssEndpoint,
+              status: probeStatusText(report.relay.wssStatus),
+            })}
+            {report.relay.wssLatencyMs !== null ? ` · ${report.relay.wssLatencyMs} ms` : ""}
+          </span>
+        )}
+        {report.relay.hints.map((hint, idx) => <p key={idx} className="diag-hint">{hint}</p>)}
+      </div>
+
+      {report.hints.length > 0 && <div className="diag-hints-box">
+        <strong>{t("Troubleshooting hints")}</strong>
+        <ul>{report.hints.map((hint, idx) => <li key={idx}>{hint}</li>)}</ul>
+      </div>}
+    </div>}
+  </section>;
+}
 
 /** The relay the vault's devices reach each other through when they are on
  * different networks, which the owner runs and sets up here once. */
@@ -353,6 +480,7 @@ export function DevicesPanel({ sync, devices, invite, locked, onInvite, onAnswer
       </>}
     </div>
     <RelaySection relay={devices.relay} locked={locked} onChanged={onRelayChanged} onNotice={onNotice} />
+    <SyncDiagnosticsCard onNotice={onNotice} />
     <p className="review-hint">{syncDetail(sync)}{sync.pending > 0 ? t(" · {count} waiting for unlock", { count: sync.pending }) : ""}</p>
     <p className="review-hint">{quorumHint(devices)}</p>
     {locked && <p className="review-hint">{t("The vault is locked. This device still syncs and takes part in decisions, but adding or removing a device needs it unlocked.")}</p>}

@@ -812,6 +812,135 @@ enum Request {
         to: [u8; 32],
         answer: oneshot::Sender<Result<[u8; 32]>>,
     },
+    Ping {
+        answer: oneshot::Sender<Result<u64>>,
+    },
+}
+
+/// Non-secret outcome of an explicit, read-only relay connectivity probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayProbeStatus {
+    /// Live control stream answered `Pong` (or TCP + pinned TLS 1.3 handshake verified).
+    TlsVerified,
+    /// TCP connection was refused by the relay host/port.
+    Refused,
+    /// Connecting or completing the TLS handshake timed out.
+    Timeout,
+    /// The endpoint presented a certificate whose SHA-256 did not match the relay code pin.
+    TlsMismatch,
+    /// TLS handshake failed for another reason.
+    TlsError,
+    /// Network or DNS error before reaching the relay.
+    Unreachable,
+}
+
+/// Result of probing an `osm-relay` TCP + pinned TLS 1.3 endpoint without registering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayProbe {
+    pub status: RelayProbeStatus,
+    pub latency_ms: Option<u64>,
+    pub detail: Option<String>,
+}
+
+/// Performs a read-only TCP + `CONTROL` + pinned TLS 1.3 handshake check against
+/// `code.address()` without sending `ToRelay::Register` (so any live session is
+/// never evicted and the relay token is never transmitted on an unauthenticated probe).
+pub async fn probe_relay_endpoint(
+    code: &RelayCode,
+    identity: &TransportIdentity,
+    timeout: Duration,
+) -> RelayProbe {
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let remaining = || {
+        deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    };
+    let tcp = match tokio::time::timeout(timeout, TcpStream::connect(code.address.as_str())).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            let status = if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                RelayProbeStatus::Refused
+            } else {
+                RelayProbeStatus::Unreachable
+            };
+            return RelayProbe {
+                status,
+                latency_ms: None,
+                detail: Some(error.kind().to_string()),
+            };
+        }
+        Err(_) => {
+            return RelayProbe {
+                status: RelayProbeStatus::Timeout,
+                latency_ms: None,
+                detail: Some("connection timed out".into()),
+            };
+        }
+    };
+    let mut tcp = tcp;
+    let Some(rem) = remaining() else {
+        return RelayProbe {
+            status: RelayProbeStatus::Timeout,
+            latency_ms: None,
+            detail: Some("connection timed out".into()),
+        };
+    };
+    if let Err(error) = tokio::time::timeout(rem, tcp.write_u8(CONTROL)).await {
+        let _ = error;
+        return RelayProbe {
+            status: RelayProbeStatus::Timeout,
+            latency_ms: None,
+            detail: Some("timed out writing relay preface".into()),
+        };
+    }
+    let config = match client_config(identity, code.pin) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            return RelayProbe {
+                status: RelayProbeStatus::TlsError,
+                latency_ms: None,
+                detail: Some("failed to initialize pinned TLS configuration".into()),
+            };
+        }
+    };
+    let Some(rem) = remaining() else {
+        return RelayProbe {
+            status: RelayProbeStatus::Timeout,
+            latency_ms: None,
+            detail: Some("TLS handshake timed out".into()),
+        };
+    };
+    let connector = TlsConnector::from(config);
+    match tokio::time::timeout(rem, connector.connect(server_name(), tcp)).await {
+        Ok(Ok(mut stream)) => {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let _ = stream.shutdown().await;
+            RelayProbe {
+                status: RelayProbeStatus::TlsVerified,
+                latency_ms: Some(latency_ms),
+                detail: None,
+            }
+        }
+        Ok(Err(error)) => {
+            let mapped = handshake_error(error);
+            let status = match mapped {
+                Error::PinMismatch => RelayProbeStatus::TlsMismatch,
+                _ => RelayProbeStatus::TlsError,
+            };
+            RelayProbe {
+                status,
+                latency_ms: None,
+                detail: Some(mapped.to_string()),
+            }
+        }
+        Err(_) => RelayProbe {
+            status: RelayProbeStatus::Timeout,
+            latency_ms: None,
+            detail: Some("TLS handshake timed out".into()),
+        },
+    }
 }
 
 struct RelayInner {
@@ -877,6 +1006,20 @@ impl Relay {
         &self.inner.address
     }
 
+    /// Sends a live `ToRelay::Ping` over the active authenticated control stream
+    /// and returns round-trip milliseconds without opening a second registration.
+    pub async fn ping(&self, timeout: Duration) -> Result<u64> {
+        let (answer, answered) = oneshot::channel();
+        self.inner
+            .requests
+            .send(Request::Ping { answer })
+            .await
+            .map_err(|_| Error::RelayUnavailable)?;
+        with_timeout(timeout, answered)
+            .await?
+            .map_err(|_| Error::RelayUnavailable)?
+    }
+
     /// A connection to the device with certificate pin `to` through the
     /// relay, on which this device then runs its TLS session as the client.
     pub async fn dial(&self, to: [u8; 32]) -> Result<TcpStream> {
@@ -927,6 +1070,9 @@ async fn keep_connected(
                     Some(Request::Dial { answer, .. }) => {
                         let _ = answer.send(Err(Error::RelayUnavailable));
                     }
+                    Some(Request::Ping { answer }) => {
+                        let _ = answer.send(Err(Error::RelayUnavailable));
+                    }
                     None => return,
                 },
             }
@@ -975,6 +1121,8 @@ async fn registered(
         }
     });
     let mut asked: HashMap<u32, oneshot::Sender<Result<[u8; 32]>>> = HashMap::new();
+    let mut pending_pings: std::collections::VecDeque<(Instant, oneshot::Sender<Result<u64>>)> =
+        std::collections::VecDeque::new();
     let mut incoming_joins = JoinSet::new();
     let mut next = 0u32;
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -1006,7 +1154,11 @@ async fn registered(
                             });
                         }
                     }
-                    Some(FromRelay::Pong) => {}
+                    Some(FromRelay::Pong) => {
+                        if let Some((sent_at, answer)) = pending_pings.pop_front() {
+                            let _ = answer.send(Ok(sent_at.elapsed().as_millis() as u64));
+                        }
+                    }
                     Some(FromRelay::Registered | FromRelay::Refused) => {
                         break Err(Error::ProtocolViolation);
                     }
@@ -1027,6 +1179,19 @@ async fn registered(
                         break Err(error);
                     }
                     asked.insert(request, answer);
+                }
+                Some(Request::Ping { answer }) => {
+                    pending_pings.retain(|(_, waiting)| !waiting.is_closed());
+                    if pending_pings.len() >= MAX_ASKED {
+                        let _ = answer.send(Err(Error::RelayUnavailable));
+                        continue;
+                    }
+                    let sent_at = Instant::now();
+                    if let Err(error) = write_frame(&mut writer, &ToRelay::Ping).await {
+                        let _ = answer.send(Err(Error::RelayUnavailable));
+                        break Err(error);
+                    }
+                    pending_pings.push_back((sent_at, answer));
                 }
             },
             _ = ping.tick() => {

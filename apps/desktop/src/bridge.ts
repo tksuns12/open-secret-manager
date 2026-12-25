@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { bridge as nativeBridge, hasNativeBridge } from "./bridge.native";
 import { cardBrand, cardDigits } from "./card";
-import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, ConflictDiffSummary, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncDiagnosticsReport, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 export { hasNativeBridge };
 
@@ -47,6 +47,7 @@ const previewDevices: DevicesInfo = {
 let previewEpoch = 1;
 let previewEpochPq: DevicesInfo["epochPq"] = previewAsks("classical-pq") || previewAsks("rotate-to-pq") ? "classical" : "hybrid";
 let previewRelay: DevicesInfo["relay"] = null;
+let previewLastDiagnosticsSummary: string | null = null;
 /** Whether the preview was unlocked with the password that stands for items that cannot all be read. */
 let previewUnreadable = false;
 /** Preview state for desktop biometric unlock (`?biometric`, `?biometric-enabled`, `?biometric-invalidated`, `?biometric-cancelled`). */
@@ -886,6 +887,84 @@ const previewBridge: DesktopBridge = {
     if (previewEntries.find((entry) => entry.id === id)?.conflict) return previewConflict;
     throw new Error("preview");
   },
+  async conflictDiff(id): Promise<ConflictDiffSummary> {
+    if (!previewEntries.find((entry) => entry.id === id)?.conflict) {
+      throw new Error("preview");
+    }
+    const withAttachments = previewAsks("attachments");
+    return {
+      itemId: id,
+      changedMetadataFields: withAttachments
+        ? ["username", "extraUrls", "tags", "notes", "attachments"]
+        : ["username", "extraUrls", "tags", "notes"],
+      secretChanges: {
+        password: true,
+        totp: true,
+        cardNumber: false,
+        cardSecurityCode: false,
+        identitySsn: false,
+        identityPassport: false,
+        identityLicense: false,
+        customFields: false,
+        sshKey: false,
+        passkeys: true,
+      },
+      versions: [
+        {
+          revision: "preview-conflict-here",
+          deleted: false,
+          device: "preview",
+          thisDevice: true,
+          savedAt: 1750000100,
+          kind: "login",
+          title: "GitHub",
+          username: "northstar-labs",
+          url: "github.com",
+          extraUrls: ["https://gist.github.com"],
+          tags: ["work", "dev"],
+          notes: "Primary engineering account",
+          favorite: true,
+          cardMeta: null,
+          identityMeta: null,
+          customFieldNames: [],
+          passkeyCount: 1,
+          hasSshKey: false,
+          attachments: withAttachments
+            ? [{ id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", filename: "recovery-codes.txt", plaintextSize: 512 }]
+            : [],
+          differs: withAttachments
+            ? ["username", "password", "passkeys", "attachments"]
+            : ["username", "password", "passkeys"],
+        },
+        {
+          revision: "preview-conflict-there",
+          deleted: false,
+          device: "3f9a1c2e",
+          thisDevice: false,
+          savedAt: 1750000420,
+          kind: "login",
+          title: "GitHub",
+          username: "northstar-ops",
+          url: "github.com",
+          extraUrls: ["https://api.github.com"],
+          tags: ["work", "ops"],
+          notes: "Updated on laptop for ops",
+          favorite: true,
+          cardMeta: null,
+          identityMeta: null,
+          customFieldNames: [],
+          passkeyCount: 2,
+          hasSshKey: false,
+          attachments: withAttachments
+            ? [{ id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", filename: "ssh-backup.pem", plaintextSize: 3240 }]
+            : [],
+          differs: withAttachments
+            ? ["username", "password", "passkeys", "attachments"]
+            : ["username", "password", "passkeys"],
+        },
+      ],
+    };
+  },
   // Held changes come from other devices too; the preview has them only
   // when its address asks (`?held`).
   async listHeld() {
@@ -915,6 +994,87 @@ const previewBridge: DesktopBridge = {
       // `?cut-off`: a voter that a change no device signed took out of the membership.
       .concat(previewAsks("cut-off") ? [{ id: "77c0ffee77c0ffee", thisDevice: false, leader: false, votes: true, addresses: [], cutOff: true, pqReady: true }] : []);
     return { ...previewDevices, members, epoch: previewEpoch, epochPq: previewEpochPq, relay: previewRelay };
+  },
+  async diagnoseSyncConnections(): Promise<SyncDiagnosticsReport> {
+    const hasDevices = previewHasDevices();
+    const relayConfigured = Boolean(previewRelay);
+    const report: SyncDiagnosticsReport = {
+      checkedAt: Math.floor(Date.now() / 1000),
+      setup: hasDevices ? "ready" : "none",
+      thisDevice: hasDevices ? "a1b2c3d4" : null,
+      ownAddresses: hasDevices ? ["192.168.1.10:47820", "100.101.102.104:47820"] : [],
+      epoch: hasDevices ? previewEpoch : 0,
+      epochPq: hasDevices ? (previewEpochPq ?? "hybrid") : "none",
+      quorum: hasDevices ? 1 : 0,
+      syncState: hasDevices ? "idle" : "local",
+      lastSyncedAt: hasDevices ? Math.floor(Date.now() / 1000) - 90 : null,
+      pendingRevisions: 0,
+      peers: hasDevices
+        ? [
+          {
+            device: "9f8e7d6c",
+            votes: false,
+            cutOff: false,
+            pqReady: !previewAsks("classical-pq"),
+            replaced: false,
+            reachable: !previewAsks("diag-offline"),
+            addresses: previewAsks("diag-offline")
+              ? [
+                { address: "192.168.1.23:47820", status: "timeout", latencyMs: null, tlsVerified: false, detail: "connection timed out" },
+                { address: "100.101.102.103:47820", status: "refused", latencyMs: null, tlsVerified: false, detail: "connection refused" },
+              ]
+              : [
+                { address: "192.168.1.23:47820", status: "reachable", latencyMs: 4, tlsVerified: true, detail: null },
+                { address: "100.101.102.103:47820", status: "timeout", latencyMs: null, tlsVerified: false, detail: "connection timed out" },
+              ],
+            hints: previewAsks("diag-offline")
+              ? ["Direct connection timed out. Check local firewall rules (TCP 47820), VPN connectivity, or configure an osm-relay for devices on different networks."]
+              : [],
+          },
+        ]
+        : [],
+      relay: relayConfigured && previewRelay
+        ? {
+          configured: true,
+          address: previewRelay.address,
+          connected: previewRelay.connected,
+          status: previewRelay.connected ? "connected" : "refused",
+          latencyMs: previewRelay.connected ? 18 : null,
+          wssEndpoint: "wss://relay.example/osm-relay",
+          wssStatus: previewRelay.connected ? "reachable" : "refused",
+          wssLatencyMs: previewRelay.connected ? 24 : null,
+          detail: null,
+          hints: [],
+        }
+        : {
+          configured: false,
+          address: null,
+          connected: false,
+          status: "not_configured",
+          latencyMs: null,
+          wssEndpoint: null,
+          wssStatus: null,
+          wssLatencyMs: null,
+          detail: null,
+          hints: previewAsks("diag-offline")
+            ? ["No relay is configured. Set up self-hosted osm-relay if your devices sync across different networks."]
+            : [],
+        },
+      hints: previewAsks("diag-offline") && !relayConfigured
+        ? ["One or more devices were unreachable directly and no relay is configured. Check LAN/VPN connectivity or configure an osm-relay."]
+        : [],
+      summaryText: [
+        "Open Secret Manager — Sync Connection Diagnostics (scrubbed)",
+        `Setup: ${hasDevices ? "ready" : "none"} | Device: ${hasDevices ? "a1b2c3d4" : "none"} | Epoch: ${hasDevices ? previewEpoch : 0} (${hasDevices ? (previewEpochPq ?? "hybrid") : "none"}) | Quorum: ${hasDevices ? 1 : 0}`,
+        `Relay: ${relayConfigured && previewRelay ? `${previewRelay.address} — connected (18 ms)` : "not configured"}`,
+      ].join("\n"),
+    };
+    previewLastDiagnosticsSummary = report.summaryText;
+    return report;
+  },
+  async copyDiagnosticsSummary() {
+    if (!previewLastDiagnosticsSummary) throw { code: "not_found", message: "run a connection check first" };
+    await navigator.clipboard?.writeText(previewLastDiagnosticsSummary).catch(() => {});
   },
   // The preview's relay is sample data: no connection is made.
   async setRelay(code) {

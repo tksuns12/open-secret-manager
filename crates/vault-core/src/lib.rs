@@ -50,8 +50,8 @@ pub use model::{
     normalize_extra_urls, normalize_tags, BackupCheck, BackupVerification, DeletedItem,
     FillCredentials, ForkReport, HistoryVersion, ImportFormat, ImportPreview, ImportWarning,
     IngressReport, Item, ItemKind, ItemSummary, ItemVersion, PassphrasePolicy, PasswordPolicy,
-    QuarantinedRevision, RevisionInfo, StageOutcome, UnlockSession, VaultItem, MAX_EXTRA_URLS,
-    MAX_EXTRA_URL_CHARS, MAX_TAGS, MAX_TAG_CHARS,
+    QuarantinedRevision, RevisionInfo, SecretFieldDiff, StageOutcome, UnlockSession, VaultItem,
+    MAX_EXTRA_URLS, MAX_EXTRA_URL_CHARS, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
