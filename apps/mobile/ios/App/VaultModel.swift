@@ -111,6 +111,12 @@ final class VaultModel: ObservableObject {
     private var baseAttention: [String: [String]] = [:]
     /// The screen that changes this phone's password is open.
     @Published private(set) var passwordChange = false
+    /// Whether the active vault on this phone requires a local key file in addition to its password (ADR-0007).
+    @Published private(set) var requiresKeyfile = false
+    /// The local keyfile 2FA management screen is open.
+    @Published private(set) var keyfileScreen = false
+    /// Temporary private CSPRNG keyfile staged for iOS's document exporter sheet; wiped on completion, cancel, or lock.
+    @Published private(set) var keyfileExportURL: URL?
     /// The encrypted `.osmbackup` export and verification screen is open.
     @Published private(set) var backupScreen = false
     /// Whether this phone holds the vault recovery wrapper needed to write `.osmbackup` archives.
@@ -190,6 +196,7 @@ final class VaultModel: ObservableObject {
     private var pendingBackupExportSummary: BackupExportSummary?
     private var pendingAttachmentExportDir: URL?
     private var pendingAttachmentExportName: String?
+    private var pendingKeyfileExportDir: URL?
     /// Whether the vault, shown locked when the app opens or comes back,
     /// asks for a face or a finger at once: not after the owner's own Lock,
     /// and once only, so that a cancel leaves the button.
@@ -277,6 +284,7 @@ final class VaultModel: ObservableObject {
             let missingAttachments: UInt32
             let recoveryEnabled: Bool
             let backupAge: BackupAge?
+            let requiresKeyfile: Bool
             let paired: [PairedBrowserInfo]
             let wsUrl: String?
             let remote: (VaultSlotInfo, RemoteBrowserRequest)?
@@ -338,6 +346,7 @@ final class VaultModel: ObservableObject {
             let missingAttachments: UInt32 = activeScreen == .unlocked ? ((try? activeDevice?.missingAttachmentCount()) ?? 0) : 0
             let recoveryEnabled: Bool = activeScreen == .unlocked ? ((try? activeDevice?.recoveryEnabled()) ?? false) : false
             let backupAge: BackupAge? = activeScreen == .unlocked ? (try? activeDevice?.backupAge()) : nil
+            let requiresKeyfile: Bool = activeDevice?.requiresKeyfile() ?? false
             let orderedInfos = infos.sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
             var foundRemote: (VaultSlotInfo, RemoteBrowserRequest)? = nil
             for info in orderedInfos {
@@ -359,6 +368,7 @@ final class VaultModel: ObservableObject {
                 missingAttachments: missingAttachments,
                 recoveryEnabled: recoveryEnabled,
                 backupAge: backupAge,
+                requiresKeyfile: requiresKeyfile,
                 paired: paired,
                 wsUrl: wsUrl,
                 remote: foundRemote
@@ -387,6 +397,7 @@ final class VaultModel: ObservableObject {
         self.missingAttachmentCount = snap.missingAttachments
         self.recoveryEnabled = snap.recoveryEnabled
         self.backupAge = snap.backupAge
+        self.requiresKeyfile = snap.requiresKeyfile
         self.pairedBrowsers = snap.paired
         if let wsUrl = snap.wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
         if self.remoteRequest != snap.remote?.1 || self.remoteRequestSlotId != snap.remote?.0.slotId {
@@ -408,6 +419,7 @@ final class VaultModel: ObservableObject {
             conflictReview = nil
             deleted = nil
             passwordChange = false
+            keyfileScreen = false
             backupScreen = false
             backupOpenedFromItems = false
             backupAge = nil
@@ -684,6 +696,7 @@ final class VaultModel: ObservableObject {
         conflictReview = nil
         deleted = nil
         passwordChange = false
+        keyfileScreen = false
         backupScreen = false
         backupOpenedFromItems = false
         backupAge = nil
@@ -742,7 +755,42 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    func unlockWithKeyfile(password: String, url: URL) {
+        Task {
+            guard let device else { return }
+            markHealthStale()
+            busy = L("Unlocking…")
+            notice = nil
+            defer { busy = nil }
+            var unlocked = false
+            do {
+                try await onQueue {
+                    let temp = try Self.stageKeyfile(from: url)
+                    defer { Self.wipeAndRemove(temp) }
+                    try device.unlockWithKeyfile(password: password, keyfilePath: temp.path)
+                    EarlierAppLogins.move(into: device)
+                }
+                markHealthStale()
+                await refresh(checkHealth: false)
+                unlocked = true
+            } catch MobileError.UnreadableVault(let reason) {
+                screen = .unreadable
+                unreadable = reason
+            } catch {
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+            guard unlocked else { return }
+            schedulePostUnlock()
+        }
+    }
+
     func unlockWithBiometrics() {
+        if requiresKeyfile {
+            biometric.disable()
+            notice = L("Biometric unlock is disabled while local keyfile 2FA is active.")
+            return
+        }
         guard !asking else { return }
         asking = true
         Task {
@@ -792,6 +840,11 @@ final class VaultModel: ObservableObject {
                     keyBox.wipe()
                     screen = .unreadable
                     unreadable = reason
+                } catch MobileError.KeyfileRequired {
+                    keyBox.wipe()
+                    biometric.disable()
+                    notice = describe(MobileError.KeyfileRequired)
+                    await refresh(checkHealth: false)
                 } catch MobileError.InvalidCredentials {
                     keyBox.wipe()
                     biometric.disable()
@@ -1365,20 +1418,167 @@ final class VaultModel: ObservableObject {
         passwordChange = false
     }
 
-    /// Makes `newPassword` this phone's password from now on, given
-    /// `current`. The password kept for Face ID or Touch ID is the old one,
-    /// so that is turned off, to be turned on again at an unlock. A wrong
-    /// current password changes nothing, and the screen stays open.
-    func changePassword(current: String, newPassword: String) {
+    func openKeyfileScreen() {
+        clearPendingExport()
+        keyfileScreen = true
+        Task { await refresh(checkHealth: false) }
+    }
+
+    func closeKeyfileScreen() {
+        clearPendingExport()
+        keyfileScreen = false
+    }
+
+    /// Generates a 64-byte CSPRNG keyfile in Rust into a private temporary
+    /// directory and triggers iOS's document exporter sheet.
+    func startGenerateKeyfile() {
+        guard let device else { return }
+        Task {
+            clearPendingExport()
+            busy = L("Generating key file…")
+            notice = nil
+            defer { busy = nil }
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-kf-gen-\(UUID().uuidString)", isDirectory: true)
+            let fileURL = dir.appendingPathComponent("Open Secret Manager.key")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try await onQueue {
+                    try device.generateKeyfile(destPath: fileURL.path)
+                }
+                pendingKeyfileExportDir = dir
+                keyfileExportURL = fileURL
+            } catch {
+                Self.wipeAndRemove(dir)
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
+    func finishGenerateKeyfile(completed: Bool) {
+        clearPendingExport()
+        if completed {
+            notice = L("Saved new key file · now choose it below to enable or rotate")
+        }
+    }
+
+    /// Enables local keyfile 2FA on this phone's unlocked vault and immediately disables biometrics (Policy A).
+    func enableKeyfile(currentPassword: String, url: URL) async -> Bool {
+        guard let device else { return false }
+        busy = L("Enabling local keyfile 2FA…")
+        notice = nil
+        defer { busy = nil }
+        do {
+            try await onQueue {
+                let temp = try Self.stageKeyfile(from: url)
+                defer { Self.wipeAndRemove(temp) }
+                try device.enableKeyfile(currentPassword: currentPassword, keyfilePath: temp.path)
+            }
+            let hadBiometrics = biometric.enabled
+            biometric.disable()
+            await refresh(checkHealth: false)
+            notice = hadBiometrics
+                ? L("Local keyfile 2FA enabled · %@ turned off", biometric.name)
+                : L("Local keyfile 2FA enabled")
+            return true
+        } catch MobileError.InvalidCredentials {
+            notice = L("That is not this phone's current password · nothing was changed")
+            return false
+        } catch {
+            notice = describe(error)
+            await refresh(checkHealth: false)
+            return false
+        }
+    }
+
+    /// Rotates local keyfile 2FA from `currentURL` to `newURL` on this phone's unlocked vault (Policy A purge).
+    func rotateKeyfile(currentPassword: String, currentURL: URL, newURL: URL) async -> Bool {
+        guard let device else { return false }
+        busy = L("Rotating local key file…")
+        notice = nil
+        defer { busy = nil }
+        do {
+            try await onQueue {
+                let curTemp = try Self.stageKeyfile(from: currentURL, prefix: "osm-kf-cur")
+                defer { Self.wipeAndRemove(curTemp) }
+                let newTemp = try Self.stageKeyfile(from: newURL, prefix: "osm-kf-new")
+                defer { Self.wipeAndRemove(newTemp) }
+                try device.rotateKeyfile(
+                    currentPassword: currentPassword,
+                    currentKeyfilePath: curTemp.path,
+                    newKeyfilePath: newTemp.path
+                )
+            }
+            biometric.disable()
+            await refresh(checkHealth: false)
+            notice = L("Local key file rotated")
+            return true
+        } catch MobileError.InvalidCredentials {
+            notice = L("Current password or key file was rejected · nothing was changed")
+            return false
+        } catch {
+            notice = describe(error)
+            await refresh(checkHealth: false)
+            return false
+        }
+    }
+
+    /// Removes local keyfile 2FA on this phone's unlocked vault, returning to password-only unlock.
+    func removeKeyfile(currentPassword: String, currentURL: URL) async -> Bool {
+        guard let device else { return false }
+        busy = L("Removing local keyfile 2FA…")
+        notice = nil
+        defer { busy = nil }
+        do {
+            try await onQueue {
+                let curTemp = try Self.stageKeyfile(from: currentURL, prefix: "osm-kf-cur")
+                defer { Self.wipeAndRemove(curTemp) }
+                try device.removeKeyfile(currentPassword: currentPassword, currentKeyfilePath: curTemp.path)
+            }
+            await refresh(checkHealth: false)
+            notice = L("Local keyfile 2FA removed")
+            return true
+        } catch MobileError.InvalidCredentials {
+            notice = L("Current password or key file was rejected · nothing was changed")
+            return false
+        } catch {
+            notice = describe(error)
+            await refresh(checkHealth: false)
+            return false
+        }
+    }
+
+    /// Makes `newPassword` this phone's password from now on, given `current`
+    /// (and `keyfileURL` when local keyfile 2FA is active).
+    func changePassword(current: String, newPassword: String, keyfileURL: URL? = nil) {
         Task {
             guard let device else { return }
             busy = L("Changing the password…")
             notice = nil
             defer { busy = nil }
             do {
-                try await onQueue { try device.changePassword(currentPassword: current, newPassword: newPassword) }
+                try await onQueue {
+                    if let keyfileURL {
+                        let temp = try Self.stageKeyfile(from: keyfileURL)
+                        defer { Self.wipeAndRemove(temp) }
+                        try device.changePasswordWithKeyfile(
+                            currentPassword: current,
+                            keyfilePath: temp.path,
+                            newPassword: newPassword
+                        )
+                    } else {
+                        try device.changePasswordWithKeyfile(
+                            currentPassword: current,
+                            keyfilePath: nil,
+                            newPassword: newPassword
+                        )
+                    }
+                }
             } catch MobileError.InvalidCredentials {
-                notice = L("That is not this phone's current password · nothing was changed")
+                notice = keyfileURL != nil
+                    ? L("Current password or key file was rejected · nothing was changed")
+                    : L("That is not this phone's current password · nothing was changed")
                 return
             } catch {
                 notice = describe(error)
@@ -1388,7 +1588,11 @@ final class VaultModel: ObservableObject {
             let hadBiometrics = biometric.enabled
             biometric.disable()
             passwordChange = false
-            notice = hadBiometrics ? L("Password changed · turn on %@ again at the next unlock", biometric.name) : L("Password changed")
+            notice = requiresKeyfile
+                ? L("Password changed · local keyfile 2FA remains active")
+                : hadBiometrics
+                    ? L("Password changed · turn on %@ again at the next unlock", biometric.name)
+                    : L("Password changed")
         }
     }
 
@@ -1510,10 +1714,10 @@ final class VaultModel: ObservableObject {
         lastExport = nil
     }
 
-    /// Verifies `currentPassword` and exports live items directly from Rust to a private
+    /// Verifies `currentPassword` (and `keyfileURL` when keyfile 2FA is active) and exports live items directly from Rust to a private
     /// temporary file, then triggers iOS's document exporter sheet. Returns true on success
     /// so the caller can clear its password field immediately.
-    func startCxfExport(currentPassword: String, includePasskeys: Bool) async -> Bool {
+    func startCxfExport(currentPassword: String, includePasskeys: Bool, keyfileURL: URL? = nil) async -> Bool {
         guard let device else { return false }
         clearPendingExport()
         busy = L("Preparing export…")
@@ -1525,8 +1729,11 @@ final class VaultModel: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let summary = try await onQueue {
-                try device.exportFidoCxfToFile(
+                let kfTemp: URL? = try keyfileURL.map { try Self.stageKeyfile(from: $0) }
+                defer { if let kfTemp { Self.wipeAndRemove(kfTemp) } }
+                return try device.exportFidoCxfWithKeyfileToFile(
                     currentPassword: currentPassword,
+                    keyfilePath: kfTemp?.path,
                     path: fileURL.path,
                     includePasskeys: includePasskeys
                 )
@@ -1537,7 +1744,9 @@ final class VaultModel: ObservableObject {
             return true
         } catch MobileError.InvalidCredentials {
             Self.wipeAndRemove(dir)
-            notice = L("That is not this phone's current password · nothing was exported")
+            notice = keyfileURL != nil
+                ? L("Current password or key file was rejected · nothing was exported")
+                : L("That is not this phone's current password · nothing was exported")
             return false
         } catch {
             Self.wipeAndRemove(dir)
@@ -1687,6 +1896,7 @@ final class VaultModel: ObservableObject {
         pendingBackupExportSummary = nil
         attachmentExportURL = nil
         pendingAttachmentExportName = nil
+        keyfileExportURL = nil
         if let dir = pendingExportDir {
             pendingExportDir = nil
             Self.wipeAndRemove(dir)
@@ -1699,12 +1909,37 @@ final class VaultModel: ObservableObject {
             pendingAttachmentExportDir = nil
             Self.wipeAndRemove(dir)
         }
+        if let dir = pendingKeyfileExportDir {
+            pendingKeyfileExportDir = nil
+            Self.wipeAndRemove(dir)
+        }
         clearPendingEditorAttachments()
     }
 
     private static let maxImportBytes: Int64 = 128 * 1024 * 1024
     private static let maxAttachmentBytes: Int64 = 10 * 1024 * 1024
     private static let maxBackupBytes: Int64 = 512 * 1024 * 1024
+    private static let maxKeyfileBytes: Int64 = 1024 * 1024
+
+    /// Copies a security-scoped keyfile URL into a private `0600` temp file (`1 B..=1 MiB`).
+    /// Callers MUST call `Self.wipeAndRemove(temp)` unconditionally in `defer`.
+    nonisolated private static func stageKeyfile(from source: URL, prefix: String = "osm-kf-stage") throws -> URL {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString).bin")
+        var keep = false
+        defer { if !keep { Self.wipeAndRemove(temp) } }
+        let copied = try Self.copyBoundedSecurityScoped(from: source, to: temp, maxBytes: Self.maxKeyfileBytes)
+        guard copied else {
+            throw MobileError.InvalidKeyfile(reason: "keyfile exceeds the 1 MiB size limit")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: temp.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            throw MobileError.InvalidKeyfile(reason: "keyfile cannot be empty")
+        }
+        keep = true
+        return temp
+    }
 
     nonisolated private static func copyBoundedSecurityScoped(from source: URL, to destination: URL, maxBytes: Int64) throws -> Bool {
         let accessed = source.startAccessingSecurityScopedResource()
@@ -1730,7 +1965,7 @@ final class VaultModel: ObservableObject {
         return true
     }
 
-    private static func wipeAndRemove(_ url: URL) {
+    nonisolated private static func wipeAndRemove(_ url: URL) {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
@@ -1769,7 +2004,8 @@ final class VaultModel: ObservableObject {
                 || name.hasPrefix("osm-backup-export-")
                 || name.hasPrefix("osm-backup-verify-")
                 || name.hasPrefix("osm-att-attach-")
-                || name.hasPrefix("osm-att-export-") {
+                || name.hasPrefix("osm-att-export-")
+                || name.hasPrefix("osm-kf-") {
                 wipeAndRemove(entry)
             }
         }
@@ -1927,16 +2163,32 @@ final class VaultModel: ObservableObject {
 
     /// Re-verifies the target slot's vault password while unlocked (fail-closed)
     /// for remote passkey requests that require user verification.
-    func verifyVaultPassword(_ password: String, slotId: String? = nil) async -> Bool {
+    func slotRequiresKeyfile(_ slotId: String? = nil) -> Bool {
         let resolvedSlotId = slotId ?? activeSlotId
         guard let target = slotDevices[resolvedSlotId] else { return false }
+        return target.requiresKeyfile()
+    }
+
+    func verifyVaultPassword(_ password: String, slotId: String? = nil, keyfileURL: URL? = nil) async -> Bool {
+        let resolvedSlotId = slotId ?? activeSlotId
+        guard let target = slotDevices[resolvedSlotId] else { return false }
+        if target.requiresKeyfile() && keyfileURL == nil {
+            notice = L("Choose this phone's local key file to verify")
+            return false
+        }
         busy = L("Verifying…")
         notice = nil
         defer { busy = nil }
         do {
             try await onQueue {
+                let temp: URL? = try keyfileURL.map { try Self.stageKeyfile(from: $0) }
+                defer { if let temp { Self.wipeAndRemove(temp) } }
                 if target.state() == .unlocked { target.lock() }
-                try target.unlock(password: password)
+                if let temp {
+                    try target.unlockWithKeyfile(password: password, keyfilePath: temp.path)
+                } else {
+                    try target.unlock(password: password)
+                }
             }
             await refresh()
             return true
@@ -2096,7 +2348,7 @@ final class VaultModel: ObservableObject {
             if slotDevices.isEmpty { await openDevice() }
             if askAtOnce {
                 askAtOnce = false
-                if screen == .locked && biometric.available && biometric.enabled { unlockWithBiometrics() }
+                if screen == .locked && !requiresKeyfile && biometric.available && biometric.enabled { unlockWithBiometrics() }
             }
             let onlineDevices = Array(slotDevices.values)
             if !onlineDevices.isEmpty {

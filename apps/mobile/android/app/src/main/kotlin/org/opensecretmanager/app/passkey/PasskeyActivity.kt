@@ -5,12 +5,16 @@ package org.opensecretmanager.app.passkey
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import org.opensecretmanager.app.KeyfilePickerRow
 import org.opensecretmanager.app.OsmTheme
 import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.trText
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
@@ -237,11 +241,11 @@ class PasskeyActivity : ProtectedActivity() {
         if (background != null) show()
     }
 
-    internal fun finishPasswordVerification(password: String) {
+    internal fun finishPasswordVerification(password: String, keyfileUri: Uri? = null) {
         val pending = verifyPasswordPrompt ?: return
         if (pending.submitting) return
         verifyPasswordPrompt = pending.copy(submitting = true)
-        session.verifyVaultPassword(password, slotId = pending.slotId) { verified ->
+        session.verifyVaultPassword(password, slotId = pending.slotId, keyfileUri = keyfileUri) { verified ->
             if (verified) {
                 pending.done(true)
             } else {
@@ -521,7 +525,7 @@ private fun PasskeyScreen(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
-                passwordPrompt != null -> VerifyPasswordScreen(passwordPrompt, asked.asker?.requester, state, activity)
+                passwordPrompt != null -> VerifyPasswordScreen(passwordPrompt, asked.asker?.requester, state, session, activity)
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     asked.asker?.let { Asker(it.requester) }
@@ -543,9 +547,20 @@ private fun VerifyPasswordScreen(
     request: VerifyPasswordRequest,
     requester: Requester?,
     state: UiState,
+    session: VaultSession,
     activity: PasskeyActivity,
 ) {
     var password by remember { mutableStateOf("") }
+    var keyfileUri by remember(request.slotId) { mutableStateOf<Uri?>(null) }
+    var keyfileName by remember(request.slotId) { mutableStateOf<String?>(null) }
+    val needsKeyfile = remember(request.slotId, state.requiresKeyfile) { session.slotRequiresKeyfile(request.slotId) }
+    val pickKeyfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            keyfileUri = uri
+            keyfileName = session.displayNameForKeyfile(uri)
+        }
+    }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         requester?.let { Asker(it) }
         Column(
@@ -567,14 +582,31 @@ private fun VerifyPasswordScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth().testTag("verify-password"),
             )
+            if (needsKeyfile) {
+                KeyfilePickerRow(
+                    label = tr("Local key file"),
+                    fileName = keyfileName,
+                    enabled = !request.submitting && state.busy == null,
+                    tagPrefix = "verify-keyfile",
+                    onChoose = {
+                        session.beginFilePicker()
+                        pickKeyfile.launch(arrayOf("*/*"))
+                    },
+                    onClear = {
+                        keyfileUri = null
+                        keyfileName = null
+                    },
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {
                         val typed = password
+                        val chosen = keyfileUri
                         password = ""
-                        activity.finishPasswordVerification(typed)
+                        activity.finishPasswordVerification(typed, chosen)
                     },
-                    enabled = password.isNotEmpty() && !request.submitting && state.busy == null,
+                    enabled = password.isNotEmpty() && (!needsKeyfile || keyfileUri != null) && !request.submitting && state.busy == null,
                     modifier = Modifier.testTag("verify-password-confirm"),
                 ) {
                     Text(tr("Verify"))

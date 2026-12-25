@@ -47,6 +47,8 @@ func describe(_ error: Error) -> String {
     case let .UpdateVerificationFailed(reason): return reason
     case .RecoveryNotEnabled: return L("Enable backups with your vault recovery key first")
     case let .InvalidBackup(reason): return reason
+    case .KeyfileRequired: return L("Choose this phone's local key file to unlock")
+    case let .InvalidKeyfile(reason): return L("Invalid key file · %@", reason)
     }
 }
 

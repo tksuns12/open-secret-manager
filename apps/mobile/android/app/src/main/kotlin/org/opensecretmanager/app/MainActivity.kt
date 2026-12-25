@@ -185,7 +185,7 @@ fun VaultScreen(
         remember(editor) { EditorFields(editor.detail, editor.draft, editor.generated) }
     }
     val atItems = fields == null && state.screen == Screen.UNLOCKED && state.detail == null && state.history == null &&
-        state.conflictReview == null && state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
+        state.conflictReview == null && state.deleted == null && !state.passwordChange && !state.keyfileScreen && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
     val inSettings = atItems && place.settings
     val inGenerator = atItems && !place.settings && place.generator
     // An item shown on its own, as after restoring one, is closed to the list, not to the settings it came from.
@@ -222,6 +222,7 @@ fun VaultScreen(
                         fields == null && state.conflictReview != null -> tr("Review versions")
                         fields == null && state.deleted != null -> tr("Recently deleted")
                         fields == null && state.passwordChange -> tr("Change password")
+                        fields == null && state.keyfileScreen -> tr("Local keyfile 2FA")
                         fields == null && state.cxfImport -> tr("Import FIDO CXF")
                         fields == null && state.cxfExport -> tr("Export as FIDO CXF")
                         fields == null && state.backupScreen -> tr("Back up & verify")
@@ -283,7 +284,7 @@ fun VaultScreen(
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             val showSwitcher = state.slots.size > 1 && fields == null && !inSettings && !inGenerator &&
                 state.detail == null && state.history == null && state.conflictReview == null && state.deleted == null &&
-                !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
+                !state.passwordChange && !state.keyfileScreen && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
             if (showSwitcher) {
                 VaultSwitcherStrip(
                     slots = state.slots,
@@ -351,6 +352,7 @@ fun VaultScreen(
                         ?: state.conflictReview?.let { ConflictReviewScreen(it, session) }
                         ?: state.deleted?.let { DeletedList(it, session) }
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
+                        ?: state.keyfileScreen.takeIf { it }?.let { KeyfileScreen(state, session) }
                         ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
                         ?: state.cxfExport.takeIf { it }?.let { CxfExportScreen(state, session) }
                         ?: state.backupScreen.takeIf { it }?.let { BackupScreen(state, session) }
@@ -627,12 +629,60 @@ private fun SecretField(value: String, onChange: (String) -> Unit, label: String
     )
 }
 
-/** This phone's password changed, given the current one. */
+/** Reusable bounded keyfile SAF picker chip showing only the chosen basename (never raw URIs/paths). */
+@Composable
+internal fun KeyfilePickerRow(
+    label: String,
+    fileName: String?,
+    enabled: Boolean,
+    tagPrefix: String,
+    onChoose: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onChoose,
+                enabled = enabled,
+                modifier = Modifier.weight(1f).testTag("$tagPrefix-choose"),
+            ) {
+                Text(
+                    fileName ?: tr("Choose key file"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (fileName != null) {
+                TextButton(
+                    onClick = onClear,
+                    enabled = enabled,
+                    modifier = Modifier.testTag("$tagPrefix-clear"),
+                ) { Text(tr("Clear")) }
+            }
+        }
+    }
+}
+
+/** This phone's password changed, given the current one (and current keyfile when keyfile 2FA is active). */
 @Composable
 private fun PasswordChange(state: UiState, session: VaultSession) {
     var current by remember { mutableStateOf("") }
     var new by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
+    var keyfileUri by remember(state.activeSlotId) { mutableStateOf<Uri?>(null) }
+    var keyfileName by remember(state.activeSlotId) { mutableStateOf<String?>(null) }
+    val pickKeyfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            keyfileUri = uri
+            keyfileName = session.displayNameForKeyfile(uri)
+        }
+    }
     BackHandler(onBack = session::closePasswordChange)
     // In characters, as the shared code counts them.
     val long = new.codePointCount(0, new.length) >= 12
@@ -641,6 +691,22 @@ private fun PasswordChange(state: UiState, session: VaultSession) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SecretField(current, { current = it }, tr("Current password"), "current-password")
+        if (state.requiresKeyfile) {
+            KeyfilePickerRow(
+                label = tr("Current local key file"),
+                fileName = keyfileName,
+                enabled = state.busy == null,
+                tagPrefix = "password-change-keyfile",
+                onChoose = {
+                    session.beginFilePicker()
+                    pickKeyfile.launch(arrayOf("*/*"))
+                },
+                onClear = {
+                    keyfileUri = null
+                    keyfileName = null
+                },
+            )
+        }
         SecretField(new, { new = it }, tr("New password, at least 12 characters"), "new-password")
         SecretField(again, { again = it }, tr("New password again"), "new-password-again")
         when {
@@ -656,22 +722,250 @@ private fun PasswordChange(state: UiState, session: VaultSession) {
             )
         }
         Text(
-            tr(
-                "Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. " +
-                    "Unlocking with a fingerprint is turned off, to be turned on again at the next unlock.",
-            ),
+            if (state.requiresKeyfile) {
+                tr(
+                    "Only this phone's password changes: your other devices keep their own, the recovery key opens the vault as before, and local keyfile 2FA stays active.",
+                )
+            } else {
+                tr(
+                    "Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. " +
+                        "Unlocking with a fingerprint is turned off, to be turned on again at the next unlock.",
+                )
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Button(
-            onClick = { session.changePassword(current, new) },
-            enabled = current.isNotEmpty() && long && again == new && state.busy == null,
+            onClick = { session.changePassword(current, new, keyfileUri) },
+            enabled = current.isNotEmpty() && (!state.requiresKeyfile || keyfileUri != null) && long && again == new && state.busy == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("save-password"),
         ) { Text(tr("Change password")) }
         OutlinedButton(
             onClick = session::closePasswordChange,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("cancel-password"),
         ) { Text(tr("Cancel")) }
+    }
+}
+
+/** Local keyfile second-factor management screen (ADR-0007 Track A, Policy A). */
+@Composable
+private fun KeyfileScreen(state: UiState, session: VaultSession) {
+    BackHandler(onBack = session::closeKeyfileScreen)
+    var password by remember(state.activeSlotId, state.requiresKeyfile) { mutableStateOf("") }
+    var currentUri by remember(state.activeSlotId, state.requiresKeyfile) { mutableStateOf<Uri?>(null) }
+    var currentName by remember(state.activeSlotId, state.requiresKeyfile) { mutableStateOf<String?>(null) }
+    var newUri by remember(state.activeSlotId, state.requiresKeyfile) { mutableStateOf<Uri?>(null) }
+    var newName by remember(state.activeSlotId, state.requiresKeyfile) { mutableStateOf<String?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
+
+    val pickCurrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            currentUri = uri
+            currentName = session.displayNameForKeyfile(uri)
+        }
+    }
+    val pickNew = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            newUri = uri
+            newName = session.displayNameForKeyfile(uri)
+        }
+    }
+    val saveGenerated = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        session.finishGeneratedKeyfileExport(uri) { savedUri, savedName ->
+            newUri = savedUri
+            newName = savedName
+        }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text(tr("Remove local keyfile 2FA?")) },
+            text = {
+                Text(
+                    tr("This phone will return to password-only unlock. Your other devices are not affected."),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemove = false
+                        val cur = currentUri ?: return@TextButton
+                        val pw = password
+                        session.removeKeyfile(pw, cur) {
+                            password = ""
+                            currentUri = null
+                            currentName = null
+                            newUri = null
+                            newName = null
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm-remove-keyfile"),
+                ) { Text(tr("Remove")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = false }) { Text(tr("Cancel")) }
+            },
+        )
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextButton(onClick = session::closeKeyfileScreen, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (state.requiresKeyfile) tr("Local keyfile 2FA is enabled") else tr("Local keyfile 2FA is off"),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.testTag("keyfile-status"),
+                )
+                Text(
+                    tr(
+                        "Requires both this phone's password and a local key file (1 B to 1 MiB) to unlock this device's vault. " +
+                            "Other synced devices keep their own unlock method. Fingerprint unlock is disabled while keyfile 2FA is active.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    tr(
+                        "Keep a separate offline backup of your key file. If it is lost, unlock on another device or reset this phone by re-joining the vault.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (!state.requiresKeyfile) {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(tr("Enable local keyfile 2FA"), style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(
+                        onClick = {
+                            session.prepareGeneratedKeyfile { suggested ->
+                                saveGenerated.launch(suggested)
+                            }
+                        },
+                        enabled = state.busy == null,
+                        modifier = Modifier.fillMaxWidth().testTag("generate-keyfile"),
+                    ) { Text(tr("Generate & save new key file")) }
+                    KeyfilePickerRow(
+                        label = tr("Selected key file"),
+                        fileName = newName,
+                        enabled = state.busy == null,
+                        tagPrefix = "enable-keyfile",
+                        onChoose = {
+                            session.beginFilePicker()
+                            pickNew.launch(arrayOf("*/*"))
+                        },
+                        onClear = {
+                            newUri = null
+                            newName = null
+                        },
+                    )
+                    SecretField(password, { password = it }, tr("Current password"), "keyfile-enable-password")
+                    Button(
+                        onClick = {
+                            val chosen = newUri ?: return@Button
+                            val pw = password
+                            session.enableKeyfile(pw, chosen) {
+                                password = ""
+                                newUri = null
+                                newName = null
+                            }
+                        },
+                        enabled = password.isNotEmpty() && newUri != null && state.busy == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("enable-keyfile-submit"),
+                    ) { Text(tr("Enable keyfile 2FA")) }
+                }
+            }
+        } else {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(tr("Verify current credentials"), style = MaterialTheme.typography.titleSmall)
+                    KeyfilePickerRow(
+                        label = tr("Current local key file"),
+                        fileName = currentName,
+                        enabled = state.busy == null,
+                        tagPrefix = "current-keyfile",
+                        onChoose = {
+                            session.beginFilePicker()
+                            pickCurrent.launch(arrayOf("*/*"))
+                        },
+                        onClear = {
+                            currentUri = null
+                            currentName = null
+                        },
+                    )
+                    SecretField(password, { password = it }, tr("Current password"), "keyfile-manage-password")
+                }
+            }
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(tr("Rotate to a new key file"), style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(
+                        onClick = {
+                            session.prepareGeneratedKeyfile { suggested ->
+                                saveGenerated.launch(suggested)
+                            }
+                        },
+                        enabled = state.busy == null,
+                        modifier = Modifier.fillMaxWidth().testTag("generate-replacement-keyfile"),
+                    ) { Text(tr("Generate & save replacement key file")) }
+                    KeyfilePickerRow(
+                        label = tr("Replacement key file"),
+                        fileName = newName,
+                        enabled = state.busy == null,
+                        tagPrefix = "replacement-keyfile",
+                        onChoose = {
+                            session.beginFilePicker()
+                            pickNew.launch(arrayOf("*/*"))
+                        },
+                        onClear = {
+                            newUri = null
+                            newName = null
+                        },
+                    )
+                    Button(
+                        onClick = {
+                            val cur = currentUri ?: return@Button
+                            val replacement = newUri ?: return@Button
+                            val pw = password
+                            session.rotateKeyfile(pw, cur, replacement) {
+                                password = ""
+                                currentUri = null
+                                currentName = null
+                                newUri = null
+                                newName = null
+                            }
+                        },
+                        enabled = password.isNotEmpty() && currentUri != null && newUri != null && state.busy == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("rotate-keyfile-submit"),
+                    ) { Text(tr("Rotate key file")) }
+                }
+            }
+            Card {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr("Remove local keyfile 2FA"), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        tr("Requires this phone's current password and current key file selected above."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { confirmRemove = true },
+                        enabled = password.isNotEmpty() && currentUri != null && state.busy == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("remove-keyfile-submit"),
+                    ) { Text(tr("Remove keyfile 2FA")) }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -687,11 +981,20 @@ internal fun Unlock(
 ) {
     var password by remember(state.activeSlotId) { mutableStateOf("") }
     var keepForFingerprint by remember(state.activeSlotId) { mutableStateOf(false) }
-    // A fingerprint is asked for at once, when the app comes back or a
-    // request's screen opens (see VaultSession.takeAskAtOnce): once, so
-    // "Use the password" and the owner's own Lock leave the screen as it is.
-    LifecycleResumeEffect(Unit) {
-        if (session.takeAskAtOnce() && biometric.available && biometric.enabled) onUnlockWithBiometric()
+    var keyfileUri by remember(state.activeSlotId) { mutableStateOf<Uri?>(null) }
+    var keyfileName by remember(state.activeSlotId) { mutableStateOf<String?>(null) }
+    val pickKeyfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            keyfileUri = uri
+            keyfileName = session.displayNameForKeyfile(uri)
+        }
+    }
+    // Policy A: suppress biometric auto-prompt whenever local keyfile 2FA is active.
+    LifecycleResumeEffect(state.activeSlotId, state.requiresKeyfile) {
+        if (!state.requiresKeyfile && session.takeAskAtOnce() && biometric.available && biometric.enabled) {
+            onUnlockWithBiometric()
+        }
         onPauseOrDispose { }
     }
     Column(
@@ -703,7 +1006,11 @@ internal fun Unlock(
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(tr("Vault locked"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() }.testTag("locked"))
             Text(
-                tr("Enter this phone's password to open your vault."),
+                if (state.requiresKeyfile) {
+                    tr("Enter this phone's password and choose your local key file to open your vault.")
+                } else {
+                    tr("Enter this phone's password to open your vault.")
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -712,7 +1019,28 @@ internal fun Unlock(
         Card {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 SecretField(password, { password = it }, tr("This phone's password"), "password")
-                if (biometric.available && (!biometric.enabled || biometric.isLegacyFormat)) {
+                if (state.requiresKeyfile) {
+                    KeyfilePickerRow(
+                        label = tr("Local key file"),
+                        fileName = keyfileName,
+                        enabled = state.busy == null,
+                        tagPrefix = "unlock-keyfile",
+                        onChoose = {
+                            session.beginFilePicker()
+                            pickKeyfile.launch(arrayOf("*/*"))
+                        },
+                        onClear = {
+                            keyfileUri = null
+                            keyfileName = null
+                        },
+                    )
+                    Text(
+                        tr("Fingerprint unlock is disabled while local keyfile 2FA is active."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("keyfile-biometric-blocked"),
+                    )
+                } else if (biometric.available && (!biometric.enabled || biometric.isLegacyFormat)) {
                     val rememberBiometricLabel = tr("Unlock with a fingerprint next time")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -727,7 +1055,14 @@ internal fun Unlock(
                     onClick = {
                         val typed = password
                         password = ""
-                        if (keepForFingerprint) {
+                        if (state.requiresKeyfile) {
+                            val chosen = keyfileUri ?: return@Button
+                            session.unlockWithKeyfile(typed, chosen) {
+                                keyfileUri = null
+                                keyfileName = null
+                                onUnlocked()
+                            }
+                        } else if (keepForFingerprint) {
                             session.unlockForBiometric(typed) { wrappingKey ->
                                 onUnlocked()
                                 onRememberWithBiometric(wrappingKey)
@@ -738,10 +1073,10 @@ internal fun Unlock(
                             }
                         }
                     },
-                    enabled = password.isNotEmpty() && state.busy == null,
+                    enabled = password.isNotEmpty() && (!state.requiresKeyfile || keyfileUri != null) && state.busy == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("unlock"),
                 ) { Text(tr("Unlock"), style = MaterialTheme.typography.labelLarge) }
-                if (biometric.available && biometric.enabled) {
+                if (!state.requiresKeyfile && biometric.available && biometric.enabled) {
                     OutlinedButton(
                         onClick = onUnlockWithBiometric,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("unlock-biometric"),
@@ -1121,6 +1456,13 @@ private fun SettingsScreen(
                 { SettingRow(tr("Import FIDO CXF"), tr("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
                 { SettingRow(tr("Export as FIDO CXF"), tr("Save an unencrypted FIDO CXF 1.0 JSON copy"), Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
                 { SettingRow(tr("Change this phone's password"), null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
+                {
+                    SettingRow(
+                        tr("Local keyfile 2FA"),
+                        if (state.requiresKeyfile) tr("Enabled · password + local key file required") else tr("Optional second factor for unlocking this phone"),
+                        Modifier.clickable(onClick = session::openKeyfileScreen).testTag("settings-keyfile"),
+                    ) { Chevron() }
+                },
                 {
                     val breachSub = when {
                         state.breachChecking -> tr("Checking…")
@@ -2610,8 +2952,17 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
     BackHandler { session.closeCxfExport() }
     var password by remember { mutableStateOf("") }
     var includePasskeys by remember { mutableStateOf(true) }
+    var keyfileUri by remember(state.activeSlotId) { mutableStateOf<Uri?>(null) }
+    var keyfileName by remember(state.activeSlotId) { mutableStateOf<String?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         session.finishCxfExport(uri)
+    }
+    val pickKeyfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.endFilePicker()
+        if (uri != null) {
+            keyfileUri = uri
+            keyfileName = session.displayNameForKeyfile(uri)
+        }
     }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2664,6 +3015,22 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
             enabled = state.busy == null,
             modifier = Modifier.fillMaxWidth().testTag("export-password"),
         )
+        if (state.requiresKeyfile) {
+            KeyfilePickerRow(
+                label = tr("Current local key file"),
+                fileName = keyfileName,
+                enabled = state.busy == null,
+                tagPrefix = "export-keyfile",
+                onChoose = {
+                    session.beginFilePicker()
+                    pickKeyfile.launch(arrayOf("*/*"))
+                },
+                onClear = {
+                    keyfileUri = null
+                    keyfileName = null
+                },
+            )
+        }
         state.lastExport?.let { exported ->
             val kinds = describeCxfKinds(exported.logins, exported.notes, exported.cards, exported.identities)
             val passkeyDetail = when {
@@ -2686,12 +3053,13 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
         Button(
             onClick = {
                 val entered = password
-                session.prepareCxfExport(entered, includePasskeys) { suggestedName ->
+                val chosenKeyfile = keyfileUri
+                session.prepareCxfExport(entered, includePasskeys, chosenKeyfile) { suggestedName ->
                     password = ""
                     saver.launch(suggestedName)
                 }
             },
-            enabled = password.isNotEmpty() && state.busy == null,
+            enabled = password.isNotEmpty() && (!state.requiresKeyfile || keyfileUri != null) && state.busy == null,
             modifier = Modifier.fillMaxWidth().testTag("start-cxf-export"),
         ) { Text(if (state.lastExport != null) tr("Export another copy") else tr("Choose where to export")) }
         Spacer(Modifier.height(24.dp))
@@ -4033,6 +4401,16 @@ private fun RemoteBrowserRequestDialog(
                             Text(tr("Site: {rp}", "rp" to rp), style = MaterialTheme.typography.bodySmall)
                         }
                         if (!userVerified) {
+                            val needsKeyfile = remember(request.requestId, slotId) { session.slotRequiresKeyfile(slotId) }
+                            var verifyKeyfileUri by remember(request.requestId, slotId) { mutableStateOf<Uri?>(null) }
+                            var verifyKeyfileName by remember(request.requestId, slotId) { mutableStateOf<String?>(null) }
+                            val pickVerifyKeyfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                                session.endFilePicker()
+                                if (uri != null) {
+                                    verifyKeyfileUri = uri
+                                    verifyKeyfileName = session.displayNameForKeyfile(uri)
+                                }
+                            }
                             Text(
                                 tr("This site requires verifying it is you. Enter this phone's vault password to verify."),
                                 style = MaterialTheme.typography.bodySmall,
@@ -4045,13 +4423,30 @@ private fun RemoteBrowserRequestDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            if (needsKeyfile) {
+                                KeyfilePickerRow(
+                                    label = tr("Local key file"),
+                                    fileName = verifyKeyfileName,
+                                    enabled = true,
+                                    tagPrefix = "remote-verify-keyfile",
+                                    onChoose = {
+                                        session.beginFilePicker()
+                                        pickVerifyKeyfile.launch(arrayOf("*/*"))
+                                    },
+                                    onClear = {
+                                        verifyKeyfileUri = null
+                                        verifyKeyfileName = null
+                                    },
+                                )
+                            }
                             Button(
                                 onClick = {
                                     val candidate = verifyPassword
+                                    val chosen = verifyKeyfileUri
                                     verifyPassword = ""
-                                    session.verifyVaultPassword(candidate, slotId = slotId) { ok -> if (ok) userVerified = true }
+                                    session.verifyVaultPassword(candidate, slotId = slotId, keyfileUri = chosen) { ok -> if (ok) userVerified = true }
                                 },
-                                enabled = verifyPassword.isNotEmpty(),
+                                enabled = verifyPassword.isNotEmpty() && (!needsKeyfile || verifyKeyfileUri != null),
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(tr("Verify")) }
                         } else if (request.kind == RemoteBrowserKind.PASSKEY_CREATE) {

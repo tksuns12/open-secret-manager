@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The fill or save screen: who asks, an unlock, and what may be filled, or
 /// where what the form submitted may be saved.
@@ -62,7 +63,9 @@ struct FillView: View {
             VerifyPasswordView(
                 title: prompt.title,
                 busy: model.busy != nil,
+                requiresKeyfile: model.slotRequiresKeyfile(prompt.slotId),
                 onVerify: model.submitPasswordVerification,
+                onKeyfileError: { model.notice = $0 },
                 onCancel: model.dismissPasswordVerification
             )
         } else {
@@ -76,7 +79,10 @@ struct FillView: View {
                 UnlockFields(
                     biometric: model.biometric,
                     busy: model.busy != nil,
+                    requiresKeyfile: model.requiresKeyfile,
                     onUnlock: model.unlock,
+                    onUnlockWithKeyfile: model.unlockWithKeyfile,
+                    onKeyfileError: { model.notice = $0 },
                     onBiometrics: model.unlockWithBiometrics
                 )
                 .id(model.activeSlotId)
@@ -397,9 +403,17 @@ private struct Explanation: View {
 private struct VerifyPasswordView: View {
     let title: String
     let busy: Bool
-    let onVerify: (String) -> Void
+    let requiresKeyfile: Bool
+    let onVerify: (String, URL?) -> Void
+    let onKeyfileError: (String) -> Void
     let onCancel: () -> Void
     @State private var password = ""
+    @State private var keyfileURL: URL? = nil
+    @State private var pickingKeyfile = false
+
+    private var canSubmit: Bool {
+        !password.isEmpty && !busy && (!requiresKeyfile || keyfileURL != nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -412,20 +426,43 @@ private struct VerifyPasswordView: View {
                 .submitLabel(.go)
                 .onSubmit(submit)
                 .accessibilityIdentifier("verify-password")
+            if requiresKeyfile {
+                HStack(spacing: 8) {
+                    Button(keyfileURL?.lastPathComponent ?? L("Choose key file")) {
+                        pickingKeyfile = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+                    if keyfileURL != nil {
+                        Button(L("Clear")) { keyfileURL = nil }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                    }
+                }
+            }
             Button("Verify", action: submit)
                 .buttonStyle(.wide)
-                .disabled(password.isEmpty || busy)
+                .disabled(!canSubmit)
                 .accessibilityIdentifier("verify-password-confirm")
             Button("Back", action: onCancel)
                 .buttonStyle(.wideQuiet)
         }
+        .fileImporter(isPresented: $pickingKeyfile, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                keyfileURL = url
+            case let .failure(error):
+                onKeyfileError(error.localizedDescription)
+            }
+        }
     }
 
     private func submit() {
-        guard !password.isEmpty else { return }
+        guard canSubmit else { return }
         let typed = password
+        let chosen = keyfileURL
         password = ""
-        onVerify(typed)
+        onVerify(typed, chosen)
     }
 }
 

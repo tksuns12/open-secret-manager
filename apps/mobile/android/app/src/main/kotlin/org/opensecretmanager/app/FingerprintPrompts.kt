@@ -83,6 +83,11 @@ class FingerprintPrompts(
 
     fun unlock() {
         val biometric = biometricProvider()
+        if (session.state.value.requiresKeyfile) {
+            biometric.disable()
+            session.notify(trText("Fingerprint unlock is disabled while local keyfile 2FA is active"))
+            return
+        }
         val cipher = biometric.cipherToRead() ?: run {
             session.notify(trText("Unlock with the password once: the fingerprints on this phone changed"))
             return
