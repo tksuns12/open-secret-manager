@@ -387,6 +387,17 @@ export type BiometricUnlockStatus = {
   available: boolean;
   enabled: boolean;
   label: string | null;
+  /** True when local keyfile 2FA is active on this vault, blocking biometric unlock under Policy A (ADR-0007). */
+  blockedByKeyfile?: boolean;
+};
+
+/** Non-secret local keyfile two-factor unlock status for this device's active vault (ADR-0007 Track A). */
+export type KeyfileStatus = {
+  enabled: boolean;
+  /** Sanitized basename of the staged current keyfile (never a full path). */
+  currentFileName: string | null;
+  /** Sanitized basename of the staged new/replacement keyfile (never a full path). */
+  newFileName: string | null;
 };
 
 /** What the owner sets on this device. */
@@ -658,6 +669,8 @@ export type VaultSlotSummary = {
   active: boolean;
   /** Live item count while unlocked; null while locked or missing. */
   itemCount: number | null;
+  /** Whether this device's vault requires a local keyfile in addition to the master password. */
+  keyfileRequired?: boolean;
   sync: SyncStatus;
 };
 
@@ -1228,6 +1241,16 @@ export type DesktopBridge = {
   disableBiometricUnlock: () => Promise<BiometricUnlockStatus>;
   /** Prompts OS biometrics and unlocks the vault using the sealed password. */
   unlockWithBiometrics: () => Promise<void>;
+  /** Local keyfile two-factor unlock status and native path-only staging commands (ADR-0007 Track A). */
+  keyfileStatus: () => Promise<KeyfileStatus>;
+  chooseVaultKeyfile: () => Promise<KeyfileStatus | null>;
+  clearVaultKeyfile: () => Promise<KeyfileStatus>;
+  chooseNewVaultKeyfile: () => Promise<KeyfileStatus | null>;
+  generateVaultKeyfile: () => Promise<KeyfileStatus | null>;
+  clearNewVaultKeyfile: () => Promise<KeyfileStatus>;
+  enableVaultKeyfile: (currentPassword: string) => Promise<KeyfileStatus>;
+  rotateVaultKeyfile: (currentPassword: string) => Promise<KeyfileStatus>;
+  removeVaultKeyfile: (currentPassword: string) => Promise<KeyfileStatus>;
   /** This build's own desktop version (`X.Y.Z`), without touching the network. */
   appVersion: () => Promise<string>;
   /** Contacts GitHub once to check for a newer desktop release and verify 2-of-2 proofs when present. */

@@ -5,7 +5,7 @@
 // sample data, mock state, or URL query parameter switches (CWE-489).
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, ConflictDiffSummary, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncDiagnosticsReport, SyncStatus, TotpCode, TransferItemResult, TrayStatus, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, ConflictDiffSummary, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, KeyfileStatus, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncDiagnosticsReport, SyncStatus, TotpCode, TransferItemResult, TrayStatus, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -211,6 +211,15 @@ export const bridge: DesktopBridge = {
   enableBiometricUnlock: (password) => call<BiometricUnlockStatus>("enable_biometric_unlock", { password }),
   disableBiometricUnlock: () => call<BiometricUnlockStatus>("disable_biometric_unlock"),
   unlockWithBiometrics: () => call<void>("unlock_with_biometrics"),
+  keyfileStatus: () => call<KeyfileStatus>("keyfile_status"),
+  chooseVaultKeyfile: () => call<KeyfileStatus | null>("choose_vault_keyfile"),
+  clearVaultKeyfile: () => call<KeyfileStatus>("clear_vault_keyfile"),
+  chooseNewVaultKeyfile: () => call<KeyfileStatus | null>("choose_new_vault_keyfile"),
+  generateVaultKeyfile: () => call<KeyfileStatus | null>("generate_vault_keyfile"),
+  clearNewVaultKeyfile: () => call<KeyfileStatus>("clear_new_vault_keyfile"),
+  enableVaultKeyfile: (currentPassword) => call<KeyfileStatus>("enable_vault_keyfile", { currentPassword }),
+  rotateVaultKeyfile: (currentPassword) => call<KeyfileStatus>("rotate_vault_keyfile", { currentPassword }),
+  removeVaultKeyfile: (currentPassword) => call<KeyfileStatus>("remove_vault_keyfile", { currentPassword }),
   async appVersion() {
     return String(await call("app_version"));
   },

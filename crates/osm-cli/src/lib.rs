@@ -76,7 +76,11 @@ impl CliError {
 
 fn format_vault_error(err: &VaultError) -> String {
     match err {
-        VaultError::InvalidCredentials => "invalid vault password or recovery key".into(),
+        VaultError::InvalidCredentials => "invalid vault password, keyfile, or recovery key".into(),
+        VaultError::KeyfileRequired => {
+            "vault requires its local keyfile to unlock; pass --keyfile <path>".into()
+        }
+        VaultError::InvalidKeyfile(msg) => format!("invalid keyfile: {msg}"),
         VaultError::InvalidRecoveryKey => "invalid recovery key format".into(),
         VaultError::Locked => "vault is locked".into(),
         VaultError::NotFound => "item not found".into(),
@@ -456,6 +460,7 @@ fn default_desktop_vault_path() -> Option<PathBuf> {
 fn open_and_unlock_vault(
     vault_path: &Path,
     password_stdin: bool,
+    keyfile_path: Option<&Path>,
 ) -> Result<LockedOnDrop, CliError> {
     if !vault_path.exists() {
         return Err(CliError::failure(format!(
@@ -465,10 +470,28 @@ fn open_and_unlock_vault(
     }
     let mut vault =
         Vault::open(vault_path).map_err(|e| CliError::failure(format_vault_error(&e)))?;
+    match (vault.keyfile_required(), keyfile_path) {
+        (true, None) => {
+            return Err(CliError::failure(
+                "vault requires its local keyfile to unlock; pass --keyfile <path>",
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(CliError::failure(
+                "vault does not use local keyfile 2FA; omit --keyfile",
+            ));
+        }
+        _ => {}
+    }
     let password = read_secret("Vault password: ", password_stdin, "--password-stdin")?;
-    vault
-        .unlock(password.as_str())
-        .map_err(|e| CliError::failure(format_vault_error(&e)))?;
+    match keyfile_path {
+        Some(path) => vault
+            .unlock_with_keyfile(password.as_str(), path)
+            .map_err(|e| CliError::failure(format_vault_error(&e)))?,
+        None => vault
+            .unlock(password.as_str())
+            .map_err(|e| CliError::failure(format_vault_error(&e)))?,
+    }
     drop(password);
     Ok(LockedOnDrop(vault))
 }
@@ -514,11 +537,11 @@ fn print_root_usage(out: &mut dyn Write) {
         out,
         "osm-cli — read-only command-line utility and secret-env runner for Open Secret Manager\n\n\
          Usage:\n  \
-           osm-cli verify-backup <file.osmbackup> [--recovery-key-stdin | --vault <path> [--password-stdin]] [--json]\n  \
-           osm-cli list [--vault <path>] [--password-stdin] [--tag <tag>] [--kind <login|card|identity|secure_note>] [--json]\n  \
-           osm-cli totp <item-id-or-title> [--vault <path>] [--password-stdin] [--json]\n  \
-           osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--password-stdin] [--json]\n  \
-           osm-cli run [--vault <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]\n  \
+           osm-cli verify-backup <file.osmbackup> [--recovery-key-stdin | --vault <path> [--keyfile <path>] [--password-stdin]] [--json]\n  \
+           osm-cli list [--vault <path>] [--keyfile <path>] [--password-stdin] [--tag <tag>] [--kind <login|card|identity|secure_note>] [--json]\n  \
+           osm-cli totp <item-id-or-title> [--vault <path>] [--keyfile <path>] [--password-stdin] [--json]\n  \
+           osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--keyfile <path>] [--password-stdin] [--json]\n  \
+           osm-cli run [--vault <path>] [--keyfile <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]\n  \
            osm-cli completions <bash|zsh|fish>\n\n\
          Security:\n  \
            Vault passwords and recovery keys are never accepted on the command line.\n  \
@@ -545,6 +568,7 @@ fn cmd_verify_backup(args: &[String], out: &mut dyn Write) -> Result<(), CliErro
     let mut backup_path: Option<PathBuf> = None;
     let mut recovery_key_stdin = false;
     let mut vault_path: Option<PathBuf> = None;
+    let mut keyfile_path: Option<PathBuf> = None;
     let mut password_stdin = false;
     let mut as_json = false;
 
@@ -554,7 +578,7 @@ fn cmd_verify_backup(args: &[String], out: &mut dyn Write) -> Result<(), CliErro
             "-h" | "--help" => {
                 let _ = writeln!(
                     out,
-                    "Usage: osm-cli verify-backup <file.osmbackup> [--recovery-key-stdin | --vault <path> [--password-stdin]] [--json]"
+                    "Usage: osm-cli verify-backup <file.osmbackup> [--recovery-key-stdin | --vault <path> [--keyfile <path>] [--password-stdin]] [--json]"
                 );
                 return Ok(());
             }
@@ -565,6 +589,16 @@ fn cmd_verify_backup(args: &[String], out: &mut dyn Write) -> Result<(), CliErro
                     return Err(CliError::usage("--vault may only be specified once"));
                 }
                 vault_path = Some(PathBuf::from(require_flag_value(args, &mut i, "--vault")?));
+            }
+            "--keyfile" => {
+                if keyfile_path.is_some() {
+                    return Err(CliError::usage("--keyfile may only be specified once"));
+                }
+                keyfile_path = Some(PathBuf::from(require_flag_value(
+                    args,
+                    &mut i,
+                    "--keyfile",
+                )?));
             }
             "--json" => as_json = true,
             flag if flag.starts_with('-') => {
@@ -588,31 +622,33 @@ fn cmd_verify_backup(args: &[String], out: &mut dyn Write) -> Result<(), CliErro
             backup_path.display()
         )));
     }
-    if recovery_key_stdin && (vault_path.is_some() || password_stdin) {
+    if recovery_key_stdin && (vault_path.is_some() || password_stdin || keyfile_path.is_some()) {
         return Err(CliError::usage(
-            "cannot combine --recovery-key-stdin with --vault or --password-stdin",
+            "cannot combine --recovery-key-stdin with --vault, --keyfile, or --password-stdin",
         ));
     }
 
-    let verified: BackupVerification = if vault_path.is_some() || password_stdin {
-        let resolved = resolve_vault_path(vault_path)?;
-        let unlocked = open_and_unlock_vault(&resolved, password_stdin)?;
-        unlocked
-            .0
-            .verify_backup_with_vault(&backup_path)
-            .map_err(|e| CliError::failure(format_vault_error(&e)))?
-    } else {
-        let raw_key = read_secret(
-            "Recovery key (OSM-RK1-...): ",
-            recovery_key_stdin,
-            "--recovery-key-stdin",
-        )?;
-        let recovery = RecoveryKey::parse(raw_key.trim())
-            .map_err(|e| CliError::failure(format_vault_error(&e)))?;
-        drop(raw_key);
-        Vault::verify_backup_file(&backup_path, &recovery)
-            .map_err(|e| CliError::failure(format_vault_error(&e)))?
-    };
+    let verified: BackupVerification =
+        if vault_path.is_some() || password_stdin || keyfile_path.is_some() {
+            let resolved = resolve_vault_path(vault_path)?;
+            let unlocked =
+                open_and_unlock_vault(&resolved, password_stdin, keyfile_path.as_deref())?;
+            unlocked
+                .0
+                .verify_backup_with_vault(&backup_path)
+                .map_err(|e| CliError::failure(format_vault_error(&e)))?
+        } else {
+            let raw_key = read_secret(
+                "Recovery key (OSM-RK1-...): ",
+                recovery_key_stdin,
+                "--recovery-key-stdin",
+            )?;
+            let recovery = RecoveryKey::parse(raw_key.trim())
+                .map_err(|e| CliError::failure(format_vault_error(&e)))?;
+            drop(raw_key);
+            Vault::verify_backup_file(&backup_path, &recovery)
+                .map_err(|e| CliError::failure(format_vault_error(&e)))?
+        };
 
     let summary = VerifyBackupOutput {
         verified: true,
@@ -685,6 +721,7 @@ impl From<&ItemSummary> for ListItemOutput {
 fn cmd_list(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     check_no_secret_in_argv(args)?;
     let mut vault_path: Option<PathBuf> = None;
+    let mut keyfile_path: Option<PathBuf> = None;
     let mut password_stdin = false;
     let mut tag_filters: Vec<String> = Vec::new();
     let mut kind_filter: Option<ItemKind> = None;
@@ -696,7 +733,7 @@ fn cmd_list(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             "-h" | "--help" => {
                 let _ = writeln!(
                     out,
-                    "Usage: osm-cli list [--vault <path>] [--password-stdin] [--tag <tag>] [--kind <login|card|identity|secure_note>] [--json]"
+                    "Usage: osm-cli list [--vault <path>] [--keyfile <path>] [--password-stdin] [--tag <tag>] [--kind <login|card|identity|secure_note>] [--json]"
                 );
                 return Ok(());
             }
@@ -705,6 +742,16 @@ fn cmd_list(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
                     return Err(CliError::usage("--vault may only be specified once"));
                 }
                 vault_path = Some(PathBuf::from(require_flag_value(args, &mut i, "--vault")?));
+            }
+            "--keyfile" => {
+                if keyfile_path.is_some() {
+                    return Err(CliError::usage("--keyfile may only be specified once"));
+                }
+                keyfile_path = Some(PathBuf::from(require_flag_value(
+                    args,
+                    &mut i,
+                    "--keyfile",
+                )?));
             }
             "--password-stdin" => password_stdin = true,
             "--tag" => tag_filters.push(require_flag_value(args, &mut i, "--tag")?.to_lowercase()),
@@ -721,7 +768,7 @@ fn cmd_list(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     }
 
     let resolved = resolve_vault_path(vault_path)?;
-    let unlocked = open_and_unlock_vault(&resolved, password_stdin)?;
+    let unlocked = open_and_unlock_vault(&resolved, password_stdin, keyfile_path.as_deref())?;
     let mut entries = unlocked
         .0
         .list()
@@ -844,6 +891,7 @@ fn cmd_totp(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     check_no_secret_in_argv(args)?;
     let mut selector: Option<String> = None;
     let mut vault_path: Option<PathBuf> = None;
+    let mut keyfile_path: Option<PathBuf> = None;
     let mut password_stdin = false;
     let mut as_json = false;
 
@@ -853,7 +901,7 @@ fn cmd_totp(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             "-h" | "--help" => {
                 let _ = writeln!(
                     out,
-                    "Usage: osm-cli totp <item-id-or-title> [--vault <path>] [--password-stdin] [--json]"
+                    "Usage: osm-cli totp <item-id-or-title> [--vault <path>] [--keyfile <path>] [--password-stdin] [--json]"
                 );
                 return Ok(());
             }
@@ -862,6 +910,16 @@ fn cmd_totp(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
                     return Err(CliError::usage("--vault may only be specified once"));
                 }
                 vault_path = Some(PathBuf::from(require_flag_value(args, &mut i, "--vault")?));
+            }
+            "--keyfile" => {
+                if keyfile_path.is_some() {
+                    return Err(CliError::usage("--keyfile may only be specified once"));
+                }
+                keyfile_path = Some(PathBuf::from(require_flag_value(
+                    args,
+                    &mut i,
+                    "--keyfile",
+                )?));
             }
             "--password-stdin" => password_stdin = true,
             "--json" => as_json = true,
@@ -881,7 +939,7 @@ fn cmd_totp(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     let selector =
         selector.ok_or_else(|| CliError::usage("totp requires an <item-id-or-title> argument"))?;
     let resolved = resolve_vault_path(vault_path)?;
-    let unlocked = open_and_unlock_vault(&resolved, password_stdin)?;
+    let unlocked = open_and_unlock_vault(&resolved, password_stdin, keyfile_path.as_deref())?;
     let entries = unlocked
         .0
         .list()
@@ -945,6 +1003,7 @@ fn cmd_ssh_pubkey(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
     check_no_secret_in_argv(args)?;
     let mut selector: Option<String> = None;
     let mut vault_path: Option<PathBuf> = None;
+    let mut keyfile_path: Option<PathBuf> = None;
     let mut password_stdin = false;
     let mut as_json = false;
 
@@ -954,7 +1013,7 @@ fn cmd_ssh_pubkey(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
             "-h" | "--help" => {
                 let _ = writeln!(
                     out,
-                    "Usage: osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--password-stdin] [--json]"
+                    "Usage: osm-cli ssh-pubkey [item-id-or-title] [--vault <path>] [--keyfile <path>] [--password-stdin] [--json]"
                 );
                 return Ok(());
             }
@@ -963,6 +1022,16 @@ fn cmd_ssh_pubkey(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
                     return Err(CliError::usage("--vault may only be specified once"));
                 }
                 vault_path = Some(PathBuf::from(require_flag_value(args, &mut i, "--vault")?));
+            }
+            "--keyfile" => {
+                if keyfile_path.is_some() {
+                    return Err(CliError::usage("--keyfile may only be specified once"));
+                }
+                keyfile_path = Some(PathBuf::from(require_flag_value(
+                    args,
+                    &mut i,
+                    "--keyfile",
+                )?));
             }
             "--password-stdin" => password_stdin = true,
             "--json" => as_json = true,
@@ -980,7 +1049,7 @@ fn cmd_ssh_pubkey(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
     }
 
     let resolved = resolve_vault_path(vault_path)?;
-    let unlocked = open_and_unlock_vault(&resolved, password_stdin)?;
+    let unlocked = open_and_unlock_vault(&resolved, password_stdin, keyfile_path.as_deref())?;
     let keys = unlocked
         .0
         .list_ssh_keys()
@@ -1180,9 +1249,10 @@ fn read_bounded_env_file(path: &Path) -> Result<String, CliError> {
 fn resolve_osm_references(
     vault_path: &Path,
     password_stdin: bool,
+    keyfile_path: Option<&Path>,
     refs: &BTreeMap<String, OsmReference>,
 ) -> Result<Vec<(String, Zeroizing<String>)>, CliError> {
-    let unlocked = open_and_unlock_vault(vault_path, password_stdin)?;
+    let unlocked = open_and_unlock_vault(vault_path, password_stdin, keyfile_path)?;
     let entries = unlocked
         .0
         .list()
@@ -1301,6 +1371,7 @@ fn cmd_run(args: &[String], out: &mut dyn Write) -> Result<i32, CliError> {
     check_no_secret_in_argv(own_args)?;
 
     let mut vault_path: Option<PathBuf> = None;
+    let mut keyfile_path: Option<PathBuf> = None;
     let mut password_stdin = false;
     let mut env_files: Vec<PathBuf> = Vec::new();
 
@@ -1310,7 +1381,7 @@ fn cmd_run(args: &[String], out: &mut dyn Write) -> Result<i32, CliError> {
             "-h" | "--help" => {
                 let _ = writeln!(
                     out,
-                    "Usage: osm-cli run [--vault <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]"
+                    "Usage: osm-cli run [--vault <path>] [--keyfile <path>] [--password-stdin] [--env-file <path>]... -- <command> [args...]"
                 );
                 return Ok(ExitCode::Ok as i32);
             }
@@ -1320,6 +1391,16 @@ fn cmd_run(args: &[String], out: &mut dyn Write) -> Result<i32, CliError> {
                 }
                 vault_path = Some(PathBuf::from(require_flag_value(
                     own_args, &mut i, "--vault",
+                )?));
+            }
+            "--keyfile" => {
+                if keyfile_path.is_some() {
+                    return Err(CliError::usage("--keyfile may only be specified once"));
+                }
+                keyfile_path = Some(PathBuf::from(require_flag_value(
+                    own_args,
+                    &mut i,
+                    "--keyfile",
                 )?));
             }
             "--password-stdin" => password_stdin = true,
@@ -1377,7 +1458,12 @@ fn cmd_run(args: &[String], out: &mut dyn Write) -> Result<i32, CliError> {
         Vec::new()
     } else {
         let resolved_path = resolve_vault_path(vault_path)?;
-        resolve_osm_references(&resolved_path, password_stdin, &refs)?
+        resolve_osm_references(
+            &resolved_path,
+            password_stdin,
+            keyfile_path.as_deref(),
+            &refs,
+        )?
     };
 
     let mut command = Command::new(program);
@@ -1414,7 +1500,7 @@ const BASH_COMPLETIONS: &str = r#"_osm_cli_completions() {
 
     subcmd="${COMP_WORDS[1]}"
     case "${prev}" in
-        --vault|--env-file)
+        --vault|--keyfile|--env-file)
             COMPREPLY=( $(compgen -f -- "${cur}") )
             return 0
             ;;
@@ -1426,16 +1512,16 @@ const BASH_COMPLETIONS: &str = r#"_osm_cli_completions() {
 
     case "${subcmd}" in
         verify-backup)
-            COMPREPLY=( $(compgen -W "--recovery-key-stdin --vault --password-stdin --json --help" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--recovery-key-stdin --vault --keyfile --password-stdin --json --help" -- "${cur}") )
             ;;
         list)
-            COMPREPLY=( $(compgen -W "--vault --password-stdin --tag --kind --json --help" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--vault --keyfile --password-stdin --tag --kind --json --help" -- "${cur}") )
             ;;
         totp|ssh-pubkey)
-            COMPREPLY=( $(compgen -W "--vault --password-stdin --json --help" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--vault --keyfile --password-stdin --json --help" -- "${cur}") )
             ;;
         run)
-            COMPREPLY=( $(compgen -W "--vault --password-stdin --env-file --help --" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--vault --keyfile --password-stdin --env-file --help --" -- "${cur}") )
             ;;
         completions)
             COMPREPLY=( $(compgen -W "bash zsh fish --help" -- "${cur}") )
@@ -1475,6 +1561,7 @@ _osm_cli() {
                     _arguments \
                         '--recovery-key-stdin[Read recovery key from stdin]' \
                         '--vault[Vault file or directory path]:vault:_files' \
+                        '--keyfile[Local keyfile path for 2FA vaults]:keyfile:_files' \
                         '--password-stdin[Read vault password from stdin]' \
                         '--json[Emit JSON output]' \
                         '(-h --help)'{-h,--help}'[Show command usage]' \
@@ -1483,6 +1570,7 @@ _osm_cli() {
                 list)
                     _arguments \
                         '--vault[Vault file or directory path]:vault:_files' \
+                        '--keyfile[Local keyfile path for 2FA vaults]:keyfile:_files' \
                         '--password-stdin[Read vault password from stdin]' \
                         '*--tag[Filter by tag]:tag:' \
                         '--kind[Filter by item kind]:kind:(login card identity secure_note)' \
@@ -1492,6 +1580,7 @@ _osm_cli() {
                 totp|ssh-pubkey)
                     _arguments \
                         '--vault[Vault file or directory path]:vault:_files' \
+                        '--keyfile[Local keyfile path for 2FA vaults]:keyfile:_files' \
                         '--password-stdin[Read vault password from stdin]' \
                         '--json[Emit JSON output]' \
                         '(-h --help)'{-h,--help}'[Show command usage]'
@@ -1499,6 +1588,7 @@ _osm_cli() {
                 run)
                     _arguments \
                         '--vault[Vault file or directory path]:vault:_files' \
+                        '--keyfile[Local keyfile path for 2FA vaults]:keyfile:_files' \
                         '--password-stdin[Read vault password from stdin]' \
                         '*--env-file[Env file with osm:// references only]:env file:_files' \
                         '(-h --help)'{-h,--help}'[Show command usage]'
@@ -1529,20 +1619,24 @@ complete -c osm-cli -n '__fish_use_subcommand' -s V -l version -d 'Show osm-cli 
 
 complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l recovery-key-stdin -d 'Read recovery key from stdin'
 complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l keyfile -r -F -d 'Local keyfile path for 2FA vaults'
 complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l password-stdin -d 'Read vault password from stdin'
 complete -c osm-cli -n '__fish_seen_subcommand_from verify-backup' -l json -d 'Emit JSON output'
 
 complete -c osm-cli -n '__fish_seen_subcommand_from list' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from list' -l keyfile -r -F -d 'Local keyfile path for 2FA vaults'
 complete -c osm-cli -n '__fish_seen_subcommand_from list' -l password-stdin -d 'Read vault password from stdin'
 complete -c osm-cli -n '__fish_seen_subcommand_from list' -l tag -r -d 'Filter by tag'
 complete -c osm-cli -n '__fish_seen_subcommand_from list' -l kind -r -a 'login card identity secure_note' -d 'Filter by item kind'
 complete -c osm-cli -n '__fish_seen_subcommand_from list' -l json -d 'Emit JSON output'
 
 complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l keyfile -r -F -d 'Local keyfile path for 2FA vaults'
 complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l password-stdin -d 'Read vault password from stdin'
 complete -c osm-cli -n '__fish_seen_subcommand_from totp ssh-pubkey' -l json -d 'Emit JSON output'
 
 complete -c osm-cli -n '__fish_seen_subcommand_from run' -l vault -r -F -d 'Vault file or directory path'
+complete -c osm-cli -n '__fish_seen_subcommand_from run' -l keyfile -r -F -d 'Local keyfile path for 2FA vaults'
 complete -c osm-cli -n '__fish_seen_subcommand_from run' -l password-stdin -d 'Read vault password from stdin'
 complete -c osm-cli -n '__fish_seen_subcommand_from run' -l env-file -r -F -d 'Env file with osm:// references only'
 

@@ -14,6 +14,8 @@ pub mod identity;
 mod import;
 pub mod kdbx;
 mod kdbx_xml;
+#[cfg(feature = "sqlite")]
+pub mod keyfile;
 mod model;
 pub mod passkey;
 mod psl_table;
@@ -45,6 +47,10 @@ pub use kdbx::{
     export_kdbx, is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, KdbxCipher,
     KdbxExportAttachment, KdbxExportOptions, KdbxExportSummary, KdbxLimits, MAX_KDBX_BYTES,
     MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,
+};
+#[cfg(feature = "sqlite")]
+pub use keyfile::{
+    generate_keyfile, validate_keyfile_path, GENERATED_KEYFILE_BYTES, MAX_VAULT_KEYFILE_BYTES,
 };
 pub use model::{
     normalize_extra_urls, normalize_tags, BackupCheck, BackupVerification, DeletedItem,
@@ -128,6 +134,8 @@ mod import_edge_tests;
 mod ingress_batch_tests;
 #[cfg(test)]
 mod kdbx_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod keyfile_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod multi_url_tests;
 #[cfg(all(test, feature = "sqlite"))]

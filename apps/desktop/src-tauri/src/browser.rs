@@ -1616,6 +1616,7 @@ pub async fn approve_passkey<R: Runtime>(
         false
     };
     {
+        let pending_keyfile = crate::keyfile::pending_current_path(&slot).await;
         let mut vault = slot.vault.clone().lock_owned().await;
         let verified = if checked {
             true
@@ -1626,10 +1627,16 @@ pub async fn approve_passkey<R: Runtime>(
                     if inner.unlock_session() != Some(parsed_session) {
                         return Err(locked());
                     }
-                    inner.check_password(&password).map_err(|_| CommandError {
-                        code: "wrong_password",
-                        message: "that is not this device's password".into(),
-                    })?;
+                    inner
+                        .verify_credentials(&password, pending_keyfile.as_deref())
+                        .map_err(|error| match error {
+                            osm_vault_core::Error::KeyfileRequired
+                            | osm_vault_core::Error::InvalidKeyfile(_) => error.into(),
+                            _ => CommandError {
+                                code: "wrong_password",
+                                message: "that is not this device's password".into(),
+                            },
+                        })?;
                 }
                 Ok(vault)
             })

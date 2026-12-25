@@ -6,7 +6,7 @@ import { bridge } from "../bridge";
 import { useI18n, type LocalePreference } from "../i18n";
 import type { ThemePreference } from "../theme";
 import { AUTO_LOCK_CHOICES, commandMessage, formatBytes, minutesText } from "../uiHelpers";
-import type { AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, SshAgentStatus, TrayStatus, UpdateCheck } from "../types";
+import type { AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, KeyfileStatus, SshAgentStatus, TrayStatus, UpdateCheck } from "../types";
 
 /** Opt-in per-vault automatic local encrypted backup snapshots with rotation (#95). */
 function AutoBackupSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
@@ -364,18 +364,220 @@ function BiometricUnlockSection({ status, locked, onChange, onNotice }: { status
     <h3 className="settings-heading">{t("{label} unlock", { label })}</h3>
     {locked
       ? <p className="review-hint">{t("Unlock the vault to change {label} unlock.", { label })}</p>
-      : status.enabled
-        ? <>
-            <p className="review-hint">{isWindows ? t("{label} unlock is enabled for this vault. Changing this device's password turns it off automatically.", { label }) : t("{label} unlock is enabled for this vault. Changing this device's password or enrolled fingerprints turns it off automatically.", { label })}</p>
-            <div className="form-actions"><button className="secondary" disabled={working} onClick={() => void disable()}>{working ? t("Turning off…") : t("Disable {label} unlock", { label })}</button></div>
-          </>
-        : <>
-            <p className="review-hint">{isWindows
-              ? t("Keeps this device's password encrypted under a key in Windows Credential Manager (DPAPI) and asks Windows Hello before unlocking. Changing this device's password turns this off. Credential Manager protects at rest against other accounts, not against software already running inside your unlocked Windows session.")
-              : t("Keeps this device's password encrypted under a key in the macOS Keychain, bound to your currently enrolled fingerprints. Adding or removing a fingerprint, or changing this device's password, turns this off automatically. Like the network key, Keychain entries protect at rest against other accounts, not against software already allowed by your macOS Keychain.")}</p>
-            <label>{t("Confirm device password")}<input aria-label={t("Current device password for biometric unlock")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void enable(); }} /></label>
-            <div className="form-actions"><button className="generate-button" disabled={working || !password} onClick={() => void enable()}>{working ? t("Waiting for {label}…", { label }) : t("Enable {label} unlock", { label })}</button></div>
+      : status.blockedByKeyfile
+        ? <p className="review-hint" data-testid="biometric-blocked-by-keyfile">{t("{label} unlock is disabled while local keyfile two-factor unlock is active on this device. Remove the key file below to use {label} unlock again.", { label })}</p>
+        : status.enabled
+          ? <>
+              <p className="review-hint">{isWindows ? t("{label} unlock is enabled for this vault. Changing this device's password turns it off automatically.", { label }) : t("{label} unlock is enabled for this vault. Changing this device's password or enrolled fingerprints turns it off automatically.", { label })}</p>
+              <div className="form-actions"><button className="secondary" disabled={working} onClick={() => void disable()}>{working ? t("Turning off…") : t("Disable {label} unlock", { label })}</button></div>
+            </>
+          : <>
+              <p className="review-hint">{isWindows
+                ? t("Keeps this device's password encrypted under a key in Windows Credential Manager (DPAPI) and asks Windows Hello before unlocking. Changing this device's password turns this off. Credential Manager protects at rest against other accounts, not against software already running inside your unlocked Windows session.")
+                : t("Keeps this device's password encrypted under a key in the macOS Keychain, bound to your currently enrolled fingerprints. Adding or removing a fingerprint, or changing this device's password, turns this off automatically. Like the network key, Keychain entries protect at rest against other accounts, not against software already allowed by your macOS Keychain.")}</p>
+              <label>{t("Confirm device password")}<input aria-label={t("Current device password for biometric unlock")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void enable(); }} /></label>
+              <div className="form-actions"><button className="generate-button" disabled={working || !password} onClick={() => void enable()}>{working ? t("Waiting for {label}…", { label }) : t("Enable {label} unlock", { label })}</button></div>
+            </>}
+  </>;
+}
+
+/** Local keyfile second-factor unlock configuration (ADR-0007 Track A). */
+function KeyfileSection({ status, locked, onChange, onNotice }: { status: KeyfileStatus; locked: boolean; onChange: (next: KeyfileStatus) => void; onNotice: (text: string) => void }) {
+  const { t } = useI18n();
+  const [action, setAction] = useState<"idle" | "rotate" | "remove">("idle");
+  const [password, setPassword] = useState("");
+  const [working, setWorking] = useState(false);
+
+  useEffect(() => {
+    if (locked || !status.enabled) {
+      setAction("idle");
+      setPassword("");
+    }
+  }, [locked, status.enabled]);
+
+  async function generateNew() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.generateVaultKeyfile();
+      if (next) {
+        onChange(next);
+        onNotice(t("Key file generated and selected"));
+      }
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      onNotice(code === "exists"
+        ? t("A file of that name is already there · an existing file is never replaced, so choose another name")
+        : commandMessage(error, t("Could not generate key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function chooseNew() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.chooseNewVaultKeyfile();
+      if (next) {
+        onChange(next);
+        onNotice(t("Key file selected"));
+      }
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not choose the key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clearNew() {
+    try {
+      onChange(await bridge.clearNewVaultKeyfile());
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
+  async function chooseCurrent() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.chooseVaultKeyfile();
+      if (next) onChange(next);
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not choose the key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clearCurrent() {
+    try {
+      onChange(await bridge.clearVaultKeyfile());
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
+  async function enable() {
+    if (!password || !status.newFileName || working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.enableVaultKeyfile(password);
+      setPassword("");
+      onChange(next);
+      onNotice(t("Local keyfile two-factor unlock enabled · keep a backup copy of the key file"));
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      onNotice(code === "invalid_credentials"
+        ? t("That is not this device's current password · nothing was changed")
+        : commandMessage(error, t("Could not enable keyfile two-factor unlock")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function rotate() {
+    if (!password || !status.currentFileName || !status.newFileName || working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.rotateVaultKeyfile(password);
+      setPassword("");
+      setAction("idle");
+      onChange(next);
+      onNotice(t("Local keyfile rotated · old key file no longer unlocks this device"));
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      onNotice(code === "invalid_credentials"
+        ? t("That password or key file is invalid · nothing was changed")
+        : commandMessage(error, t("Could not rotate key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function remove() {
+    if (!password || !status.currentFileName || working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.removeVaultKeyfile(password);
+      setPassword("");
+      setAction("idle");
+      onChange(next);
+      onNotice(t("Local keyfile two-factor unlock removed · this device now unlocks with its password"));
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      onNotice(code === "invalid_credentials"
+        ? t("That password or key file is invalid · nothing was changed")
+        : commandMessage(error, t("Could not remove key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <>
+    <h3 className="settings-heading">{t("Local keyfile two-factor unlock")}</h3>
+    {locked ? (
+      <p className="review-hint">{t("Unlock the vault to manage local keyfile two-factor unlock.")}</p>
+    ) : (
+      <div className="storage-card" data-testid="settings-keyfile-2fa">
+        <p className="review-hint">{t("Off by default. Requires both this device's password and a local key file (1 B–1 MiB) to unlock this device. Your other devices keep their own unlock settings. Turning this on automatically turns off Touch ID / Windows Hello on this device. Keep your recovery key offline in case the key file is lost.")}</p>
+        {!status.enabled ? <>
+          <div className="form-actions">
+            <button type="button" className="secondary" disabled={working} onClick={() => void generateNew()}>{t("Generate key file…")}</button>
+            <button type="button" className="secondary" disabled={working} onClick={() => void chooseNew()}>{t("Choose existing file…")}</button>
+            {status.newFileName && <button type="button" className="secondary" disabled={working} onClick={() => void clearNew()}>{t("Clear")}</button>}
+          </div>
+          <p className="review-hint">
+            {status.newFileName
+              ? t("Selected key file: {file}", { file: status.newFileName })
+              : t("No key file selected yet.")}
+          </p>
+          <label>{t("Confirm device password")}<input aria-label={t("Device password for keyfile setup")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password && status.newFileName) void enable(); }} /></label>
+          <div className="form-actions">
+            <button type="button" className="generate-button" disabled={working || !password || !status.newFileName} onClick={() => void enable()}>{working ? t("Enabling…") : t("Enable keyfile 2FA")}</button>
+          </div>
+        </> : <>
+          <p className="review-hint"><strong>{t("Enabled on this device · required with your password to unlock")}</strong></p>
+          {action === "idle" && (
+            <div className="form-actions">
+              <button type="button" className="secondary" disabled={working} onClick={() => { setPassword(""); setAction("rotate"); }}>{t("Rotate key file")}</button>
+              <button type="button" className="secondary" disabled={working} onClick={() => { setPassword(""); setAction("remove"); }}>{t("Remove key file")}</button>
+            </div>
+          )}
+          {action === "rotate" && <>
+            <div className="form-actions">
+              <span className="review-hint">{t("Current key file")}: {status.currentFileName ? <code>{status.currentFileName}</code> : "—"}</span>
+              <button type="button" className="secondary" disabled={working} onClick={() => void chooseCurrent()}>{t("Choose current key file…")}</button>
+              {status.currentFileName && <button type="button" className="secondary" disabled={working} onClick={() => void clearCurrent()}>{t("Clear")}</button>}
+            </div>
+            <div className="form-actions">
+              <span className="review-hint">{t("Replacement key file")}: {status.newFileName ? <code>{status.newFileName}</code> : "—"}</span>
+              <button type="button" className="secondary" disabled={working} onClick={() => void generateNew()}>{t("Generate key file…")}</button>
+              <button type="button" className="secondary" disabled={working} onClick={() => void chooseNew()}>{t("Choose existing file…")}</button>
+              {status.newFileName && <button type="button" className="secondary" disabled={working} onClick={() => void clearNew()}>{t("Clear")}</button>}
+            </div>
+            <label>{t("Confirm device password")}<input aria-label={t("Device password for keyfile rotation")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password && status.currentFileName && status.newFileName) void rotate(); }} /></label>
+            <div className="form-actions">
+              <button type="button" className="secondary" disabled={working} onClick={() => { setPassword(""); setAction("idle"); }}>{t("Cancel")}</button>
+              <button type="button" className="generate-button" disabled={working || !password || !status.currentFileName || !status.newFileName} onClick={() => void rotate()}>{working ? t("Rotating…") : t("Rotate key file")}</button>
+            </div>
           </>}
+          {action === "remove" && <>
+            <div className="form-actions">
+              <span className="review-hint">{t("Current key file")}: {status.currentFileName ? <code>{status.currentFileName}</code> : "—"}</span>
+              <button type="button" className="secondary" disabled={working} onClick={() => void chooseCurrent()}>{t("Choose current key file…")}</button>
+              {status.currentFileName && <button type="button" className="secondary" disabled={working} onClick={() => void clearCurrent()}>{t("Clear")}</button>}
+            </div>
+            <label>{t("Confirm device password")}<input aria-label={t("Device password to remove key file")} type="password" placeholder={t("Current device password")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password && status.currentFileName) void remove(); }} /></label>
+            <div className="form-actions">
+              <button type="button" className="secondary" disabled={working} onClick={() => { setPassword(""); setAction("idle"); }}>{t("Cancel")}</button>
+              <button type="button" className="generate-button" disabled={working || !password || !status.currentFileName} onClick={() => void remove()}>{working ? t("Removing…") : t("Remove keyfile protection")}</button>
+            </div>
+          </>}
+        </>}
+      </div>
+    )}
   </>;
 }
 
@@ -539,17 +741,42 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
   </>;
 }
 
-/** This device's password changed, given the current one. */
-function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: () => void; onNotice: (text: string) => void }) {
+/** This device's password changed, given the current one (and local keyfile if enabled). */
+function ChangePassword({ keyfile, onKeyfileChange, onPasswordChanged, onNotice }: { keyfile: KeyfileStatus; onKeyfileChange: (next: KeyfileStatus) => void; onPasswordChanged: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [working, setWorking] = useState(false);
 
+  async function pickCurrentKeyfile() {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.chooseVaultKeyfile();
+      if (next) onKeyfileChange(next);
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not choose the key file")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clearCurrentKeyfile() {
+    try {
+      onKeyfileChange(await bridge.clearVaultKeyfile());
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
   async function change() {
     if (password.length < 12) { onNotice(t("Use at least 12 characters for this device password")); return; }
     if (password !== again) { onNotice(t("The two passwords differ")); return; }
+    if (keyfile.enabled && !keyfile.currentFileName) {
+      onNotice(t("Choose this device's key file to continue"));
+      return;
+    }
     setWorking(true);
     try {
       await bridge.changePassword(current, password);
@@ -560,7 +787,9 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
       onNotice(t("Password changed · unlock with the new one from now on"));
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
-      onNotice(code === "invalid_credentials" ? t("That is not this device's current password · nothing was changed") : commandMessage(error, t("The password was not changed")));
+      onNotice(code === "invalid_credentials"
+        ? (keyfile.enabled ? t("That password or key file is invalid · nothing was changed") : t("That is not this device's current password · nothing was changed"))
+        : commandMessage(error, t("The password was not changed")));
     } finally {
       setWorking(false);
     }
@@ -569,15 +798,22 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
   return <>
     <h3 className="settings-heading">{t("This device's password")}</h3>
     <label>{t("Current password")}<input aria-label={t("Current device password")} type="password" value={current} disabled={working} onChange={(event) => setCurrent(event.target.value)} /></label>
+    {keyfile.enabled && (
+      <div className="form-actions">
+        <span className="review-hint">{t("Current vault key file")}: {keyfile.currentFileName ? <code>{keyfile.currentFileName}</code> : "—"}</span>
+        <button type="button" className="secondary" disabled={working} onClick={() => void pickCurrentKeyfile()}>{t("Choose key file…")}</button>
+        {keyfile.currentFileName && <button type="button" className="secondary" disabled={working} onClick={() => void clearCurrentKeyfile()}>{t("Clear")}</button>}
+      </div>
+    )}
     <label>{t("New password")}<input aria-label={t("New device password")} type="password" value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></label>
     <label>{t("New password again")}<input aria-label={t("New device password again")} type="password" value={again} disabled={working} onChange={(event) => setAgain(event.target.value)} /></label>
-    <div className="form-actions"><button className="generate-button" disabled={working || !current || !password || !again} onClick={() => void change()}>{working ? t("Changing…") : t("Change this device's password")}</button></div>
+    <div className="form-actions"><button className="generate-button" disabled={working || !current || !password || !again || (keyfile.enabled && !keyfile.currentFileName)} onClick={() => void change()}>{working ? t("Changing…") : t("Change this device's password")}</button></div>
     <p className="review-hint">{t("Only this device's password changes: your other devices keep their own, and the recovery key and backups open the vault as before.")}</p>
   </>;
 }
 
 /** What the owner sets on this computer. */
-export function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onOpenShortcuts, onOpenBreachCheck, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
+export function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, keyfile, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onKeyfileChange, onPasswordChanged, onBeforeVaultLock, onVaultLocked, onUpdateHandoffFailed, onOpenShortcuts, onOpenBreachCheck, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; keyfile: KeyfileStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onKeyfileChange: (status: KeyfileStatus) => void; onPasswordChanged: () => void; onBeforeVaultLock: () => void; onVaultLocked: () => void; onUpdateHandoffFailed: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   return <div className="entry-form">
     <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
@@ -597,6 +833,7 @@ export function SettingsPanel({ localePreference, onLocaleChange, themePreferenc
     <label className="check-row"><input type="checkbox" checked={copyTotpOnFill} disabled={locked} onChange={(event) => onCopyTotpOnFill(event.target.checked)} /> {t("Copy one-time code after filling a login")}</label>
     <p className="review-hint">{t("When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).")}</p>
     {biometric.available && <BiometricUnlockSection status={biometric} locked={locked} onChange={onBiometricChange} onNotice={onNotice} />}
+    <KeyfileSection status={keyfile} locked={locked} onChange={onKeyfileChange} onNotice={onNotice} />
     <AttachmentStorageSection locked={locked} refreshKey={storageRefreshKey} />
     <h3 className="settings-heading">{t("Breached password check")}</h3>
     {locked ? (
@@ -616,7 +853,7 @@ export function SettingsPanel({ localePreference, onLocaleChange, themePreferenc
     <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
     <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
     <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>
-    {locked ? <p className="review-hint">{t("Unlock the vault to change this device's password.")}</p> : <ChangePassword onPasswordChanged={onPasswordChanged} onNotice={onNotice} />}
+    {locked ? <p className="review-hint">{t("Unlock the vault to change this device's password.")}</p> : <ChangePassword keyfile={keyfile} onKeyfileChange={onKeyfileChange} onPasswordChanged={onPasswordChanged} onNotice={onNotice} />}
     <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onBeforeVaultLock={onBeforeVaultLock} onVaultLocked={onVaultLocked} onUpdateHandoffFailed={onUpdateHandoffFailed} onNotice={onNotice} />
   </div>;
 }

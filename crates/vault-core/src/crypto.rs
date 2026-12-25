@@ -76,7 +76,7 @@ pub(crate) fn new_uuid_v4() -> String {
 }
 
 /// RFC 5869 HKDF-SHA256 deriving a single 32-byte key (used by WebAuthn PRF
-/// wrapping in Track 2 standalone vaults).
+/// wrapping in Track 2 standalone vaults and ADR-0007 local keyfile 2FA).
 pub(crate) fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SecretKey> {
     type HmacSha256 = Hmac<Sha256>;
     let mut extract = <HmacSha256 as KeyInit>::new_from_slice(salt).map_err(|_| Error::Crypto)?;
@@ -89,6 +89,33 @@ pub(crate) fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<Sec
     let mut out = Zeroizing::new([0_u8; KEY_LEN]);
     out.copy_from_slice(&expand.finalize().into_bytes());
     Ok(out)
+}
+
+/// Domain separation label for ADR-0007 Track A local keyfile 2FA HKDF-SHA256.
+#[cfg(feature = "sqlite")]
+pub(crate) const PASSWORD_KEYFILE_HKDF_INFO: &[u8] = b"osm-password-keyfile-v1";
+
+/// Key-wrap AAD method label for ADR-0007 Track A (`password+keyfile`), distinct
+/// from password-only `b"password"` to prevent downgrade attacks.
+#[cfg(feature = "sqlite")]
+pub(crate) const KEY_WRAP_METHOD_PASSWORD_KEYFILE: &[u8] = b"password+keyfile";
+
+/// Combines an Argon2id password-derived key with a 32-byte keyfile `SHA-256`
+/// digest using domain-separated RFC 5869 HKDF-SHA256 (ADR-0007).
+#[cfg(feature = "sqlite")]
+pub(crate) fn derive_password_keyfile_key(
+    password_key: &[u8; KEY_LEN],
+    keyfile_digest: &[u8; 32],
+    vault_id: &[u8; 32],
+    password_salt: &[u8; SALT_LEN],
+) -> Result<SecretKey> {
+    let mut ikm = Zeroizing::new([0_u8; KEY_LEN + 32]);
+    ikm[..KEY_LEN].copy_from_slice(password_key);
+    ikm[KEY_LEN..].copy_from_slice(keyfile_digest);
+    let mut salt = [0_u8; 32 + SALT_LEN];
+    salt[..32].copy_from_slice(vault_id);
+    salt[32..].copy_from_slice(password_salt);
+    hkdf_sha256_32(ikm.as_ref(), &salt, PASSWORD_KEYFILE_HKDF_INFO)
 }
 
 #[cfg(test)]

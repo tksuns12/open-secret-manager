@@ -12,6 +12,10 @@ pub enum Error {
     AlreadyUnlocked,
     #[error("the password or recovery key is invalid")]
     InvalidCredentials,
+    #[error("this vault requires its local keyfile to unlock")]
+    KeyfileRequired,
+    #[error("invalid keyfile: {0}")]
+    InvalidKeyfile(String),
     #[error("invalid recovery key")]
     InvalidRecoveryKey,
     #[error("vault item not found")]

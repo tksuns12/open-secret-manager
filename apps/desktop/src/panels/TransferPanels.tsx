@@ -6,7 +6,7 @@ import { bridge } from "../bridge";
 import { tStatic, useI18n } from "../i18n";
 import type { MessageKey } from "../locales/ko";
 import { commandMessage } from "../uiHelpers";
-import type { ExportedCxf, ExportedKdbx, ImportFormat, ImportSummary, KdbxExportCipher, RecoveryKitData, Restored, SavedBackup, VerifiedBackup } from "../types";
+import type { ExportedCxf, ExportedKdbx, ImportFormat, ImportSummary, KdbxExportCipher, KeyfileStatus, RecoveryKitData, Restored, SavedBackup, VerifiedBackup } from "../types";
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
   { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
@@ -165,7 +165,7 @@ export function ImportPanel({ onImported, onNotice }: { onImported: (added: numb
  * confirming this device's vault password. No exported secret or archive byte
  * ever crosses into the window.
  */
-export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => void; onNotice: (text: string) => void }) {
+export function ExportPanel({ keyfile, onKeyfileChange, onOpenBackup, onNotice }: { keyfile: KeyfileStatus; onKeyfileChange: (next: KeyfileStatus) => void; onOpenBackup?: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [kdbxCurrentPassword, setKdbxCurrentPassword] = useState("");
   const [kdbxPassword, setKdbxPassword] = useState("");
@@ -181,6 +181,23 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
   const [includePasskeys, setIncludePasskeys] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<ExportedCxf | null>(null);
+
+  async function pickVaultKeyfile() {
+    try {
+      const next = await bridge.chooseVaultKeyfile();
+      if (next) onKeyfileChange(next);
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not choose the key file")));
+    }
+  }
+
+  async function clearVaultKeyfile() {
+    try {
+      onKeyfileChange(await bridge.clearVaultKeyfile());
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
 
   useEffect(() => {
     kdbxKeyfileRef.current = kdbxKeyfile;
@@ -220,6 +237,10 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
 
   async function runKdbxExport() {
     if (!kdbxCurrentPassword || (!kdbxPassword && !kdbxKeyfile) || kdbxExporting) return;
+    if (keyfile.enabled && !keyfile.currentFileName) {
+      onNotice(t("Choose this device's key file to continue"));
+      return;
+    }
     if (kdbxPassword !== kdbxPasswordAgain) {
       setKdbxError(t("The two KeePass passwords differ"));
       return;
@@ -233,12 +254,15 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
         setKdbxPassword("");
         setKdbxPasswordAgain("");
         setKdbxKeyfile(null);
+        if (keyfile.enabled) onKeyfileChange({ ...keyfile, currentFileName: null });
         setExportedKdbx(result);
       }
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       if (code === "invalid_credentials") {
-        onNotice(t("That is not this device's current password · nothing was exported"));
+        onNotice(keyfile.enabled
+          ? t("That password or key file is invalid · nothing was exported")
+          : t("That is not this device's current password · nothing was exported"));
       } else if (code === "exists") {
         onNotice(t("A file of that name is already there · an existing file is never replaced, so choose another name"));
       } else {
@@ -251,15 +275,24 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
 
   async function runExport() {
     if (!password || exporting) return;
+    if (keyfile.enabled && !keyfile.currentFileName) {
+      onNotice(t("Choose this device's key file to continue"));
+      return;
+    }
     setExporting(true);
     try {
       const result = await bridge.exportFidoCxf(password, includePasskeys);
       setPassword("");
-      if (result) setExported(result);
+      if (result) {
+        if (keyfile.enabled) onKeyfileChange({ ...keyfile, currentFileName: null });
+        setExported(result);
+      }
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       if (code === "invalid_credentials") {
-        onNotice(t("That is not this device's current password · nothing was exported"));
+        onNotice(keyfile.enabled
+          ? t("That password or key file is invalid · nothing was exported")
+          : t("That is not this device's current password · nothing was exported"));
       } else if (code === "exists") {
         onNotice(t("A file of that name is already there · an existing file is never replaced, so choose another name"));
       } else {
@@ -296,13 +329,20 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
         : ""
     : "";
 
-  const kdbxCanSubmit = !kdbxExporting && Boolean(kdbxCurrentPassword) && (Boolean(kdbxPassword) || Boolean(kdbxKeyfile));
+  const kdbxCanSubmit = !kdbxExporting && Boolean(kdbxCurrentPassword) && (!keyfile.enabled || Boolean(keyfile.currentFileName)) && (Boolean(kdbxPassword) || Boolean(kdbxKeyfile));
 
   return <div className="device-panel">
     <section className="storage-card entry-form" data-testid="export-kdbx-card" aria-label={t("Export vault as encrypted KeePass (.kdbx)")}>
       <h3 className="settings-heading">{t("Encrypted KeePass (.kdbx)")}</h3>
       <p className="review-hint">{t("Writes an encrypted KDBX 4.0 database (Argon2id + ChaCha20 or AES-256-CBC) directly from native storage with owner-only permissions. Compatible with KeePassXC, KeePassDX, and Strongbox. Exports live items and attachments up to 10 MiB; passkeys and SSH keys are omitted.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
       <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for KeePass export")} type="password" autoComplete="off" placeholder={t("Current device password")} value={kdbxCurrentPassword} disabled={kdbxExporting} onChange={(event) => setKdbxCurrentPassword(event.target.value)} /></label>
+      {keyfile.enabled && (
+        <div className="form-actions">
+          <span className="review-hint">{t("Current vault key file")}: {keyfile.currentFileName ? <code>{keyfile.currentFileName}</code> : "—"}</span>
+          <button type="button" className="secondary" disabled={kdbxExporting} onClick={() => void pickVaultKeyfile()}>{t("Choose key file…")}</button>
+          {keyfile.currentFileName && <button type="button" className="secondary" disabled={kdbxExporting} onClick={() => void clearVaultKeyfile()}>{t("Clear")}</button>}
+        </div>
+      )}
       <label>{t("New KeePass database password")}<input aria-label={t("New KeePass database password")} type="password" autoComplete="new-password" placeholder={t("Password for the exported .kdbx file")} value={kdbxPassword} disabled={kdbxExporting} onChange={(event) => { setKdbxPassword(event.target.value); if (kdbxError) setKdbxError(null); }} /></label>
       <label>{t("Confirm KeePass database password")}<input aria-label={t("Confirm KeePass database password")} type="password" autoComplete="new-password" placeholder={t("The KeePass password again")} value={kdbxPasswordAgain} disabled={kdbxExporting} onChange={(event) => { setKdbxPasswordAgain(event.target.value); if (kdbxError) setKdbxError(null); }} onKeyDown={(event) => { if (event.key === "Enter" && kdbxCanSubmit) void runKdbxExport(); }} /></label>
       <label>{t("Outer cipher")}
@@ -326,9 +366,16 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
       <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Unencrypted file")}</strong><span>{t("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete it and empty the trash.")}</span></div></div>
       <p className="review-hint">{t("Exports all live items (excluding Recently deleted) directly from native storage with owner-only permissions. For an encrypted backup with full history, use Back up instead.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
       <label className="check-row"><input type="checkbox" checked={includePasskeys} disabled={exporting} onChange={(event) => setIncludePasskeys(event.target.checked)} /> {t("Include passkey private keys")}</label>
-      <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for export")} type="password" placeholder={t("Current device password")} value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void runExport(); }} /></label>
+      <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for export")} type="password" placeholder={t("Current device password")} value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password && (!keyfile.enabled || keyfile.currentFileName)) void runExport(); }} /></label>
+      {keyfile.enabled && (
+        <div className="form-actions">
+          <span className="review-hint">{t("Current vault key file")}: {keyfile.currentFileName ? <code>{keyfile.currentFileName}</code> : "—"}</span>
+          <button type="button" className="secondary" disabled={exporting} onClick={() => void pickVaultKeyfile()}>{t("Choose key file…")}</button>
+          {keyfile.currentFileName && <button type="button" className="secondary" disabled={exporting} onClick={() => void clearVaultKeyfile()}>{t("Clear")}</button>}
+        </div>
+      )}
       {exported && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>{t("Exported as FIDO CXF")}</strong><span>{exported.path}</span><span>{exported.items === 1 ? t("{count} item", { count: exported.items }) : t("{count} items", { count: exported.items })}{kinds ? `: ${kinds}` : ""}{passkeyDetail}</span></div></div>}
-      <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password} onClick={() => void runExport()}>{exporting ? t("Exporting…") : exported ? t("Export another copy") : t("Choose where to export")}</button></div>
+      <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password || (keyfile.enabled && !keyfile.currentFileName)} onClick={() => void runExport()}>{exporting ? t("Exporting…") : exported ? t("Export another copy") : t("Choose where to export")}</button></div>
     </section>
   </div>;
 }
@@ -483,7 +530,7 @@ export function ResetPasswordPanel({ onCancel, onReset, onNotice }: { onCancel: 
 
   return <div className="empty-detail">
     <KeyRound size={25} /><h2>{t("Set a new password")}</h2>
-    <span>{t("The recovery key unlocks this device, and the new password replaces the old one here. Your other devices keep their own passwords.")}</span>
+    <span>{t("The recovery key unlocks this device, replaces the old password here, and removes any local key file on this device so you can recover from a lost key file. Your other devices keep their own passwords.")}</span>
     <div className="unlock-form"><input aria-label={t("Recovery key")} type="password" placeholder={t("Recovery key, OSM-RK1-…")} value={recoveryKey} disabled={working} onChange={(event) => setRecoveryKey(event.target.value)} /></div>
     <div className="unlock-form"><input aria-label={t("New device password")} type="password" placeholder={t("New password for this device")} value={password} disabled={working} onChange={(event) => setPassword(event.target.value)} /></div>
     <div className="unlock-form"><input aria-label={t("New device password again")} type="password" placeholder={t("The new password again")} value={again} disabled={working} onChange={(event) => setAgain(event.target.value)} /></div>

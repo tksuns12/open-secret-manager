@@ -98,13 +98,19 @@ cargo build --release --locked -p osm-cli
   titles, usernames, URLs, tags, and boolean flags—never passwords, TOTP seeds,
   card numbers, notes, custom field values, or SSH private keys.
 
-## Vault path resolution
+## Vault path & keyfile resolution
 
 When `--vault <path>` is omitted, `osm-cli` checks:
 
 1. The `OSM_VAULT_PATH` environment variable (a `vault.sqlite3` file or the
    folder containing it).
 2. The default Desktop app data directory (`OpenSecretManager/vault.sqlite3`).
+
+For vaults protected by optional local keyfile 2FA ([ADR-0007](adr/0007-two-factor-vault-unlock.md)),
+pass `--keyfile <path>` alongside any vault-opening subcommand (`list`, `totp`,
+`ssh-pubkey`, `run`, or `verify-backup --vault`). Keyfile bytes are hashed inside
+native `Zeroizing` memory and never printed; symlinks, empty files, and files
+larger than 1 MiB are rejected fail-closed.
 
 ## Subcommands
 

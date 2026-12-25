@@ -2355,6 +2355,7 @@ pub async fn recover_vault<R: Runtime>(
     // becomes the new vault's password. Offload Argon2id to the blocking pool
     // and verify rollback state inside the same lock before forking.
     {
+        let pending_keyfile = crate::keyfile::pending_current_path(&slot).await;
         let mut vault = slot.vault.clone().lock_owned().await;
         let path = slot.path.clone();
         let verify_password = password.clone();
@@ -2365,11 +2366,17 @@ pub async fn recover_vault<R: Runtime>(
                     message: "vault has not been configured".into(),
                 })?;
                 if inner.is_unlocked() {
-                    osm_vault_core::Vault::open(&path)?.unlock(&verify_password)?;
+                    inner.verify_credentials(&verify_password, pending_keyfile.as_deref())?;
+                } else if inner.keyfile_required() {
+                    let Some(keyfile_path) = pending_keyfile.as_deref() else {
+                        return Err(osm_vault_core::Error::KeyfileRequired.into());
+                    };
+                    inner.unlock_with_keyfile(&verify_password, keyfile_path)?;
                 } else {
                     inner.unlock(&verify_password)?;
                 }
             }
+            let _ = path;
             Ok(vault)
         })
         .await
@@ -2472,6 +2479,7 @@ pub async fn recover_vault<R: Runtime>(
         *vault = Some(recovered);
         archive
     };
+    crate::keyfile::clear_pending_in_slot(&slot).await;
     crate::idle::arm_backstop(&app);
     net.removed.store(false, Ordering::SeqCst);
     // The new vault is this device's alone: nothing of the old one's
@@ -2746,6 +2754,7 @@ async fn put_copy_away<R: Runtime>(
     net.resetting.store(false, Ordering::SeqCst);
     let archive = result?;
     slot.biometric.disable(&slot.path);
+    crate::keyfile::clear_pending_in_slot(slot).await;
     net.clear_removed();
     update_status(app, slot, |status| {
         *status = SyncStatus {
@@ -2823,6 +2832,7 @@ pub async fn leave_vault<R: Runtime>(
         // The password is the owner's confirmation. It is checked on a
         // second handle on the blocking pool, so a locked vault stays locked
         // if it is wrong and Argon2id does not starve async tasks.
+        let pending_keyfile = crate::keyfile::pending_current_path(&slot).await;
         let vault = slot.vault.clone().lock_owned().await;
         if vault.is_none() {
             return Err(CommandError {
@@ -2833,7 +2843,15 @@ pub async fn leave_vault<R: Runtime>(
         let path = slot.path.clone();
         tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
             let _hold = vault;
-            osm_vault_core::Vault::open(&path)?.unlock(&password)?;
+            let mut opened = osm_vault_core::Vault::open(&path)?;
+            if opened.keyfile_required() {
+                let Some(keyfile_path) = pending_keyfile.as_deref() else {
+                    return Err(osm_vault_core::Error::KeyfileRequired.into());
+                };
+                opened.unlock_with_keyfile(&password, keyfile_path)?;
+            } else {
+                opened.unlock(&password)?;
+            }
             Ok(())
         })
         .await

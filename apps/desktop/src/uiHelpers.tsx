@@ -122,6 +122,9 @@ export function commandMessage(error: unknown, fallback: string): string {
   if (code === "vault_exists" || code === "already_managed") return tStatic("This device already belongs to a vault's devices");
   if (code === "rejected") return `${fallback} · ${(error as { message?: string }).message ?? tStatic("your devices refused it")}`;
   if (code === "invalid_recovery_key") return tStatic("That is not this vault's recovery key");
+  if (code === "keyfile_required") return tStatic("Choose this device's key file to continue");
+  if (code === "invalid_keyfile") return tStatic("That key file could not be used · {reason}", { reason: (error as { message?: string }).message ?? tStatic("it could not be read") });
+  if (code === "keyfile_blocks_biometric") return tStatic("Biometric unlock is unavailable while local keyfile two-factor unlock is enabled");
   if (code === "upgrade_requires_password") return tStatic("Unlock with your password once to upgrade this vault");
   if (code === "network" || code === "timeout") return `${fallback} · ${(error as { message?: string }).message ?? tStatic("network error")}`;
   if (code === "invalid_item") return (error as { message?: string }).message ?? fallback;

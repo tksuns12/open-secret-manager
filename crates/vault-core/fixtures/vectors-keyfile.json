@@ -1,0 +1,19 @@
+{
+  "about": "ADR-0007 Track A (Issue #82) local keyfile 2FA key derivation and wrapping vectors. Bytes are lowercase hexadecimal. Inputs are deterministic counting patterns and protect nothing.",
+  "inputs": {
+    "hkdf_info": "osm-password-keyfile-v1",
+    "keyfile_bytes": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "nonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7",
+    "password_key": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+    "password_salt": "202122232425262728292a2b2c2d2e2f",
+    "root_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+    "vault_id": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+    "wrap_method": "password+keyfile"
+  },
+  "outputs": {
+    "keyfile_sha256": "23e13b22a7d9856498c2fd8b1836451f98b98728369435d827f8e8cd0f44d7f0",
+    "password_keyfile_wrap_aad": "6f736d2d6b65792d777261702d763100101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f70617373776f72642b6b657966696c65",
+    "root_key_wrapped_by_password_and_keyfile": "178cf81fbb46eb02c277594ce2fc950ca1f57643c67cc4cde5310155c536720d339136ac95b78e4c74ea3efc146dd0dd",
+    "wrapping_key": "0013c3db1d8b9e0f446ffa446aca181deb172b76eafb86908ef5261b2dd51016"
+  }
+}
