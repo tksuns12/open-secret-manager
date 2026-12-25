@@ -74,13 +74,14 @@ async fn verify_unlocked_password_slot(
     slot: &VaultSlot,
     password: Zeroizing<String>,
 ) -> Result<(), CommandError> {
+    let pending_keyfile = crate::keyfile::pending_current_path(slot).await;
     let vault = slot.vault.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
         let vault = vault
             .as_ref()
             .filter(|vault| vault.is_unlocked())
             .ok_or_else(locked)?;
-        vault.verify_password(&password)?;
+        vault.verify_credentials(&password, pending_keyfile.as_deref())?;
         Ok(())
     })
     .await
@@ -159,6 +160,7 @@ pub(crate) async fn write_slot(
     path: &Path,
     include_passkeys: bool,
 ) -> Result<ExportedCxf, CommandError> {
+    let pending_keyfile = crate::keyfile::pending_current_path(slot).await;
     let vault = slot.vault.clone().lock_owned().await;
     let path_owned = path.to_path_buf();
     let summary = tokio::task::spawn_blocking(move || -> Result<osm_vault_core::CxfExportSummary, CommandError> {
@@ -167,8 +169,9 @@ pub(crate) async fn write_slot(
             .filter(|vault| vault.is_unlocked())
             .ok_or_else(locked)?;
         vault
-            .export_fido_cxf(
+            .export_fido_cxf_with_keyfile(
                 &current_password,
+                pending_keyfile.as_deref(),
                 &path_owned,
                 CxfExportOptions { include_passkeys },
             )
@@ -189,6 +192,7 @@ pub(crate) async fn write_slot(
         code: "storage",
         message: error.to_string(),
     })??;
+    crate::keyfile::clear_current_in_slot(slot).await;
     Ok(ExportedCxf {
         path: path.to_string_lossy().into_owned(),
         items: summary.items,
@@ -436,6 +440,7 @@ pub(crate) async fn write_kdbx_slot(
             message: "enter a KeePass database password or choose a key file".into(),
         });
     }
+    let pending_keyfile = crate::keyfile::pending_current_path(slot).await;
     let vault = slot.vault.clone().lock_owned().await;
     let path_owned = path.to_path_buf();
     let summary = tokio::task::spawn_blocking(
@@ -445,8 +450,9 @@ pub(crate) async fn write_kdbx_slot(
                 .filter(|vault| vault.is_unlocked())
                 .ok_or_else(locked)?;
             vault
-                .export_kdbx(
+                .export_kdbx_with_keyfile(
                     &current_password,
+                    pending_keyfile.as_deref(),
                     &path_owned,
                     &export_password,
                     keyfile_bytes.as_deref().map(Vec::as_slice),
@@ -470,6 +476,7 @@ pub(crate) async fn write_kdbx_slot(
         code: "storage",
         message: error.to_string(),
     })??;
+    crate::keyfile::clear_current_in_slot(slot).await;
     Ok(ExportedKdbx {
         path: path.to_string_lossy().into_owned(),
         items: summary.items,

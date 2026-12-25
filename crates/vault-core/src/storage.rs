@@ -23,14 +23,15 @@ use crate::{
     },
     backup_v5::{self, BackupV5Reader, StagedAttachmentBlob},
     crypto::{
-        decrypt, derive_password_key, device_authorization, device_key_aad, device_revocation,
-        encrypt, epoch_key_aad, hex_encode, key_wrap_aad, keys_equal, legacy_record_aad,
-        legacy_revision_id, random_array, recipient_key_aad, record_aad, recovery_check,
-        revision_signature_message, row_mark, row_marks, row_seal_aad, row_seal_key,
-        sealed_device_key_aad, verify_device_authorization, verify_device_revocation,
+        decrypt, derive_password_key, derive_password_keyfile_key, device_authorization,
+        device_key_aad, device_revocation, encrypt, epoch_key_aad, hex_encode, key_wrap_aad,
+        keys_equal, legacy_record_aad, legacy_revision_id, random_array, recipient_key_aad,
+        record_aad, recovery_check, revision_signature_message, row_mark, row_marks, row_seal_aad,
+        row_seal_key, sealed_device_key_aad, verify_device_authorization, verify_device_revocation,
         verify_recovery_check, xor_into, KdfConfig, RowSets, SecretKey, DEVICE_ID_LEN, KEY_LEN,
-        NONCE_LEN, PUBLIC_KEY_LEN, SALT_LEN, SIGNATURE_LEN,
+        KEY_WRAP_METHOD_PASSWORD_KEYFILE, NONCE_LEN, PUBLIC_KEY_LEN, SALT_LEN, SIGNATURE_LEN,
     },
+    keyfile::{generate_keyfile as write_generated_keyfile, read_keyfile_digest},
     passkey,
     shared::{
         array, decode, decode_array, encode, is_purged, is_valid_relay_ws_url,
@@ -188,6 +189,19 @@ CREATE TABLE IF NOT EXISTS unconfirmed_recovery (
 ) STRICT;
 "#;
 
+/// ADR-0007 Track A: records optional device-local two-factor unlock mode.
+/// Created only when local keyfile 2FA is active and dropped on removal or
+/// recovery reset, leaving password-only Format 8 vaults byte-for-byte
+/// unchanged.
+const UNLOCK_FACTOR_MODE_KEYFILE_V1: &str = "password_keyfile_v1";
+const UNLOCK_FACTORS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS unlock_factors (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    mode TEXT NOT NULL CHECK(mode IN ('password_keyfile_v1')),
+    updated_at INTEGER NOT NULL CHECK(updated_at >= 0)
+) STRICT;
+"#;
+
 const DEVICES_TRIGGER: &str = r#"
 CREATE TRIGGER devices_no_update BEFORE UPDATE ON devices
 BEGIN SELECT RAISE(ABORT, 'device authorizations are immutable'); END;
@@ -320,6 +334,9 @@ struct Header {
     /// An unlock or a write found rows taken out of the file or changed in
     /// it, and the owner has not confirmed seeing it.
     rows_changed: bool,
+    /// ADR-0007 Track A: whether this device's root key is wrapped under
+    /// password + local keyfile (`unlock_factors.mode = 'password_keyfile_v1'`).
+    keyfile_required: bool,
 }
 
 #[derive(Clone)]
@@ -515,6 +532,7 @@ impl Vault {
             recipient: Some(recipient),
             write_fence: FIRST_EPOCH,
             rows_changed: false,
+            keyfile_required: false,
         };
         insert_header(&connection, &header)?;
         insert_device_authorization(&connection, &root_key, &header, &header.device_record()?)?;
@@ -610,6 +628,16 @@ impl Vault {
     pub fn recovery_enabled(&self) -> bool {
         self.header.recovery.is_some()
     }
+    /// Whether this device requires its local keyfile in addition to the device
+    /// password to unlock (ADR-0007 Track A).
+    pub fn keyfile_required(&self) -> bool {
+        self.header.keyfile_required
+    }
+    /// Generates a fresh 64-byte CSPRNG local keyfile with `0600` permissions
+    /// (`create_new`, refusing existing files or symlinks).
+    pub fn generate_keyfile(path: impl AsRef<Path>) -> Result<()> {
+        write_generated_keyfile(path)
+    }
     /// Lets another device verify the vault's recovery key; see
     /// [`Vault::enable_recovery`]. Public: it reveals nothing about the key.
     pub fn recovery_check(&self) -> Option<[u8; 32]> {
@@ -628,6 +656,9 @@ impl Vault {
     /// unlocked vault's owner to say again that it is them. As slow as an
     /// unlock, on purpose.
     pub fn check_password(&self, password: &str) -> Result<()> {
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
+        }
         let wrapping_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
         self.check_wrapping_key(&wrapping_key)
@@ -635,7 +666,13 @@ impl Vault {
 
     /// Whether `wrapping_key` matches this device's `password_wrapped_key`,
     /// without running Argon2id (for verifying a hardware-sealed biometric key).
+    ///
+    /// ADR-0007 Policy A: refused while local keyfile 2FA is active so a cached
+    /// wrapping key cannot bypass the second factor.
     pub fn check_wrapping_key(&self, wrapping_key: &[u8; KEY_LEN]) -> Result<()> {
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
+        }
         decrypt(
             wrapping_key,
             &self.header.password_nonce,
@@ -649,7 +686,12 @@ impl Vault {
     /// Verifies `password` via Argon2id and returns the 32-byte derived
     /// password-wrapping key (suitable for sealing in hardware biometric
     /// storage without persisting the plaintext password).
+    ///
+    /// ADR-0007 Policy A: refused while local keyfile 2FA is active.
     pub fn derive_wrapping_key(&self, password: &str) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
+        }
         let wrapping_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
         self.check_wrapping_key(&wrapping_key)?;
@@ -660,16 +702,54 @@ impl Vault {
         self.unlock_returning_wrapping_key(password).map(drop)
     }
 
+    /// Unlocks a vault protected by local keyfile 2FA (ADR-0007 Track A) using
+    /// both the device password and the regular, non-symlink local keyfile at
+    /// `keyfile_path`. Refuses vaults without keyfile 2FA enabled.
+    pub fn unlock_with_keyfile(
+        &mut self,
+        password: &str,
+        keyfile_path: impl AsRef<Path>,
+    ) -> Result<()> {
+        if self.is_unlocked() {
+            return Err(Error::AlreadyUnlocked);
+        }
+        if !self.header.keyfile_required {
+            return Err(Error::InvalidCredentials);
+        }
+        let keyfile_digest = read_keyfile_digest(keyfile_path.as_ref())?;
+        let password_key =
+            derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
+        let wrapping_key = derive_password_keyfile_key(
+            &password_key,
+            &keyfile_digest,
+            &self.header.vault_id,
+            &self.header.password_salt,
+        )?;
+        let unwrapped = decrypt(
+            &wrapping_key,
+            &self.header.password_nonce,
+            &key_wrap_aad(&self.header.vault_id, KEY_WRAP_METHOD_PASSWORD_KEYFILE),
+            &self.header.password_wrapped_key,
+        )
+        .map_err(|_| Error::InvalidCredentials)?;
+        self.activate(to_key(&unwrapped)?, Some(&wrapping_key))
+    }
+
     /// Unlocks the vault with `password` (running Argon2id once) and returns
     /// the 32-byte derived password-wrapping key so the caller can seal it in
     /// hardware biometric storage (Android Keystore / iOS Keychain) for fast
     /// subsequent unlocks without keeping the plaintext password on disk.
+    ///
+    /// ADR-0007 Policy A: refused while local keyfile 2FA is active.
     pub fn unlock_returning_wrapping_key(
         &mut self,
         password: &str,
     ) -> Result<Zeroizing<[u8; KEY_LEN]>> {
         if self.is_unlocked() {
             return Err(Error::AlreadyUnlocked);
+        }
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
         }
         let wrapping_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
@@ -691,9 +771,14 @@ impl Vault {
     /// Skips Argon2id while preserving full offline Argon2id protection of
     /// `vault.sqlite3`; changing the device password rotates `password_salt`
     /// and `password_wrapped_key`, cryptographically invalidating prior keys.
+    ///
+    /// ADR-0007 Policy A: refused while local keyfile 2FA is active.
     pub fn unlock_with_wrapping_key(&mut self, wrapping_key: &[u8; KEY_LEN]) -> Result<()> {
         if self.is_unlocked() {
             return Err(Error::AlreadyUnlocked);
+        }
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
         }
         let wrapping_key = Zeroizing::new(*wrapping_key);
         let unwrapped = decrypt(
@@ -1454,6 +1539,9 @@ impl Vault {
     /// [`Error::InvalidCredentials`] if `password` does not match.
     pub fn verify_password(&self, password: &str) -> Result<()> {
         let _ = self.key()?;
+        if self.header.keyfile_required {
+            return Err(Error::KeyfileRequired);
+        }
         let current_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
         decrypt(
@@ -1466,42 +1554,191 @@ impl Vault {
         Ok(())
     }
 
+    /// Verifies `password` together with the active keyfile at `keyfile_path`
+    /// while the vault is unlocked (ADR-0007 Track A).
+    pub fn verify_password_with_keyfile(
+        &self,
+        password: &str,
+        keyfile_path: impl AsRef<Path>,
+    ) -> Result<()> {
+        let _ = self.key()?;
+        if !self.header.keyfile_required {
+            return Err(Error::InvalidCredentials);
+        }
+        let keyfile_digest = read_keyfile_digest(keyfile_path.as_ref())?;
+        self.verify_password_with_keyfile_digest(password, &keyfile_digest)
+    }
+
+    fn verify_password_with_keyfile_digest(
+        &self,
+        password: &str,
+        keyfile_digest: &[u8; 32],
+    ) -> Result<()> {
+        let _ = self.key()?;
+        if !self.header.keyfile_required {
+            return Err(Error::InvalidCredentials);
+        }
+        let password_key =
+            derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
+        let current_key = derive_password_keyfile_key(
+            &password_key,
+            keyfile_digest,
+            &self.header.vault_id,
+            &self.header.password_salt,
+        )?;
+        decrypt(
+            &current_key,
+            &self.header.password_nonce,
+            &key_wrap_aad(&self.header.vault_id, KEY_WRAP_METHOD_PASSWORD_KEYFILE),
+            &self.header.password_wrapped_key,
+        )
+        .map_err(|_| Error::InvalidCredentials)?;
+        Ok(())
+    }
+
+    /// Verifies current device unlock credentials while unlocked: requires
+    /// `keyfile_path` iff keyfile 2FA is active on this vault.
+    pub fn verify_credentials(&self, password: &str, keyfile_path: Option<&Path>) -> Result<()> {
+        if self.header.keyfile_required {
+            let path = keyfile_path.ok_or(Error::KeyfileRequired)?;
+            self.verify_password_with_keyfile(password, path)
+        } else if keyfile_path.is_some() {
+            Err(Error::InvalidCredentials)
+        } else {
+            self.verify_password(password)
+        }
+    }
+
     pub fn change_password(&mut self, current_password: &str, new_password: &str) -> Result<()> {
         self.verify_password(current_password)?;
         let root_key = self.key()?.clone();
-        self.store_password(new_password, &root_key)
+        self.store_password_factor(new_password, None, &root_key)
     }
 
-    /// For a forgotten password: unlocks the vault with the recovery key and
-    /// makes `new_password` the one that unlocks it from now on. The old
-    /// password no longer does. Nothing changes if the recovery key is
-    /// wrong.
+    /// Changes this device's password while preserving local keyfile 2FA when
+    /// active. If keyfile 2FA is enabled, `current_keyfile_path` is required
+    /// and the new password is combined with the same keyfile.
+    pub fn change_password_with_keyfile(
+        &mut self,
+        current_password: &str,
+        current_keyfile_path: Option<&Path>,
+        new_password: &str,
+    ) -> Result<()> {
+        if !self.header.keyfile_required {
+            if current_keyfile_path.is_some() {
+                return Err(Error::InvalidCredentials);
+            }
+            return self.change_password(current_password, new_password);
+        }
+        let path = current_keyfile_path.ok_or(Error::KeyfileRequired)?;
+        let keyfile_digest = read_keyfile_digest(path)?;
+        self.verify_password_with_keyfile_digest(current_password, &keyfile_digest)?;
+        let root_key = self.key()?.clone();
+        self.store_password_factor(new_password, Some(&keyfile_digest), &root_key)
+    }
+
+    /// Enables local keyfile 2FA on this unlocked password-only vault by
+    /// rewrapping this device's root key under `current_password + keyfile`
+    /// (ADR-0007 Track A). Other devices and backups are unaffected.
+    pub fn enable_keyfile(
+        &mut self,
+        current_password: &str,
+        keyfile_path: impl AsRef<Path>,
+    ) -> Result<()> {
+        let _ = self.key()?;
+        if self.header.keyfile_required {
+            return Err(Error::InvalidItem("keyfile 2FA is already enabled".into()));
+        }
+        self.verify_password(current_password)?;
+        let keyfile_digest = read_keyfile_digest(keyfile_path.as_ref())?;
+        let root_key = self.key()?.clone();
+        self.store_password_factor(current_password, Some(&keyfile_digest), &root_key)
+    }
+
+    /// Rotates the active local keyfile on this unlocked keyfile-protected
+    /// vault, rewrapping the root key under `current_password + new_keyfile`.
+    pub fn rotate_keyfile(
+        &mut self,
+        current_password: &str,
+        current_keyfile_path: impl AsRef<Path>,
+        new_keyfile_path: impl AsRef<Path>,
+    ) -> Result<()> {
+        let _ = self.key()?;
+        if !self.header.keyfile_required {
+            return Err(Error::InvalidItem("keyfile 2FA is not enabled".into()));
+        }
+        let current_digest = read_keyfile_digest(current_keyfile_path.as_ref())?;
+        self.verify_password_with_keyfile_digest(current_password, &current_digest)?;
+        let new_digest = read_keyfile_digest(new_keyfile_path.as_ref())?;
+        let root_key = self.key()?.clone();
+        self.store_password_factor(current_password, Some(&new_digest), &root_key)
+    }
+
+    /// Removes local keyfile 2FA from this unlocked vault after verifying
+    /// `current_password` and `current_keyfile_path`, returning to
+    /// password-only Format 8 storage.
+    pub fn remove_keyfile(
+        &mut self,
+        current_password: &str,
+        current_keyfile_path: impl AsRef<Path>,
+    ) -> Result<()> {
+        let _ = self.key()?;
+        if !self.header.keyfile_required {
+            return Err(Error::InvalidItem("keyfile 2FA is not enabled".into()));
+        }
+        let current_digest = read_keyfile_digest(current_keyfile_path.as_ref())?;
+        self.verify_password_with_keyfile_digest(current_password, &current_digest)?;
+        let root_key = self.key()?.clone();
+        self.store_password_factor(current_password, None, &root_key)
+    }
+
+    /// For a forgotten password or lost local keyfile: unlocks the vault with
+    /// the recovery key and makes `new_password` (password-only, clearing any
+    /// lost keyfile factor) the one that unlocks it from now on. The old
+    /// password and keyfile no longer do. Nothing changes if the recovery key
+    /// is wrong.
     pub fn reset_password(&mut self, recovery: &RecoveryKey, new_password: &str) -> Result<()> {
         self.unlock_with_recovery(recovery)?;
         let root_key = self.key()?.clone();
-        if let Err(error) = self.store_password(new_password, &root_key) {
+        if let Err(error) = self.store_password_factor(new_password, None, &root_key) {
             self.lock();
             return Err(error);
         }
         Ok(())
     }
 
-    /// Wraps the root key with a new password, under a fresh salt and the
-    /// current build's default KDF parameters so tampered header parameters
-    /// cannot downgrade password protection across `change_password` or
-    /// `reset_password`.
-    fn store_password(&mut self, new_password: &str, root_key: &[u8; KEY_LEN]) -> Result<()> {
+    /// Wraps the root key with `new_password` (optionally combined with a
+    /// keyfile SHA-256 digest per ADR-0007), under a fresh salt, fresh nonce,
+    /// and the current build's default KDF parameters inside one immediate
+    /// SQLite transaction.
+    fn store_password_factor(
+        &mut self,
+        new_password: &str,
+        keyfile_digest: Option<&[u8; 32]>,
+        root_key: &[u8; KEY_LEN],
+    ) -> Result<()> {
         let salt = random_array::<SALT_LEN>();
         let nonce = random_array::<NONCE_LEN>();
         let kdf = KdfConfig::default();
-        let wrapping_key = derive_password_key(new_password, &salt, kdf)?;
+        let password_key = derive_password_key(new_password, &salt, kdf)?;
+        let (wrapping_key, aad_method) = match keyfile_digest {
+            Some(digest) => (
+                derive_password_keyfile_key(&password_key, digest, &self.header.vault_id, &salt)?,
+                KEY_WRAP_METHOD_PASSWORD_KEYFILE,
+            ),
+            None => (password_key, &b"password"[..]),
+        };
         let wrapped = encrypt(
             &wrapping_key,
             &nonce,
-            &key_wrap_aad(&self.header.vault_id, b"password"),
+            &key_wrap_aad(&self.header.vault_id, aad_method),
             root_key.as_ref(),
         )?;
-        self.connection.execute(
+        let updated_at = i64::try_from(now()).map_err(|_| Error::Crypto)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
             "UPDATE vault_meta SET kdf_memory_kib=?, kdf_iterations=?, kdf_parallelism=?, \
              password_salt=?, password_nonce=?, password_wrapped_key=? WHERE singleton=1",
             params![
@@ -1513,10 +1750,21 @@ impl Vault {
                 wrapped
             ],
         )?;
+        if keyfile_digest.is_some() {
+            transaction.execute_batch(UNLOCK_FACTORS_SCHEMA)?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO unlock_factors(singleton, mode, updated_at) VALUES(1, ?, ?)",
+                params![UNLOCK_FACTOR_MODE_KEYFILE_V1, updated_at],
+            )?;
+        } else {
+            transaction.execute("DROP TABLE IF EXISTS unlock_factors", [])?;
+        }
+        transaction.commit()?;
         self.header.kdf = kdf;
         self.header.password_salt = salt;
         self.header.password_nonce = nonce;
         self.header.password_wrapped_key = wrapped;
+        self.header.keyfile_required = keyfile_digest.is_some();
         Ok(())
     }
 
@@ -3033,7 +3281,23 @@ impl Vault {
         path: impl AsRef<Path>,
         options: crate::CxfExportOptions,
     ) -> Result<crate::CxfExportSummary> {
-        self.verify_password(password)?;
+        self.export_fido_cxf_with_keyfile(password, None, path, options)
+    }
+
+    /// Exports all live (non-deleted) vault items to `path` as unencrypted
+    /// FIDO CXF 1.0 JSON after verifying this device's vault password and,
+    /// when local keyfile 2FA is active, its keyfile.
+    ///
+    /// Written atomically via a private (`0600`) temporary file and never
+    /// overwrites an existing file at `path`.
+    pub fn export_fido_cxf_with_keyfile(
+        &self,
+        password: &str,
+        keyfile_path: Option<&Path>,
+        path: impl AsRef<Path>,
+        options: crate::CxfExportOptions,
+    ) -> Result<crate::CxfExportSummary> {
+        self.verify_credentials(password, keyfile_path)?;
         let path = path.as_ref();
         if path.symlink_metadata().is_ok() {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
@@ -3064,7 +3328,33 @@ impl Vault {
         keyfile: Option<&[u8]>,
         options: &crate::KdbxExportOptions,
     ) -> Result<crate::KdbxExportSummary> {
-        self.verify_password(current_password)?;
+        self.export_kdbx_with_keyfile(
+            current_password,
+            None,
+            path,
+            export_password,
+            keyfile,
+            options,
+        )
+    }
+
+    /// Exports all live (non-deleted) vault items and locally available bounded
+    /// attachments to `path` as an encrypted KeePass `.kdbx` v4.0 database after
+    /// verifying this device's current vault password and, when local keyfile
+    /// 2FA is active, its vault unlock keyfile.
+    ///
+    /// Written atomically via a private (`0600`) temporary file and never
+    /// overwrites an existing file at `path`.
+    pub fn export_kdbx_with_keyfile(
+        &self,
+        current_password: &str,
+        vault_keyfile_path: Option<&Path>,
+        path: impl AsRef<Path>,
+        export_password: &str,
+        keyfile: Option<&[u8]>,
+        options: &crate::KdbxExportOptions,
+    ) -> Result<crate::KdbxExportSummary> {
+        self.verify_credentials(current_password, vault_keyfile_path)?;
         let path = path.as_ref();
         if path.symlink_metadata().is_ok() {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
@@ -3564,6 +3854,7 @@ impl Vault {
             recipient: Some(recipient),
             write_fence,
             rows_changed: false,
+            keyfile_required: false,
         };
         insert_header(&connection, &header)?;
         insert_device_authorization(&connection, &root_key, &header, &header.device_record()?)?;
@@ -4440,6 +4731,7 @@ fn current_tables() -> Result<&'static BTreeMap<String, String>> {
     let connection = Connection::open_in_memory()?;
     create_schema(&connection)?;
     connection.execute_batch(UNCONFIRMED_RECOVERY_SCHEMA)?;
+    connection.execute_batch(UNLOCK_FACTORS_SCHEMA)?;
     let tables = {
         let mut statement =
             connection.prepare("SELECT name, sql FROM sqlite_master WHERE type='table'")?;
@@ -4501,6 +4793,7 @@ fn validate_schema(connection: &Connection, tables: Tables) -> Result<()> {
         "epoch_keys",
         "revoked_devices",
         "unconfirmed_recovery",
+        "unlock_factors",
     ];
     const ALLOWED_AUTOINDEXES: &[(&str, &str)] = &[
         ("sqlite_autoindex_revisions_1", "revisions"),
@@ -4753,6 +5046,7 @@ fn read_header(connection: &Connection) -> Result<Header> {
     if write_fence == 0 || write_fence > MAX_EPOCH {
         return Err(Error::Crypto);
     }
+    let keyfile_required = read_keyfile_required(connection)?;
     Ok(Header {
         format_version: version,
         vault_id: array(&base.0)?,
@@ -4772,7 +5066,30 @@ fn read_header(connection: &Connection) -> Result<Header> {
         recipient: key_wrapper(membership_row.0, membership_row.1)?,
         write_fence,
         rows_changed: rows_changed != 0,
+        keyfile_required,
     })
+}
+
+fn read_keyfile_required(connection: &Connection) -> Result<bool> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='unlock_factors')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(false);
+    }
+    let mut stmt = connection.prepare("SELECT singleton, mode FROM unlock_factors")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match rows.as_slice() {
+        [] => Ok(false),
+        [(1, mode)] if mode == UNLOCK_FACTOR_MODE_KEYFILE_V1 => Ok(true),
+        _ => Err(Error::Crypto),
+    }
 }
 
 fn key_wrapper(nonce: Option<Vec<u8>>, wrapped_key: Option<Vec<u8>>) -> Result<Option<KeyWrapper>> {
@@ -5615,6 +5932,7 @@ impl Vault {
             recipient: Some(recipient),
             write_fence: material.current_epoch,
             rows_changed: false,
+            keyfile_required: false,
         };
         insert_header(&connection, &header)?;
         insert_device_authorization(&connection, &root_key, &header, &header.device_record()?)?;
@@ -6003,6 +6321,7 @@ impl Vault {
             recipient: None,
             write_fence: FIRST_EPOCH,
             rows_changed: false,
+            keyfile_required: false,
         };
         insert_header(&connection, &header)?;
         let record = header.device_record()?;

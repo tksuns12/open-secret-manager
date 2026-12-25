@@ -936,6 +936,55 @@ export function verifySyncVectors(osk1Text, osk2Text) {
   return checks;
 }
 
+export function verifyKeyfileVectors(fx) {
+  let checks = 0;
+  const checkEq = (actual, expected, label) => {
+    assert.equal(actual, expected, `keyfile-2fa mismatch at ${label}`);
+    checks += 1;
+  };
+
+  const inp = fx.inputs;
+  const out = fx.outputs;
+  const vaultId = unhex(inp.vault_id);
+  const rootKey = unhex(inp.root_key);
+  const kdfSalt = unhex(inp.kdf_salt);
+  const argon2Key = unhex(inp.argon2_kdf_key);
+  const nonce = unhex(inp.nonce);
+  const keyfileBytes = unhex(inp.keyfile_bytes);
+
+  checkEq(inp.hkdf_info, "osm-password-keyfile-v1", "inputs.hkdf_info");
+  checkEq(inp.wrap_method, "password+keyfile", "inputs.wrap_method");
+
+  const keyfileDigest = sha256(keyfileBytes);
+  checkEq(hex(keyfileDigest), out.keyfile_sha256, "outputs.keyfile_sha256");
+
+  // RFC 5869 HKDF-SHA256 single-block expansion combining the 32-byte Argon2id
+  // output with the 32-byte keyfile SHA-256 digest:
+  // PRK = HMAC-SHA256(salt = vault_id || kdf_salt, IKM = argon2_kdf_key || keyfile_sha256)
+  // OKM = HMAC-SHA256(PRK, info || 0x01)
+  const hkdfSalt = Buffer.concat([vaultId, kdfSalt]);
+  const ikm = Buffer.concat([argon2Key, keyfileDigest]);
+  const prk = hmacSha256(hkdfSalt, ikm);
+  const wrappingKey = hmacSha256(prk, Buffer.from(inp.hkdf_info, "utf8"), Buffer.from([1]));
+  checkEq(hex(wrappingKey), out.wrapping_key, "outputs.wrapping_key");
+
+  const aad = Buffer.concat([Buffer.from("osm-key-wrap-v1\0"), vaultId, Buffer.from(inp.wrap_method, "utf8")]);
+  checkEq(hex(aad), out.password_keyfile_wrap_aad, "outputs.password_keyfile_wrap_aad");
+
+  const wrapped = xchacha20Poly1305Encrypt(wrappingKey, nonce, aad, rootKey);
+  checkEq(hex(wrapped), out.root_key_wrapped_by_password_and_keyfile, "outputs.root_key_wrapped_by_password_and_keyfile");
+
+  const unwrapped = xchacha20Poly1305Decrypt(wrappingKey, nonce, aad, unhex(out.root_key_wrapped_by_password_and_keyfile));
+  checkEq(hex(unwrapped), hex(rootKey), "outputs.root_key_wrapped_by_password_and_keyfile (decrypt)");
+
+  // Anti-downgrade check: password-only AAD must fail closed.
+  const passwordOnlyAad = Buffer.concat([Buffer.from("osm-key-wrap-v1\0"), vaultId, Buffer.from("password", "utf8")]);
+  assert.throws(() => xchacha20Poly1305Decrypt(wrappingKey, nonce, passwordOnlyAad, unhex(out.root_key_wrapped_by_password_and_keyfile)));
+  checks += 1;
+
+  return checks;
+}
+
 // ----------------------------------------------------------------- entry point
 
 export function loadDefaultFixtures(root = REPO_ROOT) {
@@ -945,6 +994,7 @@ export function loadDefaultFixtures(root = REPO_ROOT) {
     core: readJson("crates/vault-core/fixtures/vectors.json"),
     format8: readJson("crates/vault-core/fixtures/vectors-8.json"),
     attachments: readJson("crates/vault-core/fixtures/vectors-attachments.json"),
+    keyfile: readJson("crates/vault-core/fixtures/vectors-keyfile.json"),
     membership: readJson("crates/vault-membership/fixtures/vectors.json"),
     membershipWithoutVote: readJson("crates/vault-membership/fixtures/without-vote.json"),
     membershipPq: readJson("crates/vault-membership/fixtures/pq.json"),
@@ -959,6 +1009,7 @@ export function verifyAllFixtures(root = REPO_ROOT) {
     "vault-core/vectors.json": verifyCoreVectors(fx.core),
     "vault-core/vectors-8.json": verifyFormat8Vectors(fx.format8),
     "vault-core/vectors-attachments.json": verifyAttachmentVectors(fx.attachments),
+    "vault-core/vectors-keyfile.json": verifyKeyfileVectors(fx.keyfile),
     "vault-membership/{vectors,without-vote,pq}.json": verifyMembershipVectors(
       fx.membership,
       fx.membershipWithoutVote,
@@ -975,5 +1026,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   for (const [suite, count] of Object.entries(summary)) {
     console.log(`OK  ${suite} (${count} assertions)`);
   }
-  console.log(`Independent vector verification passed (${total} assertions across 8 frozen fixture files; zero Rust crates linked).`);
+  console.log(`Independent vector verification passed (${total} assertions across 9 frozen fixture files; zero Rust crates linked).`);
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { bridge as nativeBridge, hasNativeBridge } from "./bridge.native";
 import { cardBrand, cardDigits } from "./card";
-import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, ConflictDiffSummary, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncDiagnosticsReport, TrayStatus, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { AttachmentSummary, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, CardDetail, ConflictDiffSummary, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, KeyfileStatus, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncDiagnosticsReport, TrayStatus, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 export { hasNativeBridge };
 
@@ -50,14 +50,21 @@ let previewRelay: DevicesInfo["relay"] = null;
 let previewLastDiagnosticsSummary: string | null = null;
 /** Whether the preview was unlocked with the password that stands for items that cannot all be read. */
 let previewUnreadable = false;
+/** Preview state for local keyfile two-factor unlock (`?keyfile`, `?keyfile-locked`). */
+let previewKeyfile: KeyfileStatus = {
+  enabled: previewAsks("keyfile") || previewAsks("keyfile-locked"),
+  currentFileName: null,
+  newFileName: null,
+};
 /** Preview state for desktop biometric unlock (`?biometric`, `?biometric-enabled`, `?biometric-invalidated`, `?biometric-cancelled`). */
 let previewBiometric: BiometricUnlockStatus = previewAsks("biometric") || previewAsks("biometric-enabled") || previewAsks("biometric-invalidated") || previewAsks("biometric-cancelled")
   ? {
     available: true,
-    enabled: previewAsks("biometric-enabled") || previewAsks("biometric-invalidated") || previewAsks("biometric-cancelled"),
+    enabled: !previewKeyfile.enabled && (previewAsks("biometric-enabled") || previewAsks("biometric-invalidated") || previewAsks("biometric-cancelled")),
     label: new URLSearchParams(globalThis.location?.search).get("biometric") === "windows" ? "Windows Hello" : "Touch ID",
+    blockedByKeyfile: previewKeyfile.enabled,
   }
-  : { available: false, enabled: false, label: null };
+  : { available: false, enabled: false, label: null, blockedByKeyfile: previewKeyfile.enabled };
 
 let previewEntries: VaultEntry[] = ([
   { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true, tags: ["personal"] },
@@ -346,7 +353,7 @@ let previewSlots: PreviewSlot[] = (() => {
     name: "Personal",
     badgeColor: "cobalt",
     order: 0,
-    status: "unlocked",
+    status: previewAsks("keyfile-locked") ? "locked" : "unlocked",
     entries: previewEntries,
     details: previewDetails,
   };
@@ -396,6 +403,7 @@ function previewSlotSummaries(): VaultSlotSummary[] {
     status: slot.status,
     active: slot.slotId === previewActiveSlotId,
     itemCount: slot.status === "unlocked" ? slot.entries.length : null,
+    keyfileRequired: slot.slotId === "default" ? previewKeyfile.enabled : false,
     sync: { state: "local", devices: 0, pending: 0, replaced: [] },
   }));
 }
@@ -727,6 +735,7 @@ const previewBridge: DesktopBridge = {
     previewPendingSshImport = null;
     previewPendingKdbx = null;
     previewImportChosen = null;
+    previewKeyfile = { ...previewKeyfile, currentFileName: null, newFileName: null };
     for (const slot of previewSlots) {
       if (slot.status === "unlocked") slot.status = "locked";
     }
@@ -743,10 +752,14 @@ const previewBridge: DesktopBridge = {
     // native side refuses: a wrong password, and a file that does not pass
     // the unlock's checks. A third unlocks a vault whose items cannot all be
     // read, as one with a revision changed in its file.
+    if (previewKeyfile.enabled && !previewKeyfile.currentFileName) {
+      throw { code: "keyfile_required", message: "this device's vault requires a local key file" };
+    }
     if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     else if (password === "damaged") throw { code: "vault_error", message: "cryptographic operation failed" };
     else {
       previewUnreadable = password === "unreadable";
+      previewKeyfile = { ...previewKeyfile, currentFileName: null };
       activePreviewSlot().status = "unlocked";
     }
   },
@@ -1119,6 +1132,7 @@ const previewBridge: DesktopBridge = {
     };
   },
   async exportFidoCxf(currentPassword, includePasskeys) {
+    if (previewKeyfile.enabled && !previewKeyfile.currentFileName) throw { code: "keyfile_required", message: "this device's vault requires a local key file" };
     if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     if (currentPassword === "exists") throw { code: "exists", message: "a file of that name is already there" };
     const logins = previewEntries.filter((entry) => entry.kind === "login").length;
@@ -1126,6 +1140,7 @@ const previewBridge: DesktopBridge = {
     const cards = previewEntries.filter((entry) => entry.kind === "card").length;
     const identities = previewEntries.filter((entry) => entry.kind === "identity").length;
     const totalPasskeys = previewEntries.reduce((sum, entry) => sum + (entry.passkeys ?? 0), 0);
+    previewKeyfile = { ...previewKeyfile, currentFileName: null };
     return {
       path: "Open Secret Manager preview.cxf.json",
       items: previewEntries.length,
@@ -1145,6 +1160,7 @@ const previewBridge: DesktopBridge = {
     previewKdbxExportKeyfile = null;
   },
   async exportKdbx(currentPassword, exportPassword, cipher) {
+    if (previewKeyfile.enabled && !previewKeyfile.currentFileName) throw { code: "keyfile_required", message: "this device's vault requires a local key file" };
     if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     if (currentPassword === "exists") throw { code: "exists", message: "a file of that name is already there" };
     if (!exportPassword && !previewKdbxExportKeyfile) {
@@ -1158,6 +1174,7 @@ const previewBridge: DesktopBridge = {
     const skippedPasskeys = previewEntries.reduce((sum, entry) => sum + (entry.passkeys ?? 0), 0);
     const skippedSshKeys = previewEntries.reduce((sum, entry) => sum + (entry.hasSshKey ? 1 : 0), 0);
     previewKdbxExportKeyfile = null;
+    previewKeyfile = { ...previewKeyfile, currentFileName: null };
     return {
       path: `Open Secret Manager preview (${cipher}).kdbx`,
       items: previewEntries.length,
@@ -1246,7 +1263,10 @@ const previewBridge: DesktopBridge = {
   resetPassword: previewOnly,
   /** The preview, whose unlock takes any password, takes any current one, and keeps nothing. */
   async changePassword(currentPassword, newPassword) {
+    if (previewKeyfile.enabled && !previewKeyfile.currentFileName) throw { code: "keyfile_required", message: "this device's vault requires a local key file" };
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     if (newPassword.length < 12) throw Object.assign(new Error("use at least 12 characters for this device password"), { code: "invalid_item" });
+    previewKeyfile = { ...previewKeyfile, currentFileName: null };
     previewBiometric = { ...previewBiometric, enabled: false };
   },
   resetDevice: previewOnly,
@@ -1623,20 +1643,26 @@ const previewBridge: DesktopBridge = {
     return { enabled: true, active: true, error: null };
   },
   async biometricUnlockStatus() {
-    return { ...previewBiometric };
+    return {
+      ...previewBiometric,
+      enabled: previewKeyfile.enabled ? false : previewBiometric.enabled,
+      blockedByKeyfile: previewKeyfile.enabled,
+    };
   },
   async enableBiometricUnlock(password) {
     if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
+    if (previewKeyfile.enabled) throw { code: "keyfile_blocks_biometric", message: "biometric unlock is disabled while local keyfile two-factor unlock is enabled" };
     if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
-    previewBiometric = { ...previewBiometric, enabled: true };
+    previewBiometric = { ...previewBiometric, enabled: true, blockedByKeyfile: false };
     return { ...previewBiometric };
   },
   async disableBiometricUnlock() {
     previewBiometric = { ...previewBiometric, enabled: false };
-    return { ...previewBiometric };
+    return { ...previewBiometric, blockedByKeyfile: previewKeyfile.enabled };
   },
   async unlockWithBiometrics() {
     if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
+    if (previewKeyfile.enabled) throw { code: "keyfile_blocks_biometric", message: "biometric unlock is disabled while local keyfile two-factor unlock is enabled" };
     if (!previewBiometric.enabled) throw { code: "biometric_disabled", message: `${previewBiometric.label ?? "Biometric"} unlock is not enabled for this vault` };
     if (previewAsks("biometric-cancelled")) throw { code: "biometric_cancelled", message: `${previewBiometric.label ?? "Biometric"} was cancelled` };
     if (previewAsks("biometric-invalidated")) {
@@ -1644,6 +1670,51 @@ const previewBridge: DesktopBridge = {
       throw { code: "biometric_invalidated", message: `enrolled biometrics changed · unlock with your vault password to turn ${previewBiometric.label ?? "biometric"} back on` };
     }
     previewUnreadable = false;
+  },
+  async keyfileStatus() {
+    return { ...previewKeyfile };
+  },
+  async chooseVaultKeyfile() {
+    previewKeyfile = { ...previewKeyfile, currentFileName: "vault-usb.key" };
+    return { ...previewKeyfile };
+  },
+  async clearVaultKeyfile() {
+    previewKeyfile = { ...previewKeyfile, currentFileName: null };
+    return { ...previewKeyfile };
+  },
+  async chooseNewVaultKeyfile() {
+    previewKeyfile = { ...previewKeyfile, newFileName: "existing-usb.key" };
+    return { ...previewKeyfile };
+  },
+  async generateVaultKeyfile() {
+    previewKeyfile = { ...previewKeyfile, newFileName: "Open Secret Manager.key" };
+    return { ...previewKeyfile };
+  },
+  async clearNewVaultKeyfile() {
+    previewKeyfile = { ...previewKeyfile, newFileName: null };
+    return { ...previewKeyfile };
+  },
+  async enableVaultKeyfile(currentPassword) {
+    if (!previewKeyfile.newFileName) throw { code: "invalid_keyfile", message: "choose or generate a key file first" };
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    previewKeyfile = { enabled: true, currentFileName: null, newFileName: null };
+    previewBiometric = { ...previewBiometric, enabled: false, blockedByKeyfile: true };
+    return { ...previewKeyfile };
+  },
+  async rotateVaultKeyfile(currentPassword) {
+    if (!previewKeyfile.currentFileName) throw { code: "keyfile_required", message: "choose the current key file first" };
+    if (!previewKeyfile.newFileName) throw { code: "invalid_keyfile", message: "choose or generate a replacement key file first" };
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    previewKeyfile = { enabled: true, currentFileName: null, newFileName: null };
+    previewBiometric = { ...previewBiometric, enabled: false, blockedByKeyfile: true };
+    return { ...previewKeyfile };
+  },
+  async removeVaultKeyfile(currentPassword) {
+    if (!previewKeyfile.currentFileName) throw { code: "keyfile_required", message: "choose the current key file first" };
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    previewKeyfile = { enabled: false, currentFileName: null, newFileName: null };
+    previewBiometric = { ...previewBiometric, enabled: false, blockedByKeyfile: false };
+    return { ...previewKeyfile };
   },
   async appVersion() {
     return "0.3.0";

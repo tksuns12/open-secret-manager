@@ -220,7 +220,9 @@ async function installControlledBridge(page) {
         case "recovery_status":
           return true;
         case "biometric_unlock_status":
-          return { available: true, enabled: true, label: "Touch ID" };
+          return { available: true, enabled: true, label: "Touch ID", blockedByKeyfile: false };
+        case "keyfile_status":
+          return { enabled: false, currentFileName: null, newFileName: null };
         case "settings":
           return {
             autoLockMinutes: 5,

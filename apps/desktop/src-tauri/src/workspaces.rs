@@ -49,6 +49,12 @@ pub(crate) struct VaultSlot {
     /// Optional KeePass keyfile staged in Rust RAM for the next `.kdbx` export;
     /// cleared on lock, vault switch, explicit removal, or after a successful export.
     pub(crate) pending_kdbx_export_keyfile: Mutex<Option<crate::export::PendingKdbxExportKeyfile>>,
+    /// Current local vault keyfile path staged exclusively in Rust RAM for
+    /// unlock, credential re-auth, rotation, or removal (ADR-0007 Track A).
+    pub(crate) pending_keyfile: Mutex<Option<crate::keyfile::PendingVaultKeyfile>>,
+    /// Replacement or newly generated local vault keyfile path staged
+    /// exclusively in Rust RAM for enabling or rotating keyfile 2FA.
+    pub(crate) pending_new_keyfile: Mutex<Option<crate::keyfile::PendingVaultKeyfile>>,
     /// What this computer last saw this slot's vault file hold.
     pub(crate) rows_seen: rows_seen::Checkpoint,
     /// Rate limit and session cache for `password_health` on this slot.
@@ -87,6 +93,8 @@ impl VaultSlot {
             import: Mutex::new(None),
             pending_kdbx: Mutex::new(None),
             pending_kdbx_export_keyfile: Mutex::new(None),
+            pending_keyfile: Mutex::new(None),
+            pending_new_keyfile: Mutex::new(None),
             rows_seen: rows_seen::Checkpoint::new(rows_seen_store),
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
@@ -116,6 +124,8 @@ impl VaultSlot {
             import: Mutex::new(None),
             pending_kdbx: Mutex::new(None),
             pending_kdbx_export_keyfile: Mutex::new(None),
+            pending_keyfile: Mutex::new(None),
+            pending_new_keyfile: Mutex::new(None),
             rows_seen,
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
@@ -151,6 +161,8 @@ impl VaultSlot {
             self.import.lock().await.take();
             self.pending_kdbx.lock().await.take();
             self.pending_kdbx_export_keyfile.lock().await.take();
+            self.pending_keyfile.lock().await.take();
+            self.pending_new_keyfile.lock().await.take();
             unlocked || archive.is_some()
         };
         // Drop `vault`/`archive`/`import` locks before cancelling pairing so we
@@ -160,12 +172,14 @@ impl VaultSlot {
     }
 
     pub(crate) async fn summary(&self, meta: &VaultSlotMeta, active: bool) -> VaultSlotSummary {
-        let (status, item_count) = {
+        let (status, item_count, keyfile_required) = {
             let vault = self.vault.lock().await;
             match vault.as_ref() {
-                None => ("missing", None),
-                Some(v) if v.is_unlocked() => ("unlocked", v.live_item_count().ok()),
-                Some(_) => ("locked", None),
+                None => ("missing", None, false),
+                Some(v) if v.is_unlocked() => {
+                    ("unlocked", v.live_item_count().ok(), v.keyfile_required())
+                }
+                Some(v) => ("locked", None, v.keyfile_required()),
             }
         };
         VaultSlotSummary {
@@ -176,6 +190,7 @@ impl VaultSlot {
             status,
             active,
             item_count,
+            keyfile_required,
             sync: self.network.status_snapshot(),
         }
     }
@@ -277,6 +292,9 @@ pub struct VaultSlotSummary {
     pub active: bool,
     /// Live item count while unlocked; `None` while locked or missing.
     pub item_count: Option<usize>,
+    /// Whether this device's vault requires a local keyfile in addition to the
+    /// master password (ADR-0007 Track A).
+    pub keyfile_required: bool,
     pub sync: network::SyncStatus,
 }
 
@@ -328,6 +346,8 @@ pub async fn select_vault_slot<R: Runtime>(
     };
     if !Arc::ptr_eq(&previous, &selected) {
         previous.pending_kdbx_export_keyfile.lock().await.take();
+        previous.pending_keyfile.lock().await.take();
+        previous.pending_new_keyfile.lock().await.take();
         if let Ok(mut summary) = previous.last_diagnostics_summary.lock() {
             *summary = None;
         }

@@ -509,6 +509,7 @@ pub async fn reset_password<R: Runtime>(
         }
         slot.biometric.disable(&slot.path);
     }
+    crate::keyfile::clear_pending_in_slot(&slot).await;
     crate::idle::arm_backstop(&app);
     // As after any unlock: membership first, then what arrived while locked.
     network::after_unlock_slot(&app, &slot).await;

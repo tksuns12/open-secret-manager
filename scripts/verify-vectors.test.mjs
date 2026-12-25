@@ -17,6 +17,7 @@ import {
   verifyAttachmentVectors,
   verifyCoreVectors,
   verifyFormat8Vectors,
+  verifyKeyfileVectors,
   verifyMembershipVectors,
   verifySyncVectors,
 } from "./verify-vectors.mjs";
@@ -118,6 +119,20 @@ test("rejects single-byte flips in vault-core/vectors-attachments.json", () => {
   const badDigest = clone(base);
   badDigest.empty_blob.ciphertext_sha256 = flipFirstHexByte(badDigest.empty_blob.ciphertext_sha256);
   assert.throws(() => verifyAttachmentVectors(badDigest));
+});
+
+test("rejects single-byte flips in vault-core/vectors-keyfile.json", () => {
+  const base = loadDefaultFixtures(REPO_ROOT).keyfile;
+
+  const badKey = clone(base);
+  badKey.outputs.wrapping_key = flipFirstHexByte(badKey.outputs.wrapping_key);
+  assert.throws(() => verifyKeyfileVectors(badKey));
+
+  const badWrap = clone(base);
+  badWrap.outputs.root_key_wrapped_by_password_and_keyfile = flipLastHexByte(
+    badWrap.outputs.root_key_wrapped_by_password_and_keyfile,
+  );
+  assert.throws(() => verifyKeyfileVectors(badWrap));
 });
 
 test("rejects single-byte flips in vault-membership control-plane vectors", () => {

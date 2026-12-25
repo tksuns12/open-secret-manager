@@ -56,6 +56,9 @@ pub struct BiometricUnlockStatus {
     pub enabled: bool,
     /// Platform-specific display label ("Touch ID", "Face ID", "Windows Hello").
     pub label: Option<&'static str>,
+    /// True when local keyfile 2FA is active on this vault, which blocks
+    /// biometric unlock under Policy A (ADR-0007).
+    pub blocked_by_keyfile: bool,
 }
 
 /// Failure reading or writing the OS keystore entry holding the wrapping key.
@@ -159,18 +162,24 @@ impl BiometricUnlock {
         &self,
         vault_path: &Path,
         vault_ids: Option<([u8; 32], Option<[u8; 16]>)>,
+        keyfile_required: bool,
     ) -> BiometricUnlockStatus {
         let kind = self.auth.kind();
-        let enabled = match (kind, vault_ids) {
-            (Some(_), Some((vault_id, device_id))) => {
-                read_matching_record(vault_path, &vault_id, device_id.as_ref()).is_some()
+        let enabled = if keyfile_required {
+            false
+        } else {
+            match (kind, vault_ids) {
+                (Some(_), Some((vault_id, device_id))) => {
+                    read_matching_record(vault_path, &vault_id, device_id.as_ref()).is_some()
+                }
+                _ => false,
             }
-            _ => false,
         };
         BiometricUnlockStatus {
             available: kind.is_some(),
             enabled,
             label: kind.map(BiometricKind::label),
+            blocked_by_keyfile: keyfile_required,
         }
     }
 
@@ -519,13 +528,26 @@ fn map_outcome_error(outcome: BiometricOutcome, label: &str) -> CommandError {
     }
 }
 
+fn keyfile_blocks_biometric_error() -> CommandError {
+    CommandError {
+        code: "keyfile_blocks_biometric",
+        message: "biometric unlock is disabled while local keyfile two-factor unlock is enabled · unlock with your password and key file".into(),
+    }
+}
+
 #[tauri::command]
 pub async fn biometric_unlock_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<BiometricUnlockStatus, CommandError> {
     let slot = state.active_slot();
-    let ids = vault_ids(&*slot.vault.lock().await);
-    Ok(slot.biometric.status(&slot.path, ids))
+    let (ids, keyfile_required) = {
+        let vault = slot.vault.lock().await;
+        (
+            vault_ids(&vault),
+            vault.as_ref().is_some_and(Vault::keyfile_required),
+        )
+    };
+    Ok(slot.biometric.status(&slot.path, ids, keyfile_required))
 }
 
 /// Enables biometric / Windows Hello vault unlock for the currently unlocked
@@ -546,7 +568,8 @@ pub async fn enable_biometric_unlock(
     };
     let label = kind.label();
 
-    // Verify the vault is unlocked and `password` matches before prompting OS biometrics.
+    // Verify the vault is unlocked, does not use keyfile 2FA (Policy A), and
+    // `password` matches before prompting OS biometrics.
     let (vault_id, device_id) = {
         let vault = slot.vault.clone().lock_owned().await;
         let check_pw = password.clone();
@@ -559,6 +582,9 @@ pub async fn enable_biometric_unlock(
                         code: "locked",
                         message: "vault is locked".into(),
                     })?;
+                if inner.keyfile_required() {
+                    return Err(keyfile_blocks_biometric_error());
+                }
                 inner.check_password(&check_pw)?;
                 Ok((inner.vault_id(), inner.device_id()))
             },
@@ -584,7 +610,8 @@ pub async fn enable_biometric_unlock(
         other => return Err(map_outcome_error(other, label)),
     };
 
-    // Re-check that the same vault is still unlocked before writing anything.
+    // Re-check that the same vault is still unlocked and without keyfile 2FA
+    // before writing anything.
     let vault = slot.vault.lock().await;
     let Some(inner) = vault.as_ref().filter(|vault| vault.is_unlocked()) else {
         return Err(CommandError {
@@ -592,6 +619,10 @@ pub async fn enable_biometric_unlock(
             message: "vault locked before biometric unlock could be enabled".into(),
         });
     };
+    if inner.keyfile_required() {
+        slot.biometric.disable(&slot.path);
+        return Err(keyfile_blocks_biometric_error());
+    }
     if inner.vault_id() != vault_id || inner.device_id() != device_id {
         return Err(CommandError {
             code: "vault_error",
@@ -607,7 +638,7 @@ pub async fn enable_biometric_unlock(
     )?;
     Ok(slot
         .biometric
-        .status(&slot.path, Some((vault_id, device_id))))
+        .status(&slot.path, Some((vault_id, device_id)), false))
 }
 
 /// Disables biometric / Windows Hello vault unlock for this device and removes
@@ -625,8 +656,9 @@ pub async fn disable_biometric_unlock(
         });
     };
     let ids = Some((inner.vault_id(), inner.device_id()));
+    let keyfile_required = inner.keyfile_required();
     slot.biometric.disable(&slot.path);
-    Ok(slot.biometric.status(&slot.path, ids))
+    Ok(slot.biometric.status(&slot.path, ids, keyfile_required))
 }
 
 /// Unlocks the vault using the OS biometric / Windows Hello verifier and the
@@ -653,6 +685,10 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         })?;
         if inner.is_unlocked() {
             return Ok(());
+        }
+        if inner.keyfile_required() {
+            slot.biometric.disable(&slot.path);
+            return Err(keyfile_blocks_biometric_error());
         }
         let vault_id = inner.vault_id();
         let device_id = inner.device_id();
@@ -692,6 +728,10 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         if current.is_unlocked() {
             return Ok(());
         }
+        if current.keyfile_required() {
+            slot.biometric.disable(&slot.path);
+            return Err(keyfile_blocks_biometric_error());
+        }
         if current.vault_id() != vault_id || current.device_id() != device_id {
             slot.biometric.disable(&slot.path);
             return Err(CommandError {
@@ -717,6 +757,10 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         vault = unlock_result.0;
         match unlock_result.1 {
             Ok(()) | Err(osm_vault_core::Error::AlreadyUnlocked) => {}
+            Err(osm_vault_core::Error::KeyfileRequired) => {
+                slot.biometric.disable(&slot.path);
+                return Err(keyfile_blocks_biometric_error());
+            }
             Err(osm_vault_core::Error::InvalidCredentials) => {
                 slot.biometric.disable(&slot.path);
                 return Err(CommandError {
@@ -847,11 +891,12 @@ pub(crate) mod tests {
         let biometric = BiometricUnlock::with_backends(store.clone(), auth);
 
         assert_eq!(
-            biometric.status(&vault_path, Some((vault_id, Some(device_id)))),
+            biometric.status(&vault_path, Some((vault_id, Some(device_id))), false),
             BiometricUnlockStatus {
                 available: true,
                 enabled: false,
                 label: Some("Touch ID"),
+                blocked_by_keyfile: false,
             }
         );
 
@@ -868,7 +913,7 @@ pub(crate) mod tests {
         assert_eq!(store.len(), 1);
         assert!(
             biometric
-                .status(&vault_path, Some((vault_id, Some(device_id))))
+                .status(&vault_path, Some((vault_id, Some(device_id))), false)
                 .enabled
         );
         // Stored file must never hold the plaintext password.
@@ -877,12 +922,12 @@ pub(crate) mod tests {
         // Another vault or another device does not see this record as enabled.
         assert!(
             !biometric
-                .status(&vault_path, Some(([0x99; 32], Some(device_id))))
+                .status(&vault_path, Some(([0x99; 32], Some(device_id))), false)
                 .enabled
         );
         assert!(
             !biometric
-                .status(&vault_path, Some((vault_id, Some([0x88; 16]))))
+                .status(&vault_path, Some((vault_id, Some([0x88; 16]))), false)
                 .enabled
         );
 

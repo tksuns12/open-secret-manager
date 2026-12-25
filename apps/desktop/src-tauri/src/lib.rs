@@ -30,6 +30,9 @@ mod idle;
 mod import;
 #[cfg(test)]
 mod import_tests;
+mod keyfile;
+#[cfg(test)]
+mod keyfile_tests;
 mod keystore;
 mod network;
 #[cfg(test)]
@@ -303,6 +306,8 @@ impl From<osm_vault_core::Error> for CommandError {
             osm_vault_core::Error::RecoveryNotEnabled => "recovery_not_enabled",
             osm_vault_core::Error::UpgradeRequiresPassword => "upgrade_requires_password",
             osm_vault_core::Error::InvalidImport(_) => "invalid_import",
+            osm_vault_core::Error::KeyfileRequired => "keyfile_required",
+            osm_vault_core::Error::InvalidKeyfile(_) => "invalid_keyfile",
             _ => "vault_error",
         };
         Self {
@@ -343,13 +348,18 @@ async fn change_password(
     let new_password = Zeroizing::new(new_password);
     check_new_password(&new_password)?;
     let slot = state.active_slot();
+    let pending_keyfile = keyfile::pending_current_path(&slot).await;
     let mut vault = slot.vault.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
         let vault = vault.as_mut().ok_or_else(|| CommandError {
             code: "vault_missing",
             message: "vault has not been configured".into(),
         })?;
-        vault.change_password(&current_password, &new_password)?;
+        vault.change_password_with_keyfile(
+            &current_password,
+            pending_keyfile.as_deref(),
+            &new_password,
+        )?;
         Ok(())
     })
     .await
@@ -357,6 +367,7 @@ async fn change_password(
         code: "storage",
         message: error.to_string(),
     })??;
+    keyfile::clear_current_in_slot(&slot).await;
     // The stored biometric password was for the old password and must be wiped.
     slot.biometric.disable(&slot.path);
     Ok(())
@@ -2206,6 +2217,7 @@ async fn unlock_vault<R: tauri::Runtime>(
 ) -> Result<(), CommandError> {
     let password = Zeroizing::new(password);
     let slot = state.active_slot();
+    let pending_keyfile = keyfile::pending_current_path(&slot).await;
     {
         let mut vault = slot.vault.clone().lock_owned().await;
         vault = tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
@@ -2214,7 +2226,14 @@ async fn unlock_vault<R: tauri::Runtime>(
                     code: "vault_missing",
                     message: "vault has not been configured".into(),
                 })?;
-                inner.unlock(&password)?;
+                if inner.keyfile_required() {
+                    let Some(keyfile_path) = pending_keyfile.as_deref() else {
+                        return Err(osm_vault_core::Error::KeyfileRequired.into());
+                    };
+                    inner.unlock_with_keyfile(&password, keyfile_path)?;
+                } else {
+                    inner.unlock(&password)?;
+                }
             }
             Ok(vault)
         })
@@ -2229,6 +2248,7 @@ async fn unlock_vault<R: tauri::Runtime>(
             slot.rows_seen.check(vault);
         }
     }
+    keyfile::clear_current_in_slot(&slot).await;
     idle::arm_backstop(&app);
     // The vault is brought in line with committed membership before
     // anything received while locked is verified; then this device catches
@@ -2491,6 +2511,15 @@ pub fn run() {
             copy_field,
             create_vault,
             unlock_vault,
+            keyfile::keyfile_status,
+            keyfile::choose_vault_keyfile,
+            keyfile::clear_vault_keyfile,
+            keyfile::choose_new_vault_keyfile,
+            keyfile::generate_vault_keyfile,
+            keyfile::clear_new_vault_keyfile,
+            keyfile::enable_vault_keyfile,
+            keyfile::rotate_vault_keyfile,
+            keyfile::remove_vault_keyfile,
             biometric::biometric_unlock_status,
             biometric::enable_biometric_unlock,
             biometric::disable_biometric_unlock,

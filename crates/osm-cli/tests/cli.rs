@@ -818,3 +818,136 @@ fn completions_emits_static_scripts_for_bash_zsh_fish_and_rejects_unknown() {
     let bad = run_cli(&["completions", "powershell"], None);
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn keyfile_2fa_unlock_across_cli_commands_and_fail_closed_errors() {
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let kf_path = dir.path().join("device.key");
+    let wrong_kf = dir.path().join("wrong.key");
+    let backup_path = dir.path().join("vault.osmbackup");
+    osm_vault_core::generate_keyfile(&kf_path).unwrap();
+    osm_vault_core::generate_keyfile(&wrong_kf).unwrap();
+
+    let vault_pw = osm_vault_core::generate_password(&osm_vault_core::PasswordPolicy::default())
+        .expect("random vault pw");
+    let (mut vault, _recovery) = Vault::create(&vault_path, &vault_pw).unwrap();
+
+    let mut login = Item::new("Keyfile Service");
+    login.username = "ops@example.test".into();
+    login.password = osm_vault_core::generate_password(&osm_vault_core::PasswordPolicy::default())
+        .expect("random login pw");
+    login.url = "https://ops.example.test".into();
+    vault.put(login).unwrap();
+    vault.export_backup(&backup_path).unwrap();
+    vault.enable_keyfile(&vault_pw, &kf_path).unwrap();
+    vault.lock();
+    drop(vault);
+
+    // 1. Missing --keyfile fails closed with actionable error.
+    let missing = run_cli(
+        &[
+            "list",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--password-stdin",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("--keyfile"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    // 2. Wrong --keyfile fails closed.
+    let wrong = run_cli(
+        &[
+            "list",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--keyfile",
+            wrong_kf.to_str().unwrap(),
+            "--password-stdin",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert_eq!(wrong.status.code(), Some(1));
+
+    // 3. Correct --keyfile works for `list` and `verify-backup --vault`.
+    let listed = run_cli(
+        &[
+            "list",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--keyfile",
+            kf_path.to_str().unwrap(),
+            "--password-stdin",
+            "--json",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert!(
+        listed.status.success(),
+        "list --keyfile failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let items: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["title"], "Keyfile Service");
+
+    let verified = run_cli(
+        &[
+            "verify-backup",
+            backup_path.to_str().unwrap(),
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--keyfile",
+            kf_path.to_str().unwrap(),
+            "--password-stdin",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert!(
+        verified.status.success(),
+        "verify-backup --keyfile failed: {}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("OK"));
+
+    // 4. Rejects --keyfile on a password-only vault.
+    let plain_path = dir.path().join("plain.sqlite3");
+    let (mut plain, _) = Vault::create(&plain_path, &vault_pw).unwrap();
+    plain.lock();
+    drop(plain);
+    let extra = run_cli(
+        &[
+            "list",
+            "--vault",
+            plain_path.to_str().unwrap(),
+            "--keyfile",
+            kf_path.to_str().unwrap(),
+            "--password-stdin",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert_eq!(extra.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&extra.stderr).contains("omit --keyfile"));
+
+    // 5. Rejects duplicate --keyfile (exit 2).
+    let dup = run_cli(
+        &[
+            "list",
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--keyfile",
+            kf_path.to_str().unwrap(),
+            "--keyfile",
+            wrong_kf.to_str().unwrap(),
+            "--password-stdin",
+        ],
+        Some(&format!("{vault_pw}\n")),
+    );
+    assert_eq!(dup.status.code(), Some(2));
+}
