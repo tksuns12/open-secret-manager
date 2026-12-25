@@ -1,11 +1,11 @@
 {
   "about": "ADR-0007 Track A (Issue #82) local keyfile 2FA key derivation and wrapping vectors. Bytes are lowercase hexadecimal. Inputs are deterministic counting patterns and protect nothing.",
   "inputs": {
+    "argon2_kdf_key": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
     "hkdf_info": "osm-password-keyfile-v1",
+    "kdf_salt": "202122232425262728292a2b2c2d2e2f",
     "keyfile_bytes": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
     "nonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7",
-    "password_key": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
-    "password_salt": "202122232425262728292a2b2c2d2e2f",
     "root_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
     "vault_id": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
     "wrap_method": "password+keyfile"

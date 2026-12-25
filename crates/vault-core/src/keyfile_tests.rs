@@ -58,8 +58,8 @@ fn keyfile_vectors() -> Value {
         "inputs": {
             "vault_id": hex(&vault_id),
             "root_key": hex(&root_key),
-            "password_salt": hex(&password_salt),
-            "password_key": hex(&password_key),
+            "kdf_salt": hex(&password_salt),
+            "argon2_kdf_key": hex(&password_key),
             "nonce": hex(&nonce),
             "keyfile_bytes": hex(&keyfile_bytes),
             "hkdf_info": std::str::from_utf8(PASSWORD_KEYFILE_HKDF_INFO).unwrap(),

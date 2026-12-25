@@ -109,13 +109,19 @@ pub(crate) fn derive_password_keyfile_key(
     vault_id: &[u8; 32],
     password_salt: &[u8; SALT_LEN],
 ) -> Result<SecretKey> {
-    let mut ikm = Zeroizing::new([0_u8; KEY_LEN + 32]);
-    ikm[..KEY_LEN].copy_from_slice(password_key);
-    ikm[KEY_LEN..].copy_from_slice(keyfile_digest);
-    let mut salt = [0_u8; 32 + SALT_LEN];
-    salt[..32].copy_from_slice(vault_id);
-    salt[32..].copy_from_slice(password_salt);
-    hkdf_sha256_32(ikm.as_ref(), &salt, PASSWORD_KEYFILE_HKDF_INFO)
+    let ikm = Zeroizing::new(
+        password_key
+            .iter()
+            .chain(keyfile_digest.iter())
+            .copied()
+            .collect::<Vec<u8>>(),
+    );
+    let salt: Vec<u8> = vault_id
+        .iter()
+        .chain(password_salt.iter())
+        .copied()
+        .collect();
+    hkdf_sha256_32(&ikm, &salt, PASSWORD_KEYFILE_HKDF_INFO)
 }
 
 #[cfg(test)]

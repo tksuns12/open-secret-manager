@@ -947,8 +947,8 @@ export function verifyKeyfileVectors(fx) {
   const out = fx.outputs;
   const vaultId = unhex(inp.vault_id);
   const rootKey = unhex(inp.root_key);
-  const passwordSalt = unhex(inp.password_salt);
-  const passwordKey = unhex(inp.password_key);
+  const kdfSalt = unhex(inp.kdf_salt);
+  const argon2Key = unhex(inp.argon2_kdf_key);
   const nonce = unhex(inp.nonce);
   const keyfileBytes = unhex(inp.keyfile_bytes);
 
@@ -958,11 +958,12 @@ export function verifyKeyfileVectors(fx) {
   const keyfileDigest = sha256(keyfileBytes);
   checkEq(hex(keyfileDigest), out.keyfile_sha256, "outputs.keyfile_sha256");
 
-  // RFC 5869 HKDF-SHA256 single-block expansion:
-  // PRK = HMAC-SHA256(salt = vault_id || password_salt, IKM = password_key || keyfile_sha256)
+  // RFC 5869 HKDF-SHA256 single-block expansion combining the 32-byte Argon2id
+  // output with the 32-byte keyfile SHA-256 digest:
+  // PRK = HMAC-SHA256(salt = vault_id || kdf_salt, IKM = argon2_kdf_key || keyfile_sha256)
   // OKM = HMAC-SHA256(PRK, info || 0x01)
-  const hkdfSalt = Buffer.concat([vaultId, passwordSalt]);
-  const ikm = Buffer.concat([passwordKey, keyfileDigest]);
+  const hkdfSalt = Buffer.concat([vaultId, kdfSalt]);
+  const ikm = Buffer.concat([argon2Key, keyfileDigest]);
   const prk = hmacSha256(hkdfSalt, ikm);
   const wrappingKey = hmacSha256(prk, Buffer.from(inp.hkdf_info, "utf8"), Buffer.from([1]));
   checkEq(hex(wrappingKey), out.wrapping_key, "outputs.wrapping_key");
