@@ -295,7 +295,9 @@ mod tests {
     async fn hiding_to_tray_does_not_extend_an_armed_idle_timer() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.sqlite3");
-        Vault::create(&path, "device password").unwrap();
+        let password =
+            osm_vault_core::generate_password(&osm_vault_core::PasswordPolicy::default()).unwrap();
+        Vault::create(&path, &password).unwrap();
         let network =
             network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
         let browser = browser::Browser::open(&path);
@@ -322,7 +324,7 @@ mod tests {
             .await
             .as_mut()
             .unwrap()
-            .unlock("device password")
+            .unlock(&password)
             .unwrap();
 
         // Arm a short remaining countdown, then simulate hiding to tray.

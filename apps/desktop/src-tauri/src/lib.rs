@@ -43,6 +43,8 @@ mod settings;
 mod side_files_tests;
 mod ssh_agent;
 mod tray;
+#[cfg(test)]
+mod tray_tests;
 mod update;
 mod workspaces;
 
