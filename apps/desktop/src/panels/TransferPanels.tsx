@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleAlert, HardDriveDownload, KeyRound, Printer, ShieldCheck } from "lucide-react";
 import { bridge } from "../bridge";
 import { tStatic, useI18n } from "../i18n";
 import type { MessageKey } from "../locales/ko";
 import { commandMessage } from "../uiHelpers";
-import type { ExportedCxf, ImportFormat, ImportSummary, RecoveryKitData, Restored, SavedBackup, VerifiedBackup } from "../types";
+import type { ExportedCxf, ExportedKdbx, ImportFormat, ImportSummary, KdbxExportCipher, RecoveryKitData, Restored, SavedBackup, VerifiedBackup } from "../types";
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
   { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
@@ -160,16 +160,94 @@ export function ImportPanel({ onImported, onNotice }: { onImported: (added: numb
 }
 
 /**
- * Exports all live vault items as unencrypted FIDO CXF 1.0 JSON directly from
- * native code after confirming this device's vault password. No exported secret
+ * Exports all live vault items either as an encrypted KeePass `.kdbx` v4.0
+ * database or as unencrypted FIDO CXF 1.0 JSON directly from native code after
+ * confirming this device's vault password. No exported secret or archive byte
  * ever crosses into the window.
  */
 export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
+  const [kdbxCurrentPassword, setKdbxCurrentPassword] = useState("");
+  const [kdbxPassword, setKdbxPassword] = useState("");
+  const [kdbxPasswordAgain, setKdbxPasswordAgain] = useState("");
+  const [kdbxCipher, setKdbxCipher] = useState<KdbxExportCipher>("chacha20");
+  const [kdbxKeyfile, setKdbxKeyfile] = useState<string | null>(null);
+  const kdbxKeyfileRef = useRef<string | null>(null);
+  const [kdbxError, setKdbxError] = useState<string | null>(null);
+  const [kdbxExporting, setKdbxExporting] = useState(false);
+  const [exportedKdbx, setExportedKdbx] = useState<ExportedKdbx | null>(null);
+
   const [password, setPassword] = useState("");
   const [includePasskeys, setIncludePasskeys] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<ExportedCxf | null>(null);
+
+  useEffect(() => {
+    kdbxKeyfileRef.current = kdbxKeyfile;
+  }, [kdbxKeyfile]);
+
+  useEffect(() => {
+    return () => {
+      if (kdbxKeyfileRef.current) {
+        void bridge.clearKdbxExportKeyfile().catch(() => {});
+      }
+    };
+  }, []);
+
+  async function pickKdbxExportKeyfile() {
+    setKdbxExporting(true);
+    try {
+      const picked = await bridge.chooseKdbxExportKeyfile();
+      if (picked) {
+        setKdbxKeyfile(picked);
+        setKdbxError(null);
+      }
+    } catch (error) {
+      setKdbxError(commandMessage(error, t("That file could not be read")));
+    } finally {
+      setKdbxExporting(false);
+    }
+  }
+
+  async function removeKdbxExportKeyfile() {
+    try {
+      await bridge.clearKdbxExportKeyfile();
+      setKdbxKeyfile(null);
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
+  async function runKdbxExport() {
+    if (!kdbxCurrentPassword || (!kdbxPassword && !kdbxKeyfile) || kdbxExporting) return;
+    if (kdbxPassword !== kdbxPasswordAgain) {
+      setKdbxError(t("The two KeePass passwords differ"));
+      return;
+    }
+    setKdbxError(null);
+    setKdbxExporting(true);
+    try {
+      const result = await bridge.exportKdbx(kdbxCurrentPassword, kdbxPassword, kdbxCipher);
+      if (result) {
+        setKdbxCurrentPassword("");
+        setKdbxPassword("");
+        setKdbxPasswordAgain("");
+        setKdbxKeyfile(null);
+        setExportedKdbx(result);
+      }
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === "invalid_credentials") {
+        onNotice(t("That is not this device's current password · nothing was exported"));
+      } else if (code === "exists") {
+        onNotice(t("A file of that name is already there · an existing file is never replaced, so choose another name"));
+      } else {
+        onNotice(commandMessage(error, t("The vault could not be exported")));
+      }
+    } finally {
+      setKdbxExporting(false);
+    }
+  }
 
   async function runExport() {
     if (!password || exporting) return;
@@ -192,6 +270,23 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
     }
   }
 
+  const kdbxKinds = exportedKdbx ? describeCounts(exportedKdbx) : "";
+  const kdbxExtras: string[] = [];
+  if (exportedKdbx) {
+    if (exportedKdbx.attachments > 0) {
+      kdbxExtras.push(exportedKdbx.attachments === 1 ? t(" · {count} attachment", { count: exportedKdbx.attachments }) : t(" · {count} attachments", { count: exportedKdbx.attachments }));
+    }
+    if (exportedKdbx.skippedPasskeys > 0) {
+      kdbxExtras.push(exportedKdbx.skippedPasskeys === 1 ? t(" · {count} passkey omitted", { count: exportedKdbx.skippedPasskeys }) : t(" · {count} passkeys omitted", { count: exportedKdbx.skippedPasskeys }));
+    }
+    if (exportedKdbx.skippedSshKeys > 0) {
+      kdbxExtras.push(exportedKdbx.skippedSshKeys === 1 ? t(" · {count} SSH key omitted", { count: exportedKdbx.skippedSshKeys }) : t(" · {count} SSH keys omitted", { count: exportedKdbx.skippedSshKeys }));
+    }
+    if (exportedKdbx.skippedAttachments > 0) {
+      kdbxExtras.push(exportedKdbx.skippedAttachments === 1 ? t(" · {count} attachment skipped", { count: exportedKdbx.skippedAttachments }) : t(" · {count} attachments skipped", { count: exportedKdbx.skippedAttachments }));
+    }
+  }
+
   const kinds = exported ? describeCounts(exported) : "";
   const passkeyDetail = exported
     ? exported.passkeys > 0
@@ -201,13 +296,40 @@ export function ExportPanel({ onOpenBackup, onNotice }: { onOpenBackup?: () => v
         : ""
     : "";
 
-  return <div className="entry-form" aria-label={t("Export vault as FIDO CXF")}>
-    <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Unencrypted file")}</strong><span>{t("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete it and empty the trash.")}</span></div></div>
-    <p className="review-hint">{t("Exports all live items (excluding Recently deleted) directly from native storage with owner-only permissions. For an encrypted backup with full history, use Back up instead.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
-    <label className="check-row"><input type="checkbox" checked={includePasskeys} disabled={exporting} onChange={(event) => setIncludePasskeys(event.target.checked)} /> {t("Include passkey private keys")}</label>
-    <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for export")} type="password" placeholder={t("Current device password")} value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void runExport(); }} /></label>
-    {exported && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>{t("Exported as FIDO CXF")}</strong><span>{exported.path}</span><span>{exported.items === 1 ? t("{count} item", { count: exported.items }) : t("{count} items", { count: exported.items })}{kinds ? `: ${kinds}` : ""}{passkeyDetail}</span></div></div>}
-    <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password} onClick={() => void runExport()}>{exporting ? t("Exporting…") : exported ? t("Export another copy") : t("Choose where to export")}</button></div>
+  const kdbxCanSubmit = !kdbxExporting && Boolean(kdbxCurrentPassword) && (Boolean(kdbxPassword) || Boolean(kdbxKeyfile));
+
+  return <div className="device-panel">
+    <section className="storage-card entry-form" data-testid="export-kdbx-card" aria-label={t("Export vault as encrypted KeePass (.kdbx)")}>
+      <h3 className="settings-heading">{t("Encrypted KeePass (.kdbx)")}</h3>
+      <p className="review-hint">{t("Writes an encrypted KDBX 4.0 database (Argon2id + ChaCha20 or AES-256-CBC) directly from native storage with owner-only permissions. Compatible with KeePassXC, KeePassDX, and Strongbox. Exports live items and attachments up to 10 MiB; passkeys and SSH keys are omitted.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
+      <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for KeePass export")} type="password" autoComplete="off" placeholder={t("Current device password")} value={kdbxCurrentPassword} disabled={kdbxExporting} onChange={(event) => setKdbxCurrentPassword(event.target.value)} /></label>
+      <label>{t("New KeePass database password")}<input aria-label={t("New KeePass database password")} type="password" autoComplete="new-password" placeholder={t("Password for the exported .kdbx file")} value={kdbxPassword} disabled={kdbxExporting} onChange={(event) => { setKdbxPassword(event.target.value); if (kdbxError) setKdbxError(null); }} /></label>
+      <label>{t("Confirm KeePass database password")}<input aria-label={t("Confirm KeePass database password")} type="password" autoComplete="new-password" placeholder={t("The KeePass password again")} value={kdbxPasswordAgain} disabled={kdbxExporting} onChange={(event) => { setKdbxPasswordAgain(event.target.value); if (kdbxError) setKdbxError(null); }} onKeyDown={(event) => { if (event.key === "Enter" && kdbxCanSubmit) void runKdbxExport(); }} /></label>
+      <label>{t("Outer cipher")}
+        <select aria-label={t("KeePass outer cipher")} value={kdbxCipher} disabled={kdbxExporting} onChange={(event) => setKdbxCipher(event.target.value as KdbxExportCipher)}>
+          <option value="chacha20">{t("ChaCha20 (recommended)")}</option>
+          <option value="aes256">{t("AES-256-CBC")}</option>
+        </select>
+      </label>
+      <div className="form-actions">
+        <span className="review-hint">{t("Key file (optional)")}: {kdbxKeyfile ? <code>{kdbxKeyfile}</code> : "—"}</span>
+        <button type="button" className="secondary" disabled={kdbxExporting} onClick={() => void pickKdbxExportKeyfile()}>{t("Choose key file…")}</button>
+        {kdbxKeyfile && <button type="button" className="secondary" disabled={kdbxExporting} onClick={() => void removeKdbxExportKeyfile()}>{t("Remove")}</button>}
+      </div>
+      {kdbxError && <p className="field-hint" role="alert">{kdbxError}</p>}
+      {exportedKdbx && <div className="conflict-banner saved-banner" data-testid="export-kdbx-banner"><ShieldCheck size={16} /><div><strong>{t("Exported as encrypted KeePass (.kdbx)")}</strong><span>{exportedKdbx.path}</span><span>{exportedKdbx.items === 1 ? t("{count} item", { count: exportedKdbx.items }) : t("{count} items", { count: exportedKdbx.items })}{kdbxKinds ? `: ${kdbxKinds}` : ""}{kdbxExtras.join("")}</span></div></div>}
+      <div className="form-actions"><button type="button" className="generate-button" disabled={!kdbxCanSubmit} onClick={() => void runKdbxExport()}>{kdbxExporting ? t("Exporting…") : exportedKdbx ? t("Export another .kdbx") : t("Export encrypted .kdbx")}</button></div>
+    </section>
+
+    <section className="storage-card entry-form" aria-label={t("Export vault as FIDO CXF")}>
+      <h3 className="settings-heading">{t("FIDO CXF (unencrypted JSON)")}</h3>
+      <div className="conflict-banner"><CircleAlert size={16} /><div><strong>{t("Unencrypted file")}</strong><span>{t("FIDO CXF JSON stores passwords, one-time codes, card numbers, government IDs, custom fields, and passkey private keys without encryption. Move it directly to the other app, then delete it and empty the trash.")}</span></div></div>
+      <p className="review-hint">{t("Exports all live items (excluding Recently deleted) directly from native storage with owner-only permissions. For an encrypted backup with full history, use Back up instead.")}{onOpenBackup && <> <button type="button" className="link-button" onClick={onOpenBackup}>{t("Open Back up")}</button></>}</p>
+      <label className="check-row"><input type="checkbox" checked={includePasskeys} disabled={exporting} onChange={(event) => setIncludePasskeys(event.target.checked)} /> {t("Include passkey private keys")}</label>
+      <label>{t("Confirm this device's password")}<input aria-label={t("Current device password for export")} type="password" placeholder={t("Current device password")} value={password} disabled={exporting} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void runExport(); }} /></label>
+      {exported && <div className="conflict-banner saved-banner"><ShieldCheck size={16} /><div><strong>{t("Exported as FIDO CXF")}</strong><span>{exported.path}</span><span>{exported.items === 1 ? t("{count} item", { count: exported.items }) : t("{count} items", { count: exported.items })}{kinds ? `: ${kinds}` : ""}{passkeyDetail}</span></div></div>}
+      <div className="form-actions"><button type="button" className="generate-button" disabled={exporting || !password} onClick={() => void runExport()}>{exporting ? t("Exporting…") : exported ? t("Export another copy") : t("Choose where to export")}</button></div>
+    </section>
   </div>;
 }
 

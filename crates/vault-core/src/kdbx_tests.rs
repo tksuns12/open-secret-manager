@@ -19,8 +19,9 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::{
-    is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, totp_code, ItemKind,
-    KdbxLimits,
+    card, export_kdbx, identity, is_kdbx_bytes, preview_kdbx_import,
+    preview_kdbx_import_with_limits, totp_code, Item, ItemKind, KdbxCipher, KdbxExportAttachment,
+    KdbxExportOptions, KdbxLimits, SshKey, SshKeyAlgorithm,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1070,6 +1071,379 @@ fn kdbx4_import_maps_kp2a_and_additional_urls_to_extra_urls() {
         Some("Security")
     );
     assert!(!item.custom_fields.contains_key("KP2A_URL_1"));
+}
+
+fn fast_export_options(cipher: KdbxCipher) -> KdbxExportOptions {
+    KdbxExportOptions {
+        cipher,
+        argon2_memory_bytes: 64 * 1024,
+        argon2_iterations: 2,
+        argon2_parallelism: 1,
+        database_name: "OSM Export <Test> & Co".into(),
+        exported_at: 1_750_000_000,
+    }
+}
+
+fn random_test_secret(prefix: &str) -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("system RNG");
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}-{hex}")
+}
+
+#[test]
+fn kdbx4_export_round_trips_all_item_kinds_chacha20_and_aes256_cbc() {
+    let mut login = Item::new("Prod & <API> \"Main\"\x00\x07");
+    login.username = "ops@example.com".into();
+    login.password = random_test_secret("pw-<&>'\"");
+    login.url = "https://api.example.com".into();
+    login.extra_urls = vec![
+        "https://auth.example.com".into(),
+        "https://eu.example.com".into(),
+    ];
+    login.notes = "Line 1\nLine 2\t<tag>\x01".into();
+    login.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
+    login.tags = vec!["Work/Infra".into(), "Critical".into()];
+    login
+        .custom_fields
+        .insert("Region".into(), "ap-northeast-2".into());
+    login
+        .custom_fields
+        .insert("Password".into(), "secondary-pin-9999".into());
+    let reg = crate::passkey::Registering::from_parts(
+        "api.example.com".into(),
+        b"user-handle-kdbx".to_vec(),
+        "ops@example.com",
+        &[],
+        Vec::new(),
+        crate::passkey::UserVerification::Preferred,
+    )
+    .unwrap();
+    login
+        .passkeys
+        .push(reg.create(true, 1_750_000_000).unwrap().passkey);
+    login.ssh_key =
+        Some(SshKey::generate(SshKeyAlgorithm::Ed25519, "ops@host", 1_750_000_000).unwrap());
+
+    let mut note = Item::new("Recovery Note");
+    note.kind = ItemKind::SecureNote;
+    note.notes = "Keep offline & verify".into();
+    note.tags = vec!["Personal".into()];
+    note.custom_fields
+        .insert("Safe Code".into(), "44-22-11".into());
+
+    let mut card_item = Item::new("Corporate Card");
+    card_item.kind = ItemKind::Card;
+    card_item
+        .custom_fields
+        .insert(card::CARDHOLDER.into(), "Ada Lovelace".into());
+    card_item
+        .custom_fields
+        .insert(card::NUMBER.into(), "4111111111114242".into());
+    card_item
+        .custom_fields
+        .insert(card::EXPIRY_MONTH.into(), "08".into());
+    card_item
+        .custom_fields
+        .insert(card::EXPIRY_YEAR.into(), "2029".into());
+    card_item
+        .custom_fields
+        .insert(card::SECURITY_CODE.into(), "987".into());
+    card_item
+        .custom_fields
+        .insert(card::BRAND.into(), "Visa".into());
+
+    let mut id_item = Item::new("Primary ID");
+    id_item.kind = ItemKind::Identity;
+    id_item
+        .custom_fields
+        .insert(identity::TITLE.into(), "Dr.".into());
+    id_item
+        .custom_fields
+        .insert(identity::FIRST_NAME.into(), "Ada".into());
+    id_item
+        .custom_fields
+        .insert(identity::LAST_NAME.into(), "Lovelace".into());
+    id_item
+        .custom_fields
+        .insert(identity::EMAIL.into(), "ada@example.org".into());
+    id_item
+        .custom_fields
+        .insert(identity::SSN.into(), "123-45-6789".into());
+
+    let items = vec![
+        login.clone(),
+        note.clone(),
+        card_item.clone(),
+        id_item.clone(),
+    ];
+    let oversized = vec![0xABu8; 10 * 1024 * 1024 + 1];
+    let attachments = vec![
+        KdbxExportAttachment {
+            item_index: 0,
+            filename: "backup-codes.txt".into(),
+            data: zeroize::Zeroizing::new(b"code-1\ncode-2\n".to_vec()),
+        },
+        KdbxExportAttachment {
+            item_index: 0,
+            filename: "too-big.bin".into(),
+            data: zeroize::Zeroizing::new(oversized),
+        },
+    ];
+
+    let export_pw = random_test_secret("kdbx-export");
+    // Empty password without keyfile is rejected fail-closed.
+    assert!(export_kdbx(
+        &items,
+        &attachments,
+        "",
+        None,
+        &fast_export_options(KdbxCipher::ChaCha20)
+    )
+    .is_err());
+
+    for cipher in [KdbxCipher::ChaCha20, KdbxCipher::Aes256Cbc] {
+        let (bytes, summary) = export_kdbx(
+            &items,
+            &attachments,
+            &export_pw,
+            None,
+            &fast_export_options(cipher),
+        )
+        .unwrap();
+        assert!(is_kdbx_bytes(&bytes));
+        assert_eq!(summary.items, 4);
+        assert_eq!(summary.logins, 1);
+        assert_eq!(summary.notes, 1);
+        assert_eq!(summary.cards, 1);
+        assert_eq!(summary.identities, 1);
+        assert_eq!(summary.attachments, 1);
+        assert_eq!(summary.skipped_attachments, 1);
+        assert_eq!(summary.skipped_passkeys, 1);
+        assert_eq!(summary.skipped_ssh_keys, 1);
+
+        // Wrong password fails without echoing password; tampered byte fails closed.
+        let wrong_pw = random_test_secret("wrong");
+        let err = preview_kdbx_import(&bytes, &wrong_pw, None).unwrap_err();
+        assert!(!err.to_string().contains(&wrong_pw));
+        let mut tampered = bytes.to_vec();
+        let idx = tampered.len() - 40;
+        tampered[idx] ^= 0x01;
+        assert!(preview_kdbx_import(&tampered, &export_pw, None).is_err());
+
+        // Lossless round-trip through preview_kdbx_import.
+        let preview = preview_kdbx_import(&bytes, &export_pw, None).unwrap();
+        assert!(preview.warnings().is_empty(), "{:?}", preview.warnings());
+        assert_eq!(preview.valid_count(), 4);
+        assert_eq!(preview.attachment_count(), 1);
+
+        let rt_login = &preview.items()[0];
+        assert_eq!(rt_login.kind, ItemKind::Login);
+        assert_eq!(rt_login.title, "Prod & <API> \"Main\"");
+        assert_eq!(rt_login.username, login.username);
+        assert_eq!(rt_login.password, login.password);
+        assert_eq!(rt_login.url, login.url);
+        assert_eq!(rt_login.extra_urls, login.extra_urls);
+        assert_eq!(rt_login.notes, "Line 1\nLine 2\t<tag>");
+        assert_eq!(rt_login.tags, vec!["Work/Infra", "Critical"]);
+        assert_eq!(
+            rt_login.custom_fields.get("Region").map(String::as_str),
+            Some("ap-northeast-2")
+        );
+        assert_eq!(
+            rt_login
+                .custom_fields
+                .get("Custom: Password")
+                .map(String::as_str),
+            Some("secondary-pin-9999")
+        );
+        assert_eq!(
+            totp_code(rt_login.totp_secret.as_deref().unwrap(), 59).unwrap(),
+            totp_code("JBSWY3DPEHPK3PXP", 59).unwrap()
+        );
+        assert_eq!(preview.attachments[0].item_index, 0);
+        assert_eq!(preview.attachments[0].filename, "backup-codes.txt");
+        assert_eq!(preview.attachments[0].data.as_slice(), b"code-1\ncode-2\n");
+
+        let rt_note = &preview.items()[1];
+        assert_eq!(rt_note.kind, ItemKind::SecureNote);
+        assert_eq!(rt_note.title, "Recovery Note");
+        assert_eq!(rt_note.notes, "Keep offline & verify");
+        assert_eq!(rt_note.tags, vec!["Personal"]);
+        assert_eq!(
+            rt_note.custom_fields.get("Safe Code").map(String::as_str),
+            Some("44-22-11")
+        );
+
+        let rt_card = &preview.items()[2];
+        assert_eq!(rt_card.kind, ItemKind::Card);
+        assert_eq!(
+            rt_card.custom_fields.get(card::NUMBER).map(String::as_str),
+            Some("4111111111114242")
+        );
+        assert_eq!(
+            rt_card
+                .custom_fields
+                .get(card::SECURITY_CODE)
+                .map(String::as_str),
+            Some("987")
+        );
+
+        let rt_id = &preview.items()[3];
+        assert_eq!(rt_id.kind, ItemKind::Identity);
+        assert_eq!(
+            rt_id.custom_fields.get(identity::TITLE).map(String::as_str),
+            Some("Dr.")
+        );
+        assert_eq!(
+            rt_id.custom_fields.get(identity::SSN).map(String::as_str),
+            Some("123-45-6789")
+        );
+    }
+}
+
+#[test]
+fn kdbx4_export_supports_xml_v2_and_raw_keyfiles() {
+    let mut login = Item::new("Treasury");
+    login.username = "admin".into();
+    login.password = random_test_secret("treasury");
+    let items = vec![login.clone()];
+
+    // 1) Password + XML v2.0 keyfile
+    let keyx_bytes = std::fs::read(fixture_path("sample.keyx")).unwrap();
+    let export_pw = random_test_secret("kf-pass");
+    let (bytes, _) = export_kdbx(
+        &items,
+        &[],
+        &export_pw,
+        Some(&keyx_bytes),
+        &fast_export_options(KdbxCipher::ChaCha20),
+    )
+    .unwrap();
+    assert!(preview_kdbx_import(&bytes, &export_pw, None).is_err());
+    let preview = preview_kdbx_import(&bytes, &export_pw, Some(&keyx_bytes)).unwrap();
+    assert_eq!(preview.items()[0].password, login.password);
+
+    // 2) Keyfile-only (empty password) with 32-byte raw keyfile
+    let raw_key = [0x4Du8; 32];
+    let (kf_only, _) = export_kdbx(
+        &items,
+        &[],
+        "",
+        Some(&raw_key),
+        &fast_export_options(KdbxCipher::Aes256Cbc),
+    )
+    .unwrap();
+    assert!(preview_kdbx_import(&kf_only, "", None).is_err());
+    let preview2 = preview_kdbx_import(&kf_only, "", Some(&raw_key)).unwrap();
+    assert_eq!(preview2.items()[0].password, login.password);
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn vault_export_kdbx_writes_private_file_excludes_trash_and_counts_missing_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault_pw = random_test_secret("vault-master");
+    let export_pw = random_test_secret("kdbx-out");
+    let (mut vault, _) = crate::Vault::create(dir.path().join("vault.sqlite3"), &vault_pw).unwrap();
+
+    let mut live = Item::new("GitHub");
+    live.username = "octocat".into();
+    live.password = random_test_secret("gh");
+    live.url = "https://github.com".into();
+    live.extra_urls = vec!["https://gist.github.com".into()];
+    let live_rev = vault.put(live).unwrap();
+
+    // Attach two encrypted files, then delete the second blob from disk to simulate a missing blob.
+    let kept_att = vault
+        .attach_bytes(
+            &live_rev.item_id,
+            &live_rev.revision,
+            "notes.txt",
+            Some("text/plain"),
+            b"hello-kdbx",
+        )
+        .unwrap();
+    let missing_att = vault
+        .attach_bytes(
+            &live_rev.item_id,
+            &kept_att.1.revision,
+            "missing.bin",
+            None,
+            b"will-be-removed",
+        )
+        .unwrap();
+    let blob_dir = crate::attachments_dir_for(&dir.path().join("vault.sqlite3"));
+    let missing_blob_path = blob_dir.join(format!("{}.osmblob", missing_att.0.id));
+    std::fs::remove_file(&missing_blob_path).unwrap();
+
+    let mut trashed = Item::new("Deleted Account");
+    trashed.username = "gone".into();
+    trashed.password = random_test_secret("gone");
+    let trashed_rev = vault.put(trashed).unwrap();
+    vault
+        .delete(&trashed_rev.item_id, &trashed_rev.revision)
+        .unwrap();
+
+    let out_path = dir.path().join("exported.kdbx");
+    let opts = fast_export_options(KdbxCipher::ChaCha20);
+
+    // Wrong current password refuses without creating a file.
+    assert!(vault
+        .export_kdbx("wrong-current-password", &out_path, &export_pw, None, &opts)
+        .is_err());
+    assert!(!out_path.exists());
+
+    // Valid export creates 0600 file, omits trashed item, includes intact attachment, counts missing blob.
+    let summary = vault
+        .export_kdbx(&vault_pw, &out_path, &export_pw, None, &opts)
+        .unwrap();
+    assert_eq!(summary.items, 1);
+    assert_eq!(summary.logins, 1);
+    assert_eq!(summary.attachments, 1);
+    assert_eq!(summary.skipped_attachments, 1);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Existing file is never overwritten.
+    let original = std::fs::read(&out_path).unwrap();
+    let exists_err = vault
+        .export_kdbx(&vault_pw, &out_path, &export_pw, None, &opts)
+        .unwrap_err();
+    assert!(matches!(
+        exists_err,
+        crate::Error::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert_eq!(std::fs::read(&out_path).unwrap(), original);
+
+    // Round-trip exported file back through preview_kdbx_import.
+    let preview = preview_kdbx_import(&original, &export_pw, None).unwrap();
+    assert_eq!(preview.valid_count(), 1);
+    assert_eq!(preview.items()[0].title, "GitHub");
+    assert_eq!(
+        preview.items()[0].extra_urls,
+        vec!["https://gist.github.com"]
+    );
+    assert_eq!(preview.attachment_count(), 1);
+    assert_eq!(preview.attachments[0].filename, "notes.txt");
+    assert_eq!(preview.attachments[0].data.as_slice(), b"hello-kdbx");
+
+    // Locked vault refuses.
+    vault.lock();
+    assert!(vault
+        .export_kdbx(
+            &vault_pw,
+            dir.path().join("locked.kdbx"),
+            &export_pw,
+            None,
+            &opts
+        )
+        .is_err());
 }
 
 /// Regenerates the deterministic KDBX fixtures on disk when run explicitly with

@@ -190,6 +190,7 @@ const previewImport: ImportSummary = { file: "sample-export.csv", items: 2, logi
 const previewKdbxSummary: ImportSummary = { file: "sample-vault.kdbx", items: 3, logins: 2, notes: 1, cards: 0, identities: 0, attachments: 1, encryptedSource: true, already: 0, warnings: [] };
 let previewImportChosen: "plain" | "kdbx" | null = null;
 let previewPendingKdbx: { file: string; keyfile: string | null } | null = null;
+let previewKdbxExportKeyfile: string | null = null;
 let previewSettings: Settings = {
   autoLockMinutes: 5,
   copyTotpOnFill: true,
@@ -972,6 +973,40 @@ const previewBridge: DesktopBridge = {
       identities,
       passkeys: includePasskeys ? totalPasskeys : 0,
       skippedPasskeys: includePasskeys ? 0 : totalPasskeys,
+    };
+  },
+  async chooseKdbxExportKeyfile() {
+    previewKdbxExportKeyfile = "export.keyx";
+    return previewKdbxExportKeyfile;
+  },
+  async clearKdbxExportKeyfile() {
+    previewKdbxExportKeyfile = null;
+  },
+  async exportKdbx(currentPassword, exportPassword, cipher) {
+    if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    if (currentPassword === "exists") throw { code: "exists", message: "a file of that name is already there" };
+    if (!exportPassword && !previewKdbxExportKeyfile) {
+      throw { code: "invalid_item", message: "enter a KeePass database password or choose a key file" };
+    }
+    const logins = previewEntries.filter((entry) => entry.kind === "login").length;
+    const notes = previewEntries.filter((entry) => entry.kind === "secure_note").length;
+    const cards = previewEntries.filter((entry) => entry.kind === "card").length;
+    const identities = previewEntries.filter((entry) => entry.kind === "identity").length;
+    const attachments = previewEntries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0);
+    const skippedPasskeys = previewEntries.reduce((sum, entry) => sum + (entry.passkeys ?? 0), 0);
+    const skippedSshKeys = previewEntries.reduce((sum, entry) => sum + (entry.hasSshKey ? 1 : 0), 0);
+    previewKdbxExportKeyfile = null;
+    return {
+      path: `Open Secret Manager preview (${cipher}).kdbx`,
+      items: previewEntries.length,
+      logins,
+      notes,
+      cards,
+      identities,
+      attachments,
+      skippedAttachments: 0,
+      skippedPasskeys,
+      skippedSshKeys,
     };
   },
   /** The preview's last backup was 45 days ago with `?backup-due`, there is none with `?no-backup`, and it is recent otherwise. */

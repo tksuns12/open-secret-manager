@@ -37,11 +37,14 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     attachment::{sanitize_filename, MAX_ATTACHMENTS_PER_ITEM, MAX_ATTACHMENT_BYTES},
+    card,
     crypto::{new_uuid_v4, random_array},
+    identity,
     kdbx_xml::{parse_xml, XmlNode},
     model::StagedImportAttachment,
-    normalize_extra_urls, normalize_tags, validate_totp_input, Error, ImportPreview, ImportWarning,
-    Item, ItemKind, Result,
+    normalize_extra_urls, normalize_tags,
+    util::{parse_totp, TotpAlgorithm},
+    validate_totp_input, Error, ImportPreview, ImportWarning, Item, ItemKind, Result,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1916,8 +1919,29 @@ fn walk_entry(
         )));
     }
 
+    let icon_id = entry
+        .child_text("IconID")
+        .and_then(|s| s.trim().parse::<u32>().ok());
     let kind = if has_login_fields {
         ItemKind::Login
+    } else if icon_id == Some(66)
+        && custom_fields
+            .keys()
+            .any(|k| card::CARD_FIELDS.contains(&k.as_str()))
+    {
+        ItemKind::Card
+    } else if icon_id == Some(43)
+        && (custom_fields
+            .keys()
+            .any(|k| identity::IDENTITY_FIELDS.contains(&k.as_str()))
+            || custom_fields.contains_key("Custom: Title"))
+    {
+        if let Some(prefix) = custom_fields.remove("Custom: Title") {
+            custom_fields
+                .entry(identity::TITLE.to_owned())
+                .or_insert(prefix);
+        }
+        ItemKind::Identity
     } else {
         ItemKind::SecureNote
     };
@@ -2165,4 +2189,648 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
         out.push(u8::from_str_radix(pair_str, 16).ok()?);
     }
     Some(out)
+}
+
+// -----------------------------------------------------------------------------
+// Encrypted KeePass .kdbx v4.0 export (Issue #83)
+// -----------------------------------------------------------------------------
+
+/// Outer payload cipher for exported KDBX 4.0 databases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KdbxCipher {
+    #[default]
+    ChaCha20,
+    Aes256Cbc,
+}
+
+/// Configuration for [`export_kdbx`].
+#[derive(Clone, Debug)]
+pub struct KdbxExportOptions {
+    pub cipher: KdbxCipher,
+    pub database_name: String,
+    pub argon2_memory_bytes: u64,
+    pub argon2_iterations: u64,
+    pub argon2_parallelism: u32,
+    pub exported_at: u64,
+}
+
+impl Default for KdbxExportOptions {
+    fn default() -> Self {
+        Self {
+            cipher: KdbxCipher::ChaCha20,
+            database_name: "Open Secret Manager".into(),
+            // 64 MiB / 3 iterations / 2 lanes: matches strong interactive KDBX 4 defaults.
+            argon2_memory_bytes: 64 * 1024 * 1024,
+            argon2_iterations: 3,
+            argon2_parallelism: 2,
+            exported_at: 0,
+        }
+    }
+}
+
+/// A decrypted attachment staged in memory for inclusion in a KDBX 4.0 export.
+pub struct KdbxExportAttachment {
+    pub item_index: usize,
+    pub filename: String,
+    pub data: Zeroizing<Vec<u8>>,
+}
+
+/// Non-secret summary returned after exporting a KDBX 4.0 archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KdbxExportSummary {
+    pub items: usize,
+    pub logins: usize,
+    pub notes: usize,
+    pub cards: usize,
+    pub identities: usize,
+    pub attachments: usize,
+    pub skipped_passkeys: usize,
+    pub skipped_ssh_keys: usize,
+    pub skipped_attachments: usize,
+}
+
+const MIN_EXPORT_ARGON2_MEMORY_BYTES: u64 = 64 * 1024;
+const MAX_EXPORT_ARGON2_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+const KDBX4_HMAC_BLOCK_SIZE: usize = 1024 * 1024;
+/// Seconds between 0001-01-01T00:00:00Z (.NET epoch used by KDBX 4) and 1970-01-01T00:00:00Z.
+const KDBX4_EPOCH_OFFSET_SECS: i64 = 62_135_596_800;
+
+/// Serializes and encrypts `items` (and optional bounded `attachments`) into a
+/// valid KeePass KDBX 4.0 database (`Argon2id`, ChaCha20 or AES-256-CBC outer
+/// cipher, ChaCha20 inner protected stream cipher, Gzip XML payload, and
+/// `HmacBlockStream`).
+pub fn export_kdbx(
+    items: &[Item],
+    attachments: &[KdbxExportAttachment],
+    password: &str,
+    keyfile: Option<&[u8]>,
+    options: &KdbxExportOptions,
+) -> Result<(Zeroizing<Vec<u8>>, KdbxExportSummary)> {
+    if password.is_empty() && keyfile.is_none() {
+        return Err(Error::InvalidItem(
+            "enter a password or choose a key file for the KeePass export".into(),
+        ));
+    }
+    if let Some(kf) = keyfile {
+        if kf.is_empty() {
+            return Err(Error::InvalidItem("the chosen key file is empty".into()));
+        }
+        if kf.len() > MAX_KEYFILE_BYTES {
+            return Err(Error::InvalidItem(
+                "key file exceeds the 1 MiB limit".into(),
+            ));
+        }
+    }
+    if options.argon2_memory_bytes < MIN_EXPORT_ARGON2_MEMORY_BYTES
+        || options.argon2_memory_bytes > MAX_EXPORT_ARGON2_MEMORY_BYTES
+        || !options.argon2_memory_bytes.is_multiple_of(1024)
+    {
+        return Err(Error::InvalidItem(
+            "invalid KDBX Argon2id memory parameter".into(),
+        ));
+    }
+    if options.argon2_iterations == 0 || options.argon2_iterations > 100 {
+        return Err(Error::InvalidItem(
+            "invalid KDBX Argon2id iterations parameter".into(),
+        ));
+    }
+    if options.argon2_parallelism == 0 || options.argon2_parallelism > 16 {
+        return Err(Error::InvalidItem(
+            "invalid KDBX Argon2id parallelism parameter".into(),
+        ));
+    }
+
+    let composite_key = build_composite_key(password, keyfile)?;
+    let master_seed: Zeroizing<[u8; 32]> = Zeroizing::new(random_array());
+    let kdf_salt: [u8; 32] = random_array();
+    let inner_stream_key: Zeroizing<[u8; 32]> = Zeroizing::new(random_array());
+    let iv: Vec<u8> = match options.cipher {
+        KdbxCipher::ChaCha20 => random_array::<12>().to_vec(),
+        KdbxCipher::Aes256Cbc => random_array::<16>().to_vec(),
+    };
+
+    // Build KDBX 4.0 outer header.
+    let kdf_dict = encode_variant_dict(&[
+        ("$UUID", 0x42, &KDF_ARGON2ID),
+        ("S", 0x42, &kdf_salt),
+        ("P", 0x04, &options.argon2_parallelism.to_le_bytes()),
+        ("M", 0x05, &options.argon2_memory_bytes.to_le_bytes()),
+        ("I", 0x05, &options.argon2_iterations.to_le_bytes()),
+        ("V", 0x04, &0x13u32.to_le_bytes()),
+    ]);
+
+    let mut header = Vec::with_capacity(256);
+    header.extend_from_slice(&KDBX_SIG1);
+    header.extend_from_slice(&KDBX_SIG2);
+    header.extend_from_slice(&0u16.to_le_bytes()); // minor = 0
+    header.extend_from_slice(&4u16.to_le_bytes()); // major = 4
+
+    push_tlv4(
+        &mut header,
+        2,
+        match options.cipher {
+            KdbxCipher::ChaCha20 => &CIPHER_CHACHA20,
+            KdbxCipher::Aes256Cbc => &CIPHER_AES256_CBC,
+        },
+    );
+    push_tlv4(&mut header, 3, &1u32.to_le_bytes()); // CompressionFlags = GZip
+    push_tlv4(&mut header, 4, master_seed.as_slice());
+    push_tlv4(&mut header, 7, &iv);
+    push_tlv4(&mut header, 11, &kdf_dict);
+    push_tlv4(&mut header, 0, b"\r\n\r\n");
+
+    // Derive KDF transformed key, master encryption key, and HMAC key base.
+    let m_kib = u32::try_from(options.argon2_memory_bytes / 1024)
+        .map_err(|_| Error::InvalidItem("KDBX Argon2id memory parameter overflow".into()))?;
+    let t_cost = u32::try_from(options.argon2_iterations)
+        .map_err(|_| Error::InvalidItem("KDBX Argon2id iterations overflow".into()))?;
+    let params = Params::new(m_kib, t_cost, options.argon2_parallelism, Some(32))
+        .map_err(|_| Error::InvalidItem("invalid KDBX Argon2id parameters".into()))?;
+    let mut transformed = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(composite_key.as_slice(), &kdf_salt, transformed.as_mut())
+        .map_err(|_| Error::Crypto)?;
+
+    let master_key = build_master_key(master_seed.as_slice(), &transformed);
+    let mut hmac_base_hasher = Sha512::new();
+    hmac_base_hasher.update(master_seed.as_slice());
+    hmac_base_hasher.update(transformed.as_slice());
+    hmac_base_hasher.update([0x01u8]);
+    let hmac_key_base: Zeroizing<[u8; 64]> = Zeroizing::new(hmac_base_hasher.finalize().into());
+
+    let header_sha256: [u8; 32] = Sha256::digest(&header).into();
+    let header_hmac_key = kdbx4_hmac_block_key(u64::MAX, &hmac_key_base);
+    let mut header_mac =
+        HmacSha256::new_from_slice(header_hmac_key.as_slice()).map_err(|_| Error::Crypto)?;
+    header_mac.update(&header);
+    let header_hmac: [u8; 32] = header_mac.finalize().into_bytes().into();
+
+    // Stage bounded attachments into the KDBX 4 inner header binary pool.
+    let mut summary = KdbxExportSummary::default();
+    let mut per_item_refs: HashMap<usize, Vec<(String, usize)>> = HashMap::new();
+    let mut pool_entries: Vec<&[u8]> = Vec::new();
+    let mut total_attachment_bytes = 0usize;
+
+    for att in attachments {
+        if att.item_index >= items.len() {
+            summary.skipped_attachments += 1;
+            continue;
+        }
+        if (att.data.len() as u64) > MAX_ATTACHMENT_BYTES {
+            summary.skipped_attachments += 1;
+            continue;
+        }
+        let item_list = per_item_refs.entry(att.item_index).or_default();
+        if item_list.len() >= MAX_ATTACHMENTS_PER_ITEM {
+            summary.skipped_attachments += 1;
+            continue;
+        }
+        if total_attachment_bytes
+            .checked_add(att.data.len())
+            .is_none_or(|sum| sum > MAX_KDBX_TOTAL_ATTACHMENT_BYTES)
+        {
+            summary.skipped_attachments += 1;
+            continue;
+        }
+        let ref_idx = pool_entries.len();
+        pool_entries.push(att.data.as_slice());
+        total_attachment_bytes += att.data.len();
+        let name = sanitize_filename(&att.filename)
+            .unwrap_or_else(|_| format!("attachment-{}.bin", ref_idx + 1));
+        item_list.push((name, ref_idx));
+        summary.attachments += 1;
+    }
+
+    // Build KDBX 4 inner header + XML document in exact protected-stream order.
+    let mut inner_plain = Zeroizing::new(Vec::new());
+    push_tlv4(&mut inner_plain, 1, &3u32.to_le_bytes()); // ChaCha20 inner stream
+    push_tlv4(&mut inner_plain, 2, inner_stream_key.as_slice());
+    for bin in &pool_entries {
+        let mut entry = Zeroizing::new(Vec::with_capacity(1 + bin.len()));
+        entry.push(0x01); // memory-protected flag
+        entry.extend_from_slice(bin);
+        push_tlv4(&mut inner_plain, 3, entry.as_slice());
+    }
+    push_tlv4(&mut inner_plain, 0, &[]);
+
+    let mut inner_stream = InnerStreamCipher::new(3, Some(inner_stream_key.as_slice()))?;
+    let xml = build_kdbx4_xml(
+        items,
+        &per_item_refs,
+        options,
+        &mut inner_stream,
+        &mut summary,
+    );
+    inner_plain.extend_from_slice(xml.as_bytes());
+    drop(xml);
+
+    // Gzip-compress inner header + XML and encrypt outer payload.
+    let compressed = gzip_compress_zeroizing(&inner_plain);
+    drop(inner_plain);
+
+    let ciphertext = encrypt_outer_payload(options.cipher, &master_key, &iv, &compressed)?;
+    drop(compressed);
+
+    // Assemble final KDBX 4.0 file: outer header + SHA-256 + HMAC + HmacBlockStream.
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        header.len() + 64 + ciphertext.len() + 128,
+    ));
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&header_sha256);
+    out.extend_from_slice(&header_hmac);
+
+    let mut block_index = 0u64;
+    for chunk in ciphertext.chunks(KDBX4_HMAC_BLOCK_SIZE) {
+        append_hmac_block(&mut out, &hmac_key_base, block_index, chunk)?;
+        block_index = block_index
+            .checked_add(1)
+            .ok_or_else(|| Error::InvalidItem("KDBX export too large".into()))?;
+    }
+    // Terminator block (length 0).
+    append_hmac_block(&mut out, &hmac_key_base, block_index, &[])?;
+
+    Ok((out, summary))
+}
+
+fn push_tlv4(buf: &mut Vec<u8>, id: u8, data: &[u8]) {
+    buf.push(id);
+    buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    buf.extend_from_slice(data);
+}
+
+fn encode_variant_dict(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0100u16.to_le_bytes());
+    for (name, ty, val) in entries {
+        out.push(*ty);
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&(val.len() as u32).to_le_bytes());
+        out.extend_from_slice(val);
+    }
+    out.push(0x00);
+    out
+}
+
+fn append_hmac_block(
+    out: &mut Vec<u8>,
+    hmac_key_base: &[u8; 64],
+    block_index: u64,
+    chunk: &[u8],
+) -> Result<()> {
+    let len_u32 = u32::try_from(chunk.len())
+        .map_err(|_| Error::InvalidItem("KDBX block exceeds 4 GiB".into()))?;
+    let block_key = kdbx4_hmac_block_key(block_index, hmac_key_base);
+    let mut mac = HmacSha256::new_from_slice(block_key.as_slice()).map_err(|_| Error::Crypto)?;
+    mac.update(&block_index.to_le_bytes());
+    mac.update(&len_u32.to_le_bytes());
+    mac.update(chunk);
+    let digest: [u8; 32] = mac.finalize().into_bytes().into();
+    out.extend_from_slice(&digest);
+    out.extend_from_slice(&len_u32.to_le_bytes());
+    out.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn encrypt_outer_payload(
+    cipher: KdbxCipher,
+    master_key: &[u8; 32],
+    iv: &[u8],
+    plaintext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    match cipher {
+        KdbxCipher::ChaCha20 => {
+            let nonce: &[u8; 12] = iv.try_into().map_err(|_| Error::Crypto)?;
+            let mut ct = Zeroizing::new(plaintext.to_vec());
+            ChaCha20::new(master_key.into(), nonce.into()).apply_keystream(&mut ct);
+            Ok(ct)
+        }
+        KdbxCipher::Aes256Cbc => {
+            let iv_arr: &[u8; 16] = iv.try_into().map_err(|_| Error::Crypto)?;
+            let aes = Aes256::new(master_key.into());
+            let pad = 16 - (plaintext.len() % 16);
+            let mut padded = Zeroizing::new(Vec::with_capacity(plaintext.len() + pad));
+            padded.extend_from_slice(plaintext);
+            padded.extend(std::iter::repeat_n(pad as u8, pad));
+            let mut out = Zeroizing::new(Vec::with_capacity(padded.len()));
+            let mut prev = *iv_arr;
+            for chunk in padded.as_chunks::<16>().0 {
+                let mut block = [0u8; 16];
+                for i in 0..16 {
+                    block[i] = chunk[i] ^ prev[i];
+                }
+                aes.encrypt_block((&mut block).into());
+                out.extend_from_slice(&block);
+                prev = block;
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn gzip_compress_zeroizing(data: &[u8]) -> Zeroizing<Vec<u8>> {
+    let deflated = Zeroizing::new(miniz_oxide::deflate::compress_to_vec(data, 6));
+    let mut out = Zeroizing::new(Vec::with_capacity(18 + deflated.len()));
+    // RFC 1952 Gzip header (deflate, no flags, mtime 0, OS unknown).
+    out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF]);
+    out.extend_from_slice(&deflated);
+    let crc = crc32_ieee(data);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+fn kdbx4_timestamp_b64(unix_secs: u64) -> String {
+    let ticks = (unix_secs as i64).saturating_add(KDBX4_EPOCH_OFFSET_SECS);
+    Base64::encode_string(&ticks.to_le_bytes())
+}
+
+fn kdbx_uuid_b64(item_id: &str) -> String {
+    let hex_only: String = item_id.chars().filter(|c| *c != '-').collect();
+    if hex_only.len() == 32 {
+        if let Some(bytes) = decode_hex(&hex_only) {
+            if bytes.len() == 16 {
+                return Base64::encode_string(&bytes);
+            }
+        }
+    }
+    let fallback: [u8; 16] = random_array();
+    Base64::encode_string(&fallback)
+}
+
+/// Escapes XML text and strips code points disallowed by XML 1.0 (control
+/// characters other than `\t`, `\n`, `\r`, plus U+FFFE / U+FFFF).
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn protect_xml_value(stream: &mut InnerStreamCipher, plaintext: &str) -> String {
+    if plaintext.is_empty() {
+        return String::new();
+    }
+    let mut buf = Zeroizing::new(plaintext.as_bytes().to_vec());
+    stream.apply_keystream(&mut buf);
+    Base64::encode_string(&buf)
+}
+
+fn push_plain_string(xml: &mut String, key: &str, value: &str) {
+    xml.push_str("<String><Key>");
+    xml.push_str(&escape_xml(key));
+    xml.push_str("</Key><Value>");
+    xml.push_str(&escape_xml(value));
+    xml.push_str("</Value></String>");
+}
+
+fn push_protected_string(xml: &mut String, stream: &mut InnerStreamCipher, key: &str, value: &str) {
+    xml.push_str("<String><Key>");
+    xml.push_str(&escape_xml(key));
+    xml.push_str("</Key><Value Protected=\"True\">");
+    let protected = protect_xml_value(stream, value);
+    xml.push_str(&protected);
+    xml.push_str("</Value></String>");
+}
+
+fn is_kdbx_protected_custom_field(kind: ItemKind, key: &str) -> bool {
+    match kind {
+        ItemKind::Card => !matches!(
+            key,
+            card::CARDHOLDER | card::EXPIRY_MONTH | card::EXPIRY_YEAR | card::BRAND
+        ),
+        ItemKind::Identity => !matches!(
+            key,
+            identity::TITLE
+                | identity::FIRST_NAME
+                | identity::MIDDLE_NAME
+                | identity::LAST_NAME
+                | identity::COMPANY
+                | identity::EMAIL
+                | identity::PHONE
+                | identity::ADDRESS_1
+                | identity::ADDRESS_2
+                | identity::ADDRESS_3
+                | identity::CITY
+                | identity::STATE
+                | identity::POSTAL_CODE
+                | identity::COUNTRY
+        ),
+        ItemKind::Login | ItemKind::SecureNote => true,
+    }
+}
+
+fn format_kdbx_totp_uri(raw: &str, title: &str, username: &str) -> Zeroizing<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("otpauth://") {
+        return Zeroizing::new(trimmed.to_owned());
+    }
+    let Ok(cfg) = parse_totp(trimmed) else {
+        return Zeroizing::new(trimmed.to_owned());
+    };
+    let secret: String = cfg
+        .secret
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let label_raw = if !title.trim().is_empty() && !username.trim().is_empty() {
+        format!("{}:{}", title.trim(), username.trim())
+    } else if !title.trim().is_empty() {
+        title.trim().to_owned()
+    } else {
+        "Account".to_owned()
+    };
+    let encoded_label = percent_encode_uri_segment(&label_raw);
+    let alg = match cfg.algorithm {
+        TotpAlgorithm::Sha1 => "SHA1",
+        TotpAlgorithm::Sha256 => "SHA256",
+        TotpAlgorithm::Sha512 => "SHA512",
+    };
+    Zeroizing::new(format!(
+        "otpauth://totp/{encoded_label}?secret={secret}&digits={}&period={}&algorithm={alg}",
+        cfg.digits, cfg.period
+    ))
+}
+
+fn percent_encode_uri_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~' | b':') {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push(
+                char::from_digit(u32::from(byte >> 4), 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
+            out.push(
+                char::from_digit(u32::from(byte & 0x0f), 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
+        }
+    }
+    out
+}
+
+fn build_kdbx4_xml(
+    items: &[Item],
+    per_item_refs: &HashMap<usize, Vec<(String, usize)>>,
+    options: &KdbxExportOptions,
+    stream: &mut InnerStreamCipher,
+    summary: &mut KdbxExportSummary,
+) -> Zeroizing<String> {
+    let db_name = if options.database_name.trim().is_empty() {
+        "Open Secret Manager"
+    } else {
+        options.database_name.trim()
+    };
+    let ts_b64 = kdbx4_timestamp_b64(options.exported_at);
+    let root_uuid = Base64::encode_string(&random_array::<16>());
+
+    let mut xml = Zeroizing::new(String::with_capacity(4096 + items.len() * 512));
+    xml.push_str("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>");
+    xml.push_str("<KeePassFile><Meta>");
+    xml.push_str("<Generator>Open Secret Manager</Generator>");
+    xml.push_str("<DatabaseName>");
+    xml.push_str(&escape_xml(db_name));
+    xml.push_str("</DatabaseName>");
+    xml.push_str("<DatabaseNameChanged>");
+    xml.push_str(&ts_b64);
+    xml.push_str("</DatabaseNameChanged>");
+    xml.push_str("<RecycleBinEnabled>False</RecycleBinEnabled>");
+    xml.push_str("<MemoryProtection><ProtectTitle>False</ProtectTitle><ProtectUserName>False</ProtectUserName><ProtectPassword>True</ProtectPassword><ProtectURL>False</ProtectURL><ProtectNotes>False</ProtectNotes></MemoryProtection>");
+    xml.push_str("</Meta><Root><Group>");
+    xml.push_str("<UUID>");
+    xml.push_str(&root_uuid);
+    xml.push_str("</UUID>");
+    xml.push_str("<Name>");
+    xml.push_str(&escape_xml(db_name));
+    xml.push_str("</Name>");
+    xml.push_str("<Times><CreationTime>");
+    xml.push_str(&ts_b64);
+    xml.push_str("</CreationTime><LastModificationTime>");
+    xml.push_str(&ts_b64);
+    xml.push_str("</LastModificationTime><LastAccessTime>");
+    xml.push_str(&ts_b64);
+    xml.push_str("</LastAccessTime><Expires>False</Expires></Times>");
+
+    for (index, item) in items.iter().enumerate() {
+        summary.items += 1;
+        match item.kind {
+            ItemKind::Login => summary.logins += 1,
+            ItemKind::SecureNote => summary.notes += 1,
+            ItemKind::Card => summary.cards += 1,
+            ItemKind::Identity => summary.identities += 1,
+        }
+        summary.skipped_passkeys += item.passkeys.len();
+        if item.ssh_key.is_some() {
+            summary.skipped_ssh_keys += 1;
+        }
+
+        let icon_id = match item.kind {
+            ItemKind::Login => 0,
+            ItemKind::SecureNote => 48,
+            ItemKind::Card => 66,
+            ItemKind::Identity => 43,
+        };
+
+        xml.push_str("<Entry><UUID>");
+        xml.push_str(&kdbx_uuid_b64(&item.id));
+        xml.push_str("</UUID><IconID>");
+        xml.push_str(&icon_id.to_string());
+        xml.push_str("</IconID><Times><CreationTime>");
+        xml.push_str(&ts_b64);
+        xml.push_str("</CreationTime><LastModificationTime>");
+        xml.push_str(&ts_b64);
+        xml.push_str("</LastModificationTime><LastAccessTime>");
+        xml.push_str(&ts_b64);
+        xml.push_str("</LastAccessTime><Expires>False</Expires></Times>");
+
+        push_plain_string(&mut xml, "Title", &item.title);
+        if item.kind == ItemKind::Login {
+            push_plain_string(&mut xml, "UserName", &item.username);
+            push_protected_string(&mut xml, stream, "Password", &item.password);
+            push_plain_string(&mut xml, "URL", &item.url);
+            for (url_idx, extra_url) in item.extra_urls.iter().enumerate() {
+                if !extra_url.trim().is_empty() {
+                    push_plain_string(
+                        &mut xml,
+                        &format!("KP2A_URL_{}", url_idx + 1),
+                        extra_url.trim(),
+                    );
+                }
+            }
+            if let Some(totp_raw) = item
+                .totp_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let uri = format_kdbx_totp_uri(totp_raw, &item.title, &item.username);
+                push_protected_string(&mut xml, stream, "otp", &uri);
+            }
+        }
+        push_plain_string(&mut xml, "Notes", &item.notes);
+
+        for (raw_key, raw_val) in &item.custom_fields {
+            let trimmed_key = raw_key.trim();
+            if trimmed_key.is_empty() || raw_val.is_empty() {
+                continue;
+            }
+            let safe_key: std::borrow::Cow<'_, str> = if matches!(
+                trimmed_key,
+                "Title" | "UserName" | "Password" | "URL" | "Notes" | "otp"
+            ) || is_kdbx_extra_url_key(trimmed_key)
+            {
+                std::borrow::Cow::Owned(format!("Custom: {trimmed_key}"))
+            } else {
+                std::borrow::Cow::Borrowed(trimmed_key)
+            };
+            if is_kdbx_protected_custom_field(item.kind, trimmed_key) {
+                push_protected_string(&mut xml, stream, &safe_key, raw_val);
+            } else {
+                push_plain_string(&mut xml, &safe_key, raw_val);
+            }
+        }
+
+        let clean_tags: Vec<String> = item
+            .tags
+            .iter()
+            .map(|t| t.trim().replace([';', ','], " "))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !clean_tags.is_empty() {
+            xml.push_str("<Tags>");
+            xml.push_str(&escape_xml(&clean_tags.join(";")));
+            xml.push_str("</Tags>");
+        }
+
+        if let Some(att_refs) = per_item_refs.get(&index) {
+            for (filename, pool_idx) in att_refs {
+                xml.push_str("<Binary><Key>");
+                xml.push_str(&escape_xml(filename));
+                xml.push_str("</Key><Value Ref=\"");
+                xml.push_str(&pool_idx.to_string());
+                xml.push_str("\" /></Binary>");
+            }
+        }
+
+        xml.push_str("</Entry>");
+    }
+
+    xml.push_str("</Group></Root></KeePassFile>");
+    xml
 }

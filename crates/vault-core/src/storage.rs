@@ -3052,6 +3052,69 @@ impl Vault {
         Ok(summary)
     }
 
+    /// Exports all live (non-deleted) vault items and locally available bounded
+    /// attachments to `path` as an encrypted KeePass `.kdbx` v4.0 database after
+    /// verifying this device's current vault password.
+    ///
+    /// Written atomically via a private (`0600`) temporary file and never
+    /// overwrites an existing file at `path`.
+    pub fn export_kdbx(
+        &self,
+        current_password: &str,
+        path: impl AsRef<Path>,
+        export_password: &str,
+        keyfile: Option<&[u8]>,
+        options: &crate::KdbxExportOptions,
+    ) -> Result<crate::KdbxExportSummary> {
+        self.verify_password(current_password)?;
+        let path = path.as_ref();
+        if path.symlink_metadata().is_ok() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        let summaries = self.list()?;
+        let mut items = Vec::with_capacity(summaries.len());
+        let mut attachments: Vec<crate::KdbxExportAttachment> = Vec::new();
+        let mut missing_or_skipped_attachments = 0usize;
+        let blob_store = self.blob_store();
+
+        for summary in summaries {
+            let item = self.get(&summary.id)?.item;
+            let item_index = items.len();
+            for desc in &item.attachments {
+                if desc.plaintext_size > crate::attachment::MAX_ATTACHMENT_BYTES
+                    || !blob_store.has(&desc.id)
+                {
+                    missing_or_skipped_attachments += 1;
+                    continue;
+                }
+                let mut buf = Zeroizing::new(Vec::with_capacity(desc.plaintext_size as usize));
+                match self.export_descriptor_to_writer(desc, &mut *buf) {
+                    Ok(_) => {
+                        attachments.push(crate::KdbxExportAttachment {
+                            item_index,
+                            filename: desc.filename.clone(),
+                            data: buf,
+                        });
+                    }
+                    Err(_) => {
+                        missing_or_skipped_attachments += 1;
+                    }
+                }
+            }
+            items.push(item);
+        }
+
+        let mut opts = options.clone();
+        if opts.exported_at == 0 {
+            opts.exported_at = now();
+        }
+        let (bytes, mut summary) =
+            crate::export_kdbx(&items, &attachments, export_password, keyfile, &opts)?;
+        summary.skipped_attachments += missing_or_skipped_attachments;
+        write_new_private_file(path, &bytes)?;
+        Ok(summary)
+    }
+
     /// Reads back a backup this device wrote, with its own key: it must be
     /// whole, of this vault, and opened by this vault's recovery key. Says
     /// what it holds (supports both v4 JSON and streaming v5 binary backups).
