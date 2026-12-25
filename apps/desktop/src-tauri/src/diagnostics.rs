@@ -18,8 +18,9 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{network, update, AppState, CommandError};
 
-/// Bounded per-target network timeout so explicit diagnostics finish quickly.
-pub(crate) const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Bounded per-target network timeout so explicit diagnostics finish quickly
+/// while giving Windows TCP SYN retries enough room to surface `ConnectionRefused`.
+pub(crate) const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Non-secret result of probing one direct peer address.
 #[derive(Debug, Clone, Serialize)]

@@ -87,12 +87,12 @@ fn direct_peer_probe_classifies_reachable_refused_timeout_and_tls_mismatch() {
         assert_eq!(mismatch.status, AddressProbeStatus::TlsMismatch);
         assert!(!mismatch.tls_verified);
 
-        // 3) Closed loopback port reports Refused.
+        // 3) Closed loopback port reports Refused (allow >2s for Windows loopback SYN retry).
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let refused_addr = closed.local_addr().unwrap().to_string();
         drop(closed);
         let refused = endpoint_a
-            .probe_address(endpoint_a.pin(), &refused_addr, Duration::from_secs(2))
+            .probe_address(endpoint_a.pin(), &refused_addr, Duration::from_secs(6))
             .await;
         assert_eq!(refused.status, AddressProbeStatus::Refused);
         assert!(!refused.tls_verified);
@@ -174,7 +174,7 @@ fn relay_ping_and_handshake_probe_handle_live_wrong_pin_and_refused() {
         let closed_addr = closed.local_addr().unwrap().to_string();
         drop(closed);
         let closed_code = RelayCode::new(&closed_addr, relay_id.pin(), token).unwrap();
-        let refused = probe_relay_endpoint(&closed_code, &client_id, Duration::from_secs(2)).await;
+        let refused = probe_relay_endpoint(&closed_code, &client_id, Duration::from_secs(6)).await;
         assert_eq!(refused.status, RelayProbeStatus::Refused);
 
         drop(relay);
@@ -233,7 +233,7 @@ fn relay_wss_probe_handles_101_403_404_refused_timeout_and_host_derivation() {
             closed.local_addr().unwrap().port()
         );
         drop(closed);
-        let res_refused = probe_relay_wss_url(&closed_url, Duration::from_secs(2)).await;
+        let res_refused = probe_relay_wss_url(&closed_url, Duration::from_secs(6)).await;
         assert_eq!(res_refused.status, "refused");
 
         let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
