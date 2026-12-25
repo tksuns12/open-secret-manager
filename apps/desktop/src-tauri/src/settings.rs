@@ -72,6 +72,11 @@ pub struct Settings {
     /// written only when turned on so frozen settings files stay unchanged.
     #[serde(skip_serializing_if = "is_false")]
     pub ssh_agent_enabled: bool,
+    /// Opt-in system tray / menu bar mode (#85). Default `false` so closing the
+    /// window quits normally unless the owner explicitly turns this on; written
+    /// only when turned on so frozen settings files stay unchanged.
+    #[serde(skip_serializing_if = "is_false")]
+    pub keep_in_tray: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +87,7 @@ impl Default for Settings {
             copy_totp_on_fill: true,
             check_updates_periodically: false,
             ssh_agent_enabled: false,
+            keep_in_tray: false,
         }
     }
 }
@@ -201,6 +207,9 @@ pub fn read(vault: &Path) -> Settings {
             .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
             .unwrap_or(false),
         ssh_agent_enabled: part("sshAgentEnabled")
+            .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
+            .unwrap_or(false),
+        keep_in_tray: part("keepInTray")
             .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
             .unwrap_or(false),
     }
@@ -362,6 +371,15 @@ pub(crate) fn set_ssh_agent_enabled_at(
     Ok(settings)
 }
 
+pub(crate) fn set_keep_in_tray_at(vault: &Path, enabled: bool) -> Result<Settings, CommandError> {
+    let settings = Settings {
+        keep_in_tray: enabled,
+        ..read(vault)
+    };
+    write(vault, &settings)?;
+    Ok(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +434,7 @@ mod tests {
                 copy_totp_on_fill: true,
                 check_updates_periodically: false,
                 ssh_agent_enabled: false,
+                keep_in_tray: false,
             }
         );
         // Each setter keeps what the other set.
@@ -430,6 +449,11 @@ mod tests {
         assert!(read(&vault).check_updates_periodically);
         set_check_updates_periodically_at(&vault, false).unwrap();
         assert!(!read(&vault).check_updates_periodically);
+        assert!(!read(&vault).keep_in_tray);
+        set_keep_in_tray_at(&vault, true).unwrap();
+        assert!(read(&vault).keep_in_tray);
+        set_keep_in_tray_at(&vault, false).unwrap();
+        assert!(!read(&vault).keep_in_tray);
 
         // Passphrase settings persist and reject invalid bounds.
         let phrase = GeneratorChoice {
@@ -501,6 +525,7 @@ mod tests {
                 copy_totp_on_fill: true,
                 check_updates_periodically: false,
                 ssh_agent_enabled: false,
+                keep_in_tray: false,
             }
         );
     }

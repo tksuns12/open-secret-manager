@@ -6,7 +6,7 @@ import { bridge } from "../bridge";
 import { useI18n, type LocalePreference } from "../i18n";
 import type { ThemePreference } from "../theme";
 import { AUTO_LOCK_CHOICES, commandMessage, formatBytes, minutesText } from "../uiHelpers";
-import type { AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, SshAgentStatus, UpdateCheck } from "../types";
+import type { AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BiometricUnlockStatus, BreachCheckResult, DownloadedUpdate, SshAgentStatus, TrayStatus, UpdateCheck } from "../types";
 
 /** Opt-in per-vault automatic local encrypted backup snapshots with rotation (#95). */
 function AutoBackupSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
@@ -233,6 +233,51 @@ function SshAgentSection({ locked, refreshKey, onNotice }: { locked: boolean; re
         <div className="form-actions"><button type="button" className="secondary" onClick={() => void copyConfig()}><Copy size={14} aria-hidden="true" /> {t("Copy ~/.ssh/config snippet")}</button></div>
       </>}
       {status?.error && <p className="field-hint">{status.error}</p>}
+    </div>
+  </>;
+}
+
+function TrayModeSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<TrayStatus | null>(null);
+  const [working, setWorking] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void bridge.trayStatus().then((found) => { if (active) setStatus(found); }).catch(() => {});
+    return () => { active = false; };
+  }, [locked, refreshKey]);
+
+  async function toggle(enabled: boolean) {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.setKeepInTray(enabled);
+      setStatus(next);
+      if (enabled && !next.active) {
+        onNotice(t("System tray is unavailable in this desktop session"));
+      } else {
+        onNotice(next.enabled ? t("System tray mode enabled") : t("System tray mode disabled"));
+      }
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not update system tray setting")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <>
+    <h3 className="settings-heading">{t("System tray & menu bar")}</h3>
+    <div className="storage-card" data-testid="settings-tray-mode">
+      <label className="check-row"><input type="checkbox" checked={Boolean(status?.enabled)} disabled={locked || working} onChange={(event) => void toggle(event.target.checked)} /> {t("Keep in system tray / menu bar when closing window")}</label>
+      <p className="review-hint">{locked ? t("Unlock the vault to change system tray mode.") : t("Off by default. Closing the window hides it to the system tray or menu bar with only Open, Lock all vaults now, and Quit actions (never showing vault names, items, or secrets). Auto-lock and OS sleep/screen-lock timers stay unchanged.")}</p>
+      {status?.active && (
+        <p className="review-hint"><strong>{t("Active in system tray / menu bar")}</strong></p>
+      )}
+      {status?.enabled && !status.active && (
+        <p className="field-hint">{t("Enabled in settings · unavailable in this desktop session (closing the window will quit normally)")}</p>
+      )}
+      {status?.error && <p className="field-hint" role="alert">{status.error}</p>}
     </div>
   </>;
 }
@@ -567,6 +612,7 @@ export function SettingsPanel({ localePreference, onLocaleChange, themePreferenc
     )}
     <AutoBackupSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
     <SshAgentSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
+    <TrayModeSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
     <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
     <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
     <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>

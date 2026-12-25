@@ -42,6 +42,9 @@ mod settings;
 #[cfg(test)]
 mod side_files_tests;
 mod ssh_agent;
+mod tray;
+#[cfg(test)]
+mod tray_tests;
 mod update;
 mod workspaces;
 
@@ -2437,6 +2440,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(StartupProblem(None))
         .manage(idle::IdleLock::default())
+        .manage(tray::TrayState::default())
+        .manage(tray::TrayLockMenuItem::<tauri::Wry>::default())
         .manage(update::StagedUpdateState::default())
         .manage(AppState {
             browser,
@@ -2448,9 +2453,11 @@ pub fn run() {
             workspaces: std::sync::RwLock::new(workspaces),
         })
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(tray::handle_window_event)
         .setup(|app| {
             #[cfg(target_os = "macos")]
             register_main_thread_app(app.handle());
+            tray::init_if_enabled(app.handle());
             network::start(app.handle());
             browser::start(app.handle());
             ssh_agent::start_if_enabled(app.handle());
@@ -2588,6 +2595,8 @@ pub fn run() {
             settings::set_generator,
             settings::set_copy_totp_on_fill,
             settings::set_check_updates_periodically,
+            tray::tray_status,
+            tray::set_keep_in_tray,
             update::app_version,
             update::check_for_updates,
             update::download_and_verify_update,
@@ -2612,13 +2621,22 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building Open Secret Manager")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                tray::show_main_window(app);
+            }
+            tauri::RunEvent::Exit => {
+                tray::remove_tray_icon(app);
                 ssh_agent::stop_listener(app);
                 tauri::async_runtime::block_on(lock_everything_with_app(app));
                 #[cfg(target_os = "macos")]
                 clear_main_thread_app();
             }
+            _ => {}
         });
 }
 

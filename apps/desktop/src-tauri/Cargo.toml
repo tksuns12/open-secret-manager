@@ -17,7 +17,7 @@ tauri-build = { version = "2.0.0", features = [] }
 # Browsers reach the app over a Unix socket, or on Windows a named pipe.
 osm-browser-link = { path = "../../../crates/browser-link" }
 osm-vault-browser = { path = "../../../crates/vault-browser" }
-tauri = { version = "2.0.0", features = [] }
+tauri = { version = "2.0.0", features = ["tray-icon"] }
 dirs = "7.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

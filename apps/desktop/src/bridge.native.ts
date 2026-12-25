@@ -5,7 +5,7 @@
 // sample data, mock state, or URL query parameter switches (CWE-489).
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, ConflictDiffSummary, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncDiagnosticsReport, SyncStatus, TotpCode, TransferItemResult, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AutoBackupSchedule, AutoBackupStatus, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, ConflictDiffSummary, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, ExportedCxf, ExportedKdbx, FillAsked, HeldChange, HistoryEntry, ImportSummary, KdbxExportCipher, PasswordHealth, PendingAttachment, RecoveryKitData, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeyUpdateResult, SshSignAsked, SyncDiagnosticsReport, SyncStatus, TotpCode, TransferItemResult, TrayStatus, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -205,6 +205,8 @@ export const bridge: DesktopBridge = {
   setGenerator: (choice) => call<Settings>("set_generator", { choice }),
   setCopyTotpOnFill: (enabled) => call<Settings>("set_copy_totp_on_fill", { enabled }),
   setCheckUpdatesPeriodically: (enabled) => call<Settings>("set_check_updates_periodically", { enabled }),
+  trayStatus: () => call<TrayStatus>("tray_status"),
+  setKeepInTray: (enabled) => call<TrayStatus>("set_keep_in_tray", { enabled }),
   biometricUnlockStatus: () => call<BiometricUnlockStatus>("biometric_unlock_status"),
   enableBiometricUnlock: (password) => call<BiometricUnlockStatus>("enable_biometric_unlock", { password }),
   disableBiometricUnlock: () => call<BiometricUnlockStatus>("disable_biometric_unlock"),

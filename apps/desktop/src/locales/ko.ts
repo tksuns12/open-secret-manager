@@ -1353,6 +1353,20 @@ export const KO_MESSAGES = {
   "Custom field values changed": "사용자 지정 필드 값 변경됨",
   "SSH key changed": "SSH 키 변경됨",
   "Passkeys differ": "패스키 다름",
+
+  // Opt-in system tray / menu bar mode (#85)
+  "System tray & menu bar": "시스템 트레이 및 메뉴 막대",
+  "Keep in system tray / menu bar when closing window": "창을 닫을 때 시스템 트레이 / 메뉴 막대에 유지",
+  "Off by default. Closing the window hides it to the system tray or menu bar with only Open, Lock all vaults now, and Quit actions (never showing vault names, items, or secrets). Auto-lock and OS sleep/screen-lock timers stay unchanged.": "기본적으로 꺼져 있습니다. 창을 닫으면 종료 대신 시스템 트레이 또는 메뉴 막대로 숨기며 열기, 모든 볼트 지금 잠금, 종료 작업만 표시합니다(볼트 이름·항목·비밀값은 절대 표시하지 않음). 자동 잠금과 OS 절전/화면 잠금 타이머는 그대로 유지됩니다.",
+  "Unlock the vault to change system tray mode.": "시스템 트레이 모드를 변경하려면 볼트 잠금을 해제하세요.",
+  "Active in system tray / menu bar": "시스템 트레이 / 메뉴 막대에서 활성 상태",
+  "Enabled in settings · unavailable in this desktop session (closing the window will quit normally)": "설정에서 켜져 있지만 이 데스크톱 세션에서는 트레이를 사용할 수 없습니다 (창을 닫으면 정상 종료됩니다)",
+  "System tray mode enabled": "시스템 트레이 모드가 켜졌습니다",
+  "System tray mode disabled": "시스템 트레이 모드가 꺼졌습니다",
+  "System tray is unavailable in this desktop session": "이 데스크톱 세션에서는 시스템 트레이를 사용할 수 없습니다",
+  "Could not update system tray setting": "시스템 트레이 설정을 변경할 수 없습니다",
+  "All vaults locked from the system tray": "시스템 트레이에서 모든 볼트가 잠겼습니다",
+  "All vaults locked from the system tray · the pairing was cancelled": "시스템 트레이에서 모든 볼트가 잠겼습니다 · 기기 연결이 취소되었습니다",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;
