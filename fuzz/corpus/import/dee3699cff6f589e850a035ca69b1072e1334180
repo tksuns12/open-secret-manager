@@ -1,0 +1,2 @@
+{"versiog": {"major": 1, "minor": 0}, "accounts": [{"word": {"fieldType": "concealed-string", "value": "pw"}}, {"type": "totp", "m": "it1"}]}], "items": [{"id": "it1", "title": "Site", "favorite": true, "tags": ["dev"], "scope": {"urls": ["https://example.test"ttps:000063:00006ernamername,password,note
+Bank,https:063fieldType": "string", "value": "alice"}, "password": {"fieldType": "concealed-string", "value": "pw"}}, {"type": "totp", "secret": "GEZDGNBVGY2TQOJQGEZDGNBVisplayName": "Alice", "userHandlIN", "value": "1234"}]}]}]}]}

@@ -21,26 +21,27 @@ has not been reviewed by anyone outside the project; this is the request.
 
 ## The code
 
-About 164,900 lines of Rust, TypeScript, Kotlin, and Swift, tests included. Each part below counts the lines of the source files `git ls-files` lists in its folders (`.rs`, `.ts`, `.tsx`, `.mjs`, `.kt`, `.swift`), tests included, frozen fixtures and generated bindings left out, rounded to the hundred (recounted on 2026-12-14); `apps/desktop/src-tauri` is counted without its `session` folder, which has its own row.
+About 229,800 lines of Rust, TypeScript, Kotlin, and Swift, tests included. Each part below counts the lines of the source files `git ls-files` lists in its folders (`.rs`, `.ts`, `.tsx`, `.mjs`, `.kt`, `.swift`), tests included, frozen fixtures and generated bindings left out, rounded to the hundred (recounted on 2026-12-26); `apps/desktop/src-tauri` is counted without its `session` folder, which has its own row.
 
 | Part | Lines | What it does | Look at |
 | --- | --- | --- | --- |
-| `crates/vault-core` | 30,400 | The encrypted vault (`vault.sqlite3` and zero-SQLite `StandaloneVault` `OSM-SV1`): keys, wrapping-key biometric helpers (`unlock_returning_wrapping_key`, `unlock_with_wrapping_key`, `derive_wrapping_key`, `check_wrapping_key`), WebAuthn PRF wrapping, revisions, signatures, item history, trash dismissal (`dismiss_deleted`, `empty_trash` via signed purge tombstones), held revisions, backups, recovery, structured cards & identities (`card.rs`, `identity.rs`), imports (Bitwarden JSON, Proton Pass unencrypted JSON & CSV, FIDO CXF JSON, Chrome/Firefox/KeePassXC/1Password CSV), portable FIDO CXF 1.0 JSON export (`export.rs`), tags (`normalize_tags`), on-device password health, RFC 6238 SHA-1/256/512 TOTP with TTL (`TotpCode`), and passkeys | `src/crypto.rs` (every primitive and each AAD); `src/storage.rs`: `verify_revision`, `validate_shape`, `is_active_author`, `apply_encrypted_revision`, `unlock_returning_wrapping_key`, `unlock_with_wrapping_key`, `dismiss_deleted`, `empty_trash`, `verify_password`, `export_fido_cxf`, `restore_backup`, `fork`, `reset_password`; `src/standalone.rs` (`OSM-SV1` snapshot, WebAuthn PRF HKDF wrapping, `encrypted_network_state`); `src/import.rs` (bounded zeroized deserialization including Proton Pass & FIDO CXF); `src/export.rs` (zeroized two-pass FIDO CXF export, `0600` `create_new` write); `src/card.rs`, `src/identity.rs`, `src/health.rs`, `src/passkey.rs` (`rp_id_allowed`, `Registering`, `Signing`, `Passkey::assert`, `keep_all`) |
-| `crates/vault-membership` | 8,900 | Which devices belong to a vault, decided by a Raft majority (OpenRaft 0.9) over signed requests, including ML-KEM-768 `pq_recipient_key` registration (`RegisterPqKey`), membership-preserving key rotation (`RotateKey`), `OSK2` anti-downgrade enforcement, `epoch_has_only_hybrid_envelopes`, and persist-before-publish SQLite durability | `src/state.rs`: `is_enrolled`, `complete`, `register_pq_key`, `rotate_key`, `check_envelope` (mandatory `OSK2` once `pq_recipient_key` is set), `authority_digest` (`osm-pairing-authority-pq-v1`), and how keys and authority follow signed enrollment rather than Raft membership; `src/store.rs`: `StateMachineStore::apply` |
-| `crates/vault-peer` | 22,100 | Pairing wire v3 with a six-digit code the owner compares on both screens (binding `joiner_pq_key` and v2 relay invitations), Sync v2, the members' channel over TLS 1.3 with pinned certificates and RFC 10024 `X25519MLKEM768` hybrid post-quantum key exchange (`libcrux-ml-kem` + `ring`), Track 1 remote-browser pairing/demux (`browsers.sqlite3`, `b'B'`/`b'B'\|\|b'P'`), and `osm-relay` (TCP + opt-in `--ws-listen` WebSocket relay behind `relay-ws` feature) | `src/pq.rs`: `X25519_MLKEM768`, `tls_crypto_provider`, RFC 10024 byte order (`ML-KEM \|\| X25519`), FIPS 203 `validate_public_key`, `ZeroizingMlKem768PrivateKey`, and `hybrid_component` 1-RTT fallback; `src/pairing.rs` (`pre_transcript_v3`, `transcript_v3`, `short_code_v3`, `open_hybrid`); `src/transport.rs`, `src/session/inventory.rs`, `src/control.rs` (`Traced`, `grant_requests` chunking), `src/members.rs`, `src/browser.rs` (`browsers.sqlite3` isolation), `src/relay.rs` (ticket matching, CSWSH `Origin` allowlist, binary-only 64 KiB WS framing) |
-| `crates/vault-sync` | 3,600 | Key envelopes (`OSK1` classical HPKE and `OSK2` hybrid X25519 + Cryspen `libcrux-ml-kem` ML-KEM-768 HPKE PSK mode) and one-use invitation tokens; SQLite gated behind default `sqlite` feature so WASM reuses the exact envelope code | `src/hpke_keys.rs`: deterministic ML-KEM-768 `(d, z)` derivation from `recipient_secret`, FIPS 203 `validate_public_key`, `Drop` zeroization of `PqRecipientPrivateKey`, `OSK2` `psk_id`/AAD binding (`seal_epoch_key_hybrid`, `open_epoch_key_hybrid`), and frozen fixtures (`vectors.txt`, `vectors-osk2.txt`) |
-| `crates/peer-tls` | 2,200 | Pure-Rust `#![forbid(unsafe_code)]` sans-IO TLS 1.3 implementing RFC 10024 `X25519MLKEM768` + pinned Ed25519 mTLS and `OSM-BROWSER1-` remote browser link codes/SAS for browser WASM transports | `src/lib.rs`, `src/handshake.rs`, `src/browser.rs` (certificate pinning, `X25519MLKEM768` key schedule, `OSM-BROWSER1-` 300s TTL / 768-char cap, 6-digit `osm-browser-pair-v1` SAS) |
-| `crates/wasm-bridge` | 790 | Track 1 browser extension WebAssembly bridge (`wasm32-unknown-unknown`, 4 MiB fixed pre-allocated linear memory, zero `memory.grow()`) driving `osm-peer-tls` over `osm-relay --ws-listen` | `src/lib.rs` (fixed linear memory bounds, pinned peer key handling, bounded frame reassembly) |
-| `crates/wasm-vault` | 6,400 | Track 2 opt-in hardened standalone WASM vault + OpenRaft 0.9.25 wire-compatible non-voting `RaftLearner` (`wasm32-unknown-unknown`, 80 MiB fixed pre-allocated linear memory, zero SQLite) | `src/session.rs` (Zero Standing Key lifecycle & memory zeroing), `src/learner.rs` (`voting == false`, `Vote`/`InstallSnapshot`/`Submit` refusal, `MAX_LOG_ENTRIES = 65_536`, `Traced` verification, mandatory `OSK2`), `src/pairing_wire.rs`, `src/sync_wire.rs` (raw `LearnerNetworkState` kept inside WASM) |
-| `crates/update-verify` | 3,400 | Pure-Rust `#![forbid(unsafe_code)]` sans-IO 2-of-2 verified update library + offline `osm-release-sign` CLI (ADR-0003): verifies both offline maintainer hybrid **Ed25519 + FIPS 204 ML-DSA-65** (`libcrux-ml-dsa`) manifest signatures and Sigstore Public Good Fulcio/Rekor SLSA v1 provenance bundles | `src/trust_root.rs` (pinned `PRODUCTION_MANIFEST_PUBKEYS` Primary `f237ce5adafd7d75` & Cold Backup `176042f7acde6541`, Fulcio root/intermediate, Rekor v1/v2 keys), `src/manifest.rs` (strict AND Ed25519 + ML-DSA-65 verification, duplicate-key JSON rejection), `src/sigstore.rs` (RFC 6962 Merkle proofs, Rekor SETs, zero-dep DER OID extraction, DSSE PAE + SLSA v1), `src/bin/osm-release-sign.rs` |
-| `crates/origin` | 290 | The rule for which page a login may be filled into: the exact origin (a passkey's sites follow another rule, in `vault-core`'s `src/passkey.rs`) | all of it |
-| `crates/browser-link`, `apps/native-host`, `crates/vault-browser` | 10,800 | The browser path for logins, sign-up/change-password forms (`signup_request` / `signup_reply` v2), non-intrusive login capture (`save_request` v3), cards, non-secret contact/address identities (`identity_request` / `identity_reply` v2), and passkeys: messages and frames, the native messaging host, Unix socket / Windows named-pipe transport ([ADR 0001](adr/0001-windows-browser-link.md)), and desktop/remote approval brokers (`desk.rs`, `serve_remote`) | `crates/browser-link/src/message.rs` (`SignupRequest::check`, `SaveRequest::check`, `IdentityRequest::check`, strict duplicate-key rejection); `crates/vault-browser/src/desk.rs` (`approve`, `approve_new_login`, `approve_update_password`, `approve_save`, `approve_card`, `approve_identity`, `approve_passkey_*`); `crates/vault-browser/src/broker.rs` (`serve_remote`); `apps/native-host/src/host.rs` |
-| `apps/desktop/src-tauri` | 17,900 | The desktop app's native side: commands, devices/sync (including `rotate_vault_key` and non-blocking `submit_grants_in_background`), structured cards & identities, write-only custom fields, trash dismissal, opt-in biometric vault unlock (`src/biometric.rs`), live TOTP + TTL, tags, password health, opt-in 24-hour 2-of-2 verified update check + bounded SHA-256 download + TOCTOU lock-before-handoff (`src/update.rs`), browser socket/pipe, archives, backups, imports (including Proton Pass & FIDO CXF), portable FIDO CXF export (`src/export.rs`), settings, and rollback detection (`src/rows_seen.rs`) | `src/lib.rs`, `src/update.rs` (GitHub-only HTTPS redirect allowlist, 2-of-2 verification, `.part` cleanup, disk re-hash + `lock_everything` before OS installer handoff), `src/biometric.rs`, `src/import.rs`, `src/export.rs`, `src/browser.rs`, `src/network.rs` (`rotate_vault_key`, `submit_grants_in_background`), `src/settings.rs` |
-| `apps/desktop/src-tauri/session` | 2,700 | `unsafe` code, with `crates/unix-peer-cred` and `crates/win-pipe-acl`: registering for macOS, Linux (logind), and Windows session notifications to lock on sleep/screen lock, concealing copied secrets from clipboard history/cloud sync, and invoking Touch ID / Windows Hello | `src/macos.rs`, `src/linux.rs`, `src/windows.rs`, `crates/unix-peer-cred/src/lib.rs`, `crates/win-pipe-acl/src/lib.rs` |
-| `apps/desktop/src`, `apps/browser-extension/src` | 18,400 | Desktop React UI (Warm Paper/Obsidian themes, dedicated workspace views, inline `EntryEditor`, PQ status & key rotation, 2-of-2 verified update UI, `save_request` v3 approval) and Browser Extension `0.3.0` (Desktop mode, Track 1 phone-backed remote relay mode, Track 2 Zero Standing Key popup + `vault.html` standalone WASM workspace) | `apps/desktop/src/{App.tsx,ModalDialog.tsx,theme.tsx}`; `apps/browser-extension/src/background.ts` (zero `osm-wasm-vault` imports in Tier 1, reply validation, `servePasskey`), `relay-transport.ts`, `standalone-storage.ts`, `standalone-sync.ts`, `webauthn-prf.ts`, `content.ts`, `passkey-bridge.ts`, `passkey-page.ts` |
-| `crates/mobile` | 10,500 | The phone apps' one interface to the shared code (UniFFI bindings for Kotlin and Swift): non-voting membership, biometric wrapping-key unlock (`unlock_for_biometric`, `unlock_with_key`), non-blocking background Raft grant submission, CRUD (logins, notes, cards, identities, write-only custom fields, tags), trash dismissal, FIDO CXF import/export, TOTP, password health, autofill/passkeys, Track 1 remote browser pairing/approval/revocation, and Android 2-of-2 release verification (`parse_android_release_list`, `verify_android_release_update`) | `src/fill.rs`, `src/lib.rs` (`unlock_for_biometric`, `unlock_with_key`, remote browser commands, `verify_android_release_update`), `src/runtime.rs` (`Control::submit_grants_in_background`, relay-join persistence after enrollment, `pending_import` cleared on lock) |
-| `apps/mobile/android` | 17,700 | The Android app (Warm Paper/Obsidian themes, grouped `CardRows` detail cards, standalone Password Generator, structured cards & identities, custom fields, SAF FIDO CXF import/export, Remote browsers, Keystore `wrapping-key-v1` fast biometric unlock, opt-in `UpdateChecker.kt` 2-of-2 update verification with zero `REQUEST_INSTALL_PACKAGES`), autofill service, and Android 14+ Credential Manager provider | `BiometricUnlock.kt` (`wrapping-key-v1` + `LegacyPassword` migration + `ByteArray` zeroing), `UpdateChecker.kt` (`HttpsURLConnection`, 16 KiB sig cap, F-Droid/Obtainium/GitHub handoff), `VaultSession.kt` (deferred `passwordHealth()`, remote browser approval), `MainActivity.kt`, `autofill/*`, `passkey/*` |
-| `apps/mobile/ios` | 8,600 | The iOS app (Warm Paper/Obsidian themes, grouped detail cards, standalone Password Generator, structured cards & identities, custom fields, document-picker FIDO CXF import/export, Remote browsers) and its AutoFill extension (passwords, inline sign-up password generation, iOS 17+ Passkeys, iOS 18+ text insertion, iOS 26.2+ save) | `App/Screens.swift`, `App/VaultModel.swift`, `Shared/BiometricUnlock.swift`, `Shared/Describe.swift`, `Shared/FillRequester.swift`, `AutoFill/CredentialProviderViewController.swift`, `AutoFill/FillModel.swift`, `AutoFill/FillView.swift` |
+| `crates/vault-core` | 52,800 | The encrypted vault (`vault.sqlite3` and zero-SQLite `StandaloneVault` `OSM-SV1`): keys, optional local keyfile 2FA (`keyfile.rs`, ADR-0007 Track A, `unlock_factors`, `password+keyfile` AAD, Policy A), wrapping-key biometric helpers, WebAuthn PRF wrapping, revisions, signatures, item history, trash dismissal, held revisions, streaming Backup v5 + encrypted `.osmblob` attachments (`attachment.rs`, `backup_v5.rs`, ADR-0004), multi-vault registry (`registry.rs`, ADR-0005), recovery, SSH keys & `SSHSIG` / `allowed_signers` (`ssh.rs`, `ssh_kdf.rs`, ADR-0006), `extra_urls`, compact Mozilla PSL table (`psl_table.rs`), structured cards & identities, imports (KeePass `.kdbx` v3.1/v4, Bitwarden JSON, Proton Pass JSON/CSV, 1Password `.1pux`/CSV, Apple Passwords CSV, LastPass CSV, FIDO CXF JSON, KeePassXC/Chrome/Firefox CSV), encrypted `.kdbx` v4.0 export (`kdbx.rs`), portable FIDO CXF 1.0 export (`export.rs`), tags, password health & HIBP prefix batching (`health.rs`), RFC 6238 SHA-1/256/512 TOTP, and passkeys | `src/crypto.rs` (every primitive and each AAD, including `derive_password_keyfile_key`); `src/keyfile.rs`; `src/storage.rs` (`verify_revision`, `validate_shape`, `is_active_author`, `apply_encrypted_revision`, `process_staged_batch`, `enable_keyfile`, `rotate_keyfile`, `remove_keyfile`, `reset_password`, `export_kdbx`, `export_fido_cxf`, `restore_backup`, `fork`); `src/attachment.rs`, `src/backup_v5.rs`; `src/ssh.rs`, `src/ssh_kdf.rs`; `src/kdbx.rs`, `src/kdbx_xml.rs`; `src/standalone.rs`; `src/import.rs`; `src/export.rs`; `src/passkey.rs`, `src/psl_table.rs` |
+| `crates/vault-membership` | 10,100 | Which devices belong to a vault, decided by a Raft majority (OpenRaft 0.9) over signed requests, including ML-KEM-768 `pq_recipient_key` registration (`RegisterPqKey`), membership-preserving key rotation (`RotateKey`), `OSK2` anti-downgrade enforcement, `epoch_has_only_hybrid_envelopes`, and persist-before-publish SQLite durability | `src/state.rs`: `is_enrolled`, `complete`, `register_pq_key`, `rotate_key`, `check_envelope` (mandatory `OSK2` once `pq_recipient_key` is set), `authority_digest` (`osm-pairing-authority-pq-v1`), and how keys and authority follow signed enrollment rather than Raft membership; `src/store.rs`: `StateMachineStore::apply` |
+| `crates/vault-peer` | 24,100 | Pairing wire v3 with a six-digit code the owner compares on both screens (binding `joiner_pq_key` and v2 relay invitations), Sync v2, pull-only `Channel::Blobs` attachment sync, explicit user-triggered connection/relay probes (`probe_address`, `probe_relay`, `Relay::ping`), the members' channel over TLS 1.3 with pinned certificates and RFC 10024 `X25519MLKEM768` hybrid post-quantum key exchange (`libcrux-ml-kem` + `ring`), Track 1 remote-browser pairing/demux (`browsers.sqlite3`, `b'B'`/`b'B'\|\|b'P'`), and `osm-relay` (TCP + opt-in `--ws-listen` WebSocket relay behind `relay-ws` feature) | `src/pq.rs`: `X25519_MLKEM768`, `tls_crypto_provider`, RFC 10024 byte order (`ML-KEM \|\| X25519`), FIPS 203 `validate_public_key`, `ZeroizingMlKem768PrivateKey`, and `hybrid_component` 1-RTT fallback; `src/pairing.rs`; `src/transport.rs`, `src/session/inventory.rs`, `src/control.rs`, `src/members.rs`, `src/browser.rs`, `src/relay.rs` |
+| `crates/vault-sync` | 3,700 | Key envelopes (`OSK1` classical HPKE and `OSK2` hybrid X25519 + Cryspen `libcrux-ml-kem` ML-KEM-768 HPKE PSK mode) and one-use invitation tokens; SQLite gated behind default `sqlite` feature so WASM reuses the exact envelope code | `src/hpke_keys.rs`: deterministic ML-KEM-768 `(d, z)` derivation from `recipient_secret`, FIPS 203 `validate_public_key`, `Drop` zeroization of `PqRecipientPrivateKey`, `OSK2` `psk_id`/AAD binding (`seal_epoch_key_hybrid`, `open_epoch_key_hybrid`), and frozen fixtures (`vectors.txt`, `vectors-osk2.txt`) |
+| `crates/peer-tls` | 2,900 | Pure-Rust `#![forbid(unsafe_code)]` sans-IO TLS 1.3 implementing RFC 10024 `X25519MLKEM768` + pinned Ed25519 mTLS and `OSM-BROWSER1-` remote browser link codes/SAS for browser WASM transports | `src/lib.rs`, `src/handshake.rs`, `src/browser.rs` (certificate pinning, `X25519MLKEM768` key schedule, `OSM-BROWSER1-` 300s TTL / 768-char cap, 6-digit `osm-browser-pair-v1` SAS) |
+| `crates/wasm-bridge` | 800 | Track 1 browser extension WebAssembly bridge (`wasm32-unknown-unknown`, 4 MiB fixed pre-allocated linear memory, zero `memory.grow()`) driving `osm-peer-tls` over `osm-relay --ws-listen` | `src/lib.rs` (fixed linear memory bounds, pinned peer key handling, bounded frame reassembly) |
+| `crates/wasm-vault` | 6,500 | Track 2 opt-in hardened standalone WASM vault + OpenRaft 0.9.25 wire-compatible non-voting `RaftLearner` (`wasm32-unknown-unknown`, 80 MiB fixed pre-allocated linear memory, zero SQLite) | `src/session.rs` (Zero Standing Key lifecycle & memory zeroing), `src/learner.rs` (`voting == false`, `Vote`/`InstallSnapshot`/`Submit` refusal, `MAX_LOG_ENTRIES = 65_536`, `Traced` verification, mandatory `OSK2`), `src/pairing_wire.rs`, `src/sync_wire.rs` (raw `LearnerNetworkState` kept inside WASM) |
+| `crates/update-verify` | 5,700 | Pure-Rust `#![forbid(unsafe_code)]` sans-IO 2-of-2 verified update library + offline `osm-release-sign` CLI (ADR-0003): verifies both offline maintainer hybrid **Ed25519 + FIPS 204 ML-DSA-65** (`libcrux-ml-dsa`) manifest signatures and Sigstore Public Good Fulcio/Rekor SLSA v1 provenance bundles | `src/trust_root.rs` (pinned `PRODUCTION_MANIFEST_PUBKEYS` Primary `f237ce5adafd7d75` & Cold Backup `176042f7acde6541`, Fulcio root/intermediate, Rekor v1/v2 keys), `src/manifest.rs` (strict AND Ed25519 + ML-DSA-65 verification, duplicate-key JSON rejection), `src/sigstore.rs` (single-DSSE check, RFC 6962 Merkle proofs, Rekor SETs, zero-dep DER OID extraction, DSSE PAE + SLSA v1), `src/bin/osm-release-sign.rs` |
+| `crates/osm-cli` | 2,900 | Read-only local vault CLI (`verify-backup`, `list`, `totp`, `ssh-pubkey`, `run -- <cmd>` fail-closed `osm://` env injection with `LockedOnDrop`, `completions`, `--keyfile <path>`, rejecting secrets in `argv`) | `src/lib.rs`, `src/run.rs` (`LockedOnDrop`, secret redaction, `--env-file` plaintext refusal), `src/main.rs`, `tests/cli.rs` |
+| `crates/origin` | 290 | The rule for which page a login may be filled into: the exact HTTPS origin (`url` and `extra_urls`; passkeys follow the public-suffix rule in `vault-core`) | all of it |
+| `crates/browser-link`, `apps/native-host`, `crates/vault-browser` | 11,000 | The browser path for logins, sign-up/change-password forms (`signup_request` / `signup_reply` v2), non-intrusive login capture (`save_request` v3), cards, non-secret contact/address identities (`identity_request` / `identity_reply` v2), and passkeys: messages and frames, the native messaging host, Unix socket / Windows named-pipe transport ([ADR 0001](adr/0001-windows-browser-link.md)), and desktop/remote approval brokers (`desk.rs`, `serve_remote`) | `crates/browser-link/src/message.rs` (`SignupRequest::check`, `SaveRequest::check`, `IdentityRequest::check`, strict duplicate-key rejection); `crates/vault-browser/src/desk.rs`; `crates/vault-browser/src/broker.rs` (`serve_remote`); `apps/native-host/src/host.rs` |
+| `apps/desktop/src-tauri` | 31,600 | The desktop app's native side: multi-vault workspaces (`workspaces.rs`), local keyfile 2FA & Policy A biometric purge (`biometric.rs`), opt-in system tray (`tray.rs`), opt-in SSH Agent & Git signing (`ssh_agent.rs`), opt-in HIBP k-Anonymity check (`breach.rs`), explicit P2P/`osm-relay` diagnostics & constant-time conflict diffs (`network.rs`, `diagnostics.rs`), automatic `.osmbackup` v5 rotation (`auto_backup.rs`), memory-only recovery-kit QR SVG (`qr.rs`), encrypted `.kdbx` v4.0 & FIDO CXF export (`export.rs`), imports (`import.rs`), 2-of-2 verified updates (`update.rs`), browser socket/pipe, archives, settings, and rollback detection (`rows_seen.rs`) | `src/lib.rs`, `src/workspaces.rs`, `src/biometric.rs`, `src/tray.rs`, `src/ssh_agent.rs`, `src/breach.rs`, `src/auto_backup.rs`, `src/export.rs`, `src/update.rs`, `src/import.rs`, `src/browser.rs`, `src/network.rs`, `src/settings.rs` |
+| `apps/desktop/src-tauri/session` | 2,800 | `unsafe` code, with `crates/unix-peer-cred` and `crates/win-pipe-acl`: registering for macOS, Linux (logind), and Windows session notifications to lock on sleep/screen lock, concealing copied secrets from clipboard history/cloud sync, and invoking Touch ID / Windows Hello | `src/macos.rs`, `src/linux.rs`, `src/windows.rs`, `crates/unix-peer-cred/src/lib.rs`, `crates/win-pipe-acl/src/lib.rs` |
+| `apps/desktop/src`, `apps/browser-extension/src` | 25,500 | Desktop React UI (Warm Paper/Obsidian themes, multi-vault workspaces, Keyfile 2FA & tray settings, SSH Agent approval & Git signing modal, printable Recovery Kit modal, auto-backup & KDBX export panels, P2P diagnostics & side-by-side conflict diff UI, `⌘K` palette, EN/KO lazy locales) and Browser Extension `0.3.3` (Desktop mode, Track 1 phone-backed remote relay mode, Track 2 Zero Standing Key popup + `vault.html` standalone WASM workspace, multi-URL exact-origin matching) | `apps/desktop/src/{App.tsx,ModalDialog.tsx,TransferPanels.tsx,VaultAuxPanels.tsx,SshKeyCard.tsx,SshSignApprovalPanel.tsx,RecoveryKitModal.tsx}`; `apps/browser-extension/src/background.ts` (zero `osm-wasm-vault` imports in Tier 1), `relay-transport.ts`, `standalone-storage.ts`, `standalone-sync.ts`, `webauthn-prf.ts`, `content.ts`, `passkey-bridge.ts`, `passkey-page.ts` |
+| `crates/mobile` | 13,500 | The phone apps' one interface to the shared code (UniFFI bindings for Kotlin and Swift): non-voting membership, multi-vault workspaces, local keyfile 2FA + Policy A biometric refusal, biometric wrapping-key unlock, non-blocking background Raft grant submission, CRUD (logins + `extra_urls`, notes, cards, identities, custom fields, tags, attachments, SSH public key summaries), `.osmbackup` v4/v5 export & offline verification, shared backup age reminders, non-secret conflict diff & resolution (`backup_age.rs`), FIDO CXF import/export, TOTP, password health + HIBP prefix batching, autofill/passkeys, Track 1 remote browser pairing/approval, and Android 2-of-2 release verification | `src/fill.rs`, `src/lib.rs`, `src/runtime.rs`, `src/backup_age.rs`, `tests/keyfile_2fa.rs`, `tests/backup_and_conflict.rs` |
+| `apps/mobile/android` | 22,000 | The Android app (Warm Paper/Obsidian themes, multi-vault workspaces, Keyfile 2FA + Policy A Keystore purge & bounded SAF staging, `.osmbackup` export/verify & backup reminder banner, in-app conflict resolution, HIBP k-Anonymity check, SSH public key view, SAF FIDO CXF import/export, Remote browsers, Keystore `wrapping-key-v1` biometric unlock, opt-in `UpdateChecker.kt` 2-of-2 verification with zero `REQUEST_INSTALL_PACKAGES`), autofill service, and Android 14+ Credential Manager provider | `BiometricUnlock.kt`, `FingerprintPrompts.kt`, `UpdateChecker.kt`, `BreachChecker.kt`, `VaultSession.kt`, `MainActivity.kt`, `autofill/*`, `passkey/*` |
+| `apps/mobile/ios` | 13,600 | The iOS app (Warm Paper/Obsidian themes, multi-vault workspaces, Keyfile 2FA + Policy A Keychain purge & bounded `0600` temp staging, `.osmbackup` export/verify & backup reminder banner, in-app conflict resolution, HIBP k-Anonymity check, SSH public key view, document-picker FIDO CXF import/export, Remote browsers) and its AutoFill extension (passwords + `extra_urls`, inline sign-up generation, iOS 17+ Passkeys + keyfile UV, iOS 18+ text insertion, iOS 26.2+ save) | `App/Screens.swift`, `App/VaultModel.swift`, `Shared/UnlockFields.swift`, `Shared/BiometricUnlock.swift`, `Shared/Describe.swift`, `Shared/FillRequester.swift`, `AutoFill/CredentialProviderViewController.swift`, `AutoFill/FillModel.swift`, `AutoFill/FillView.swift`, `Tests/main.swift` |
 
 Everything else in the Rust workspaces forbids `unsafe`; those three crates
 allow it only in their platform calls, and `crates/mobile` denies it in its
@@ -51,8 +52,8 @@ bindings print (see the threat model).
 ## Trust boundaries in one paragraph each
 
 **Disk.** A vault file holds ciphertext, signed revision headers, and
-wrapped keys (256-bit symmetric Argon2id + XChaCha20-Poly1305). The password (Argon2id) or the recovery key unwraps a
-per-device root key, which unwraps the rest. Since format 8 (Phase 10) a
+wrapped keys (256-bit symmetric Argon2id + XChaCha20-Poly1305). The password (Argon2id)—optionally combined with a local keyfile (`1 B..=1 MiB` non-symlink regular file via `HKDF-SHA256` `osm-password-keyfile-v1` and `password+keyfile` AAD, [ADR 0007](adr/0007-two-factor-vault-unlock.md))—or the independent recovery key unwraps a
+per-device root key, which unwraps the rest; under Policy A, enabling local keyfile 2FA blocks and purges OS biometric unlock across Desktop, Android, and iOS. Encrypted file attachments ([ADR 0004](adr/0004-encrypted-file-attachments.md)) live beside the vault in `0700`/`0600` chunked `OSMBLOB1` files keyed by per-blob random keys stored inside item revisions and stream into `OSM-BACKUP5` backups. Since format 8 (Phase 10) a
 seal under the root key covers which rows the file holds; rows a file
 writer takes out or changes are reported at the next unlock. A file
 writer can still roll the file back, whole or the sealed rows together with
@@ -205,7 +206,7 @@ verification.
   Firefox skips one test of its own passkeys); and the dependency policy
   and advisory audits. Automated CI runs across all three desktop OSes on
   every push and pull request: `.github/workflows/ci.yml` (`ubuntu-22.04`
-  and `macos-15`, including 90 Playwright WebKit desktop window tests) and
+  and `macos-15`, including 122 Playwright WebKit desktop window tests) and
   `.github/workflows/windows.yml` (`windows-latest` MSVC build and tests,
   including the Windows named-pipe browser link), plus continuous fuzzing and
   advisory audits across all fifteen targets in
@@ -230,8 +231,8 @@ verification.
   Outside reviewers can also run the independent zero-dependency reference
   verifier (`node scripts/verify-vectors.mjs` and
   `node --test scripts/verify-vectors.test.mjs`, wired into `scripts/check.sh`
-  and CI) to recompute and verify 181 assertions across all eight frozen
-  cryptographic vector files (`vault-core/{vectors,vectors-8,vectors-attachments}.json`,
+  and CI) to recompute and verify 189 assertions across all nine frozen
+  cryptographic vector files (`vault-core/{vectors,vectors-8,vectors-attachments,vectors-keyfile}.json`,
   `vault-membership/{vectors,without-vote,pq}.json`, and
   `vault-sync/{vectors,vectors-osk2}.txt`) using only Node's built-in
   `node:crypto` (OpenSSL), pure-JS HChaCha20, and pure-JS RFC 9180 HPKE Base
@@ -242,13 +243,17 @@ verification.
 - Property tests on every parser that takes outside input, and crash tests
   that kill a process writing to a vault (Phase 6a stop 2); coverage-guided
   fuzzing of fifteen targets over those parsers, `scripts/fuzz.sh` (including
-  `import` across 9 formats including Proton Pass JSON/CSV and FIDO CXF +
-  SHA-256/512 TOTP, `passkey_options` across browser JSON and iOS `from_parts`,
-  `browser_messages` covering `signup_request` / `identity_request` v2 and
-  `save_request` v3, `update_verify` covering hybrid PQ manifest +
+  `import` across 13 branches covering KeePass `.kdbx` import/export round-trip,
+  1Password `.1pux`/CSV, Apple Passwords CSV, LastPass CSV, Bitwarden JSON,
+  Proton Pass JSON/CSV, FIDO CXF JSON round-trip, Chrome/Firefox/KeePassXC CSV,
+  and SHA-1/256/512 TOTP, `passkey_options` across browser JSON and iOS
+  `from_parts`, `browser_messages` covering `signup_request` / `identity_request`
+  v2 and `save_request` v3, `update_verify` covering hybrid PQ manifest +
   Sigstore/DER/SLSA verification, `attachments`, `vault_registry`, and
-  `ssh_agent`), with minimized corpora kept in `fuzz/corpus/` and replayed
-  under AddressSanitizer on every core/fuzz push and PR.
+  `ssh_agent` covering SSH agent framing, `SSHSIG` validation, PEM import, and
+  `allowed_signers` principal checks), with minimized corpora kept in
+  `fuzz/corpus/` and replayed under AddressSanitizer on every core/fuzz push and
+  PR.
 - The release scripts and the reproducibility check: see
   [release.md](release.md).
 
@@ -311,9 +316,32 @@ verification.
 14. For 2-of-2 verified update delivery ([ADR 0003](adr/0003-verified-update-delivery.md),
     `crates/update-verify`): are the hybrid **Ed25519 + FIPS 204 ML-DSA-65**
     signature verification (`libcrux-ml-dsa`), strict duplicate-key JSON
-    rejection, zero-dep ASN.1 DER Fulcio SAN/OID extraction, RFC 6962 Rekor
-    inclusion & checkpoint checks, GitHub-only redirect allowlist, and Desktop
-    TOCTOU re-hash + lock-before-handoff free from bypass or downgrade flaws?
+    rejection, single-DSSE enforcement, zero-dep ASN.1 DER Fulcio SAN/OID
+    extraction, RFC 6962 Rekor inclusion & checkpoint checks, GitHub-only
+    redirect allowlist, and Desktop TOCTOU re-hash + lock-before-handoff free
+    from bypass or downgrade flaws?
+15. For encrypted file attachments ([ADR 0004](adr/0004-encrypted-file-attachments.md))
+    and multi-vault workspaces ([ADR 0005](adr/0005-multi-vault-workspaces.md)):
+    are chunked `OSMBLOB1` key/nonce derivations, `OSM-BACKUP5` streaming frame
+    authentication, pull-only `Channel::Blobs` bounds, and cross-slot isolation
+    (including zero-plaintext Move/Copy and slot-scoped auto-backup rotation)
+    free from cross-vault leakage or truncation flaws?
+16. For the opt-in Native SSH Agent and Git signing ([ADR 0006](adr/0006-native-ssh-agent.md),
+    `crates/vault-core/src/ssh.rs`, `apps/desktop/src-tauri/src/ssh_agent.rs`):
+    are peer-UID / Windows SID DACL checks, `SSHSIG` namespace & hash parsing,
+    `allowed_signers` principal validation, and RAM-only 10-minute grace
+    invalidation sound?
+17. For opt-in local keyfile 2FA ([ADR 0007](adr/0007-two-factor-vault-unlock.md),
+    `crates/vault-core/src/keyfile.rs`, `crates/vault-core/src/crypto.rs`,
+    `crates/mobile/src/runtime.rs`): are the `osm-password-keyfile-v1`
+    HKDF-SHA256 construction, `password+keyfile` AAD anti-downgrade property,
+    symlink/TOCTOU refusal, Policy A biometric blocking/purge, and bounded
+    mobile private temp staging free from bypass or residual-copy flaws?
+18. For encrypted KeePass `.kdbx` v4.0 export (`crates/vault-core/src/kdbx.rs`),
+    `osm-cli run -- <cmd>` secret injection (`crates/osm-cli/src/run.rs`), and
+    automatic `.osmbackup` v5 rotation (`apps/desktop/src-tauri/src/auto_backup.rs`):
+    are XML escaping, `HmacBlockStream` framing, `LockedOnDrop` / fail-closed
+    `osm://` resolution, and managed-prefix rotation isolation sound?
 
 ## What is known to be missing
 
@@ -335,21 +363,23 @@ Windows Hello prompts are implemented and built/tested in CI
 Windows desktop; live interactive Touch ID prompts on a packaged macOS
 `.app` (for vault unlock and passkeys) were not driven by an automated
 test; the backup screens and the system's file dialogs were driven in the
-real app only on Linux; the desktop app (`desktop-v0.6.0`,
-macOS/Linux `.deb` & `.AppImage`/Windows, 2-of-2 hybrid PQ signed release), browser
-extension (`0.3.1` live on both Chrome Web Store and Firefox Add-ons),
-and signed Android APK (`android-v0.7.0`, GitHub Releases with byte-for-byte
-CI `attest-android.yml` parity across 542 entries and 2-of-2 hybrid PQ signed
-manifest; offered to F-Droid via `fdroiddata!57672`, reopening after
-`2026-12-30` for F-Droid's 3-month rule; `0.5.1` instant biometric unlock
+real app only on Linux; the desktop app (`desktop-v0.8.0`,
+macOS/Linux `.deb` & `.AppImage`/Windows, 2-of-2 hybrid PQ signed release),
+`osm-cli` (`cli-v0.1.0`, 5-target 2-of-2 hybrid PQ signed release + Homebrew
+Formula), browser extension (`0.3.3` live on both Chrome Web Store and Firefox
+Add-ons), and signed Android APK (`android-v0.8.2`, GitHub Releases with
+byte-for-byte CI `attest-android.yml` parity across 542 entries and 2-of-2
+hybrid PQ signed manifest; offered to F-Droid via `fdroiddata!57672`, reopening
+after `2026-12-30` for F-Droid's 3-month rule; `0.5.1` instant biometric unlock
 verified on the owner's physical phone) are released, while the iOS app has no
-release and has run only in a simulator (live Safari/app WebAuthn passkeys and
-physical-camera QR scans on iPhone and Android remain untested on real
-phones); portable FIDO CXF 1.0 JSON export and import are implemented across
-`vault-core`, Desktop, Android (SAF), and iOS (document picker), while
-encrypted FIDO CXP protocol transfer is not yet implemented; live hardware
-WebAuthn PRF (Touch ID / Windows Hello / YubiKey) in Track 2 and hosted
-public-internet `osm-relay --ws-listen` trials remain unrun; and live in-app
-**Check for updates** 2-of-2 verify, lock, and `.dmg` handoff passed end to end
-on macOS Apple Silicon (`0.4.1 -> 0.6.0`, key `f237ce5adafd7d75`, Rekor
+release and has run only in a simulator (live Safari/app WebAuthn passkeys,
+physical-camera QR scans, and live interactive walkthroughs of mobile backup
+reminders, conflict resolution, and keyfile 2FA remain untested on real phones);
+portable FIDO CXF 1.0 JSON export/import and encrypted KeePass `.kdbx` v4.0
+export (Desktop) are implemented, while encrypted FIDO CXP protocol transfer is
+not yet implemented; live hardware WebAuthn PRF (Touch ID / Windows Hello /
+YubiKey) in Track 2, live Desktop system-tray / Windows Hello / Linux sessions,
+and hosted public-internet `osm-relay --ws-listen` trials remain unrun; and live
+in-app **Check for updates** 2-of-2 verify, lock, and `.dmg` handoff passed end
+to end on macOS Apple Silicon (`0.4.1 -> 0.6.0`, key `f237ce5adafd7d75`, Rekor
 `#4410734515`), while live Windows, Linux, and Android handoffs remain unrun.

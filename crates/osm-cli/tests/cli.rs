@@ -30,7 +30,13 @@ fn run_cli(args: &[&str], stdin_data: Option<&str>) -> Output {
     let mut child = cmd.spawn().expect("spawn osm-cli");
     if let Some(input) = stdin_data {
         let mut handle = child.stdin.take().expect("stdin pipe");
-        handle.write_all(input.as_bytes()).expect("write stdin");
+        if let Err(err) = handle.write_all(input.as_bytes()) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write stdin: {err}"
+            );
+        }
     }
     child.wait_with_output().expect("wait osm-cli")
 }
@@ -483,7 +489,13 @@ fn run_cli_with_env(args: &[&str], stdin_data: Option<&str>, envs: &[(&str, &str
     let mut child = cmd.spawn().expect("spawn osm-cli");
     if let Some(input) = stdin_data {
         let mut handle = child.stdin.take().expect("stdin pipe");
-        handle.write_all(input.as_bytes()).expect("write stdin");
+        if let Err(err) = handle.write_all(input.as_bytes()) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write stdin: {err}"
+            );
+        }
     }
     child.wait_with_output().expect("wait osm-cli")
 }

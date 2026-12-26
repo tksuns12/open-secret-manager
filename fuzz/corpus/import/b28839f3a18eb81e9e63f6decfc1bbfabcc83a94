@@ -1,0 +1,4 @@
+Title,Url,Username,Password,OTPAuth,Favorite,Tags,Notes
+Bank,eds
+Bank,httpOJQ&algorithm=SHA512,true,wo:GY3&TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512,true,work;dev,n
+https://bank.example,a,p,otpauth:GY3&TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512,true,work;dev,n

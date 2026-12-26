@@ -1,0 +1,13 @@
+type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://github.com,,a@example.test,octo,p,n,otpauth:/sername,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://gitGitHub,https://gipe,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://github.com,,a@example.test,octo,p,n,otpauth:/sername,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://gitGitHub,https://github.com,,a@example.test,octo,p,n,otpauth:/sername,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://github.com,,a@exats.peemlt,octo,p,n,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,Visa,,,,,"","{""cardholderName"":/totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,Visa,,,,,"","{""cardholderName"":""Owner"",""number"":""4111111111111111"",""cardType"":2,""expirationDate"":""2029-05"",hub.com,,a@example.test,octo,p,n,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,VisH,,,,,"","{""cardholderName"":/totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,Visa,,,,,"","{""cardholderName"":""Owner"",""number"":""4111111111111111"",""cardType"":2,""expirationDate"":""2029-05"",""verificationNumber"":""123"",""note"":""memo""}",,1,2,Personalthub.com,,a@example.test,octo,p,n,otpauth:/sername,password,note,totp,createTime,modifyTime,vault
+login,GitHub,https://github.com,,a@example.test,octo,p,n,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,Visa,,,,,"","{""cardholderName"":/totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal
+creditCard,Visa,,,,,"","{""card:""123"",""note"":""memo""}",,1,2,Personal

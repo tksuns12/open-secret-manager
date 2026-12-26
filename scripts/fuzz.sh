@@ -131,9 +131,16 @@ seed("import", "fido-cxf", b"\x05" + json.dumps({"version": {"major": 1, "minor"
 seed("import", "totp-sha512", b"\x06otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA&digits=8&period=30&algorithm=SHA512")
 seed("import", "protonpass-json", b"\x07" + json.dumps({"version": "1.24.0", "encrypted": False, "vaults": {"share1": {"name": "Personal", "items": [{"state": 1, "pinned": True, "data": {"type": "login", "metadata": {"name": "GitHub", "note": "n"}, "content": {"itemEmail": "a@example.test", "itemUsername": "octo", "password": "p", "urls": ["https://github.com"], "totpUri": "otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP"}, "extraFields": [{"fieldName": "PIN", "type": "hidden", "data": {"content": "1234"}}]}}, {"state": 1, "data": {"type": "creditCard", "metadata": {"name": "Visa", "note": ""}, "content": {"cardholderName": "Owner", "number": "4111111111111111", "cardType": 2, "expirationDate": "2029-05", "verificationNumber": "123"}}}]}}}).encode())
 seed("import", "protonpass-csv", b"\x08type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault\nlogin,GitHub,https://github.com,,a@example.test,octo,p,n,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,1,2,Personal\ncreditCard,Visa,,,,,\"\",\"{\"\"cardholderName\"\":\"\"Owner\"\",\"\"number\"\":\"\"4111111111111111\"\",\"\"cardType\"\":2,\"\"expirationDate\"\":\"\"2029-05\"\",\"\"verificationNumber\"\":\"\"123\"\",\"\"note\"\":\"\"memo\"\"}\",,1,2,Personal\n")
-seed("import", "kdbx-v3", b"\x09" + open("crates/vault-core/fixtures/kdbx/v3-aes-salsa20.kdbx", "rb").read())
-seed("import", "kdbx-v4", b"\x09" + open("crates/vault-core/fixtures/kdbx/v4-argon2id-chacha20.kdbx", "rb").read())
-seed("import", "kdbx-v4-keyfile", b"\x09" + open("crates/vault-core/fixtures/kdbx/v4-argon2d-keyfile.kdbx", "rb").read() + b"\x00" + open("crates/vault-core/fixtures/kdbx/sample.keyx", "rb").read())
+seed("import", "apple-passwords", b"\x09\xef\xbb\xbfTitle,URL,Username,Password,Notes,OTPAuth\r\nBank,https://bank.example,alice,pw,note,otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP\r\n")
+seed("import", "lastpass", b"\x0aurl,username,password,totp,extra,name,grouping,fav\r\nhttps://bank.example,alice,pw,JBSWY3DPEHPK3PXP,note,Bank,Work\\Finance,1\r\nhttp://sn,,,,\"NoteType:Generic\nSecret\",Memo,Docs,0\r\n")
+import io, zipfile
+pux_buf = io.BytesIO()
+with zipfile.ZipFile(pux_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("export.data", json.dumps({"accounts": [{"vaults": [{"attrs": {"name": "Work"}, "items": [{"uuid": "i1", "favIndex": 1, "categoryUuid": "001", "state": "active", "overview": {"title": "GitHub", "url": "https://github.com", "urls": [{"label": "primary", "url": "https://github.com"}, {"label": "alt", "url": "https://ghe.example.test"}], "tags": ["dev"]}, "details": {"loginFields": [{"value": "octo", "designation": "username", "fieldType": "T"}, {"value": "pw", "designation": "password", "fieldType": "P"}], "notesPlain": "note", "sections": [{"title": "Sec", "fields": [{"title": "otp", "id": "t1", "value": {"totp": "otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP"}}]}]}}]}]}]}))
+seed("import", "1password-1pux", b"\x0b" + pux_buf.getvalue())
+seed("import", "kdbx-v3", b"\x0c" + open("crates/vault-core/fixtures/kdbx/v3-aes-salsa20.kdbx", "rb").read())
+seed("import", "kdbx-v4", b"\x0c" + open("crates/vault-core/fixtures/kdbx/v4-argon2id-chacha20.kdbx", "rb").read())
+seed("import", "kdbx-v4-keyfile", b"\x0c" + open("crates/vault-core/fixtures/kdbx/v4-argon2d-keyfile.kdbx", "rb").read() + b"\x00" + open("crates/vault-core/fixtures/kdbx/sample.keyx", "rb").read())
 for frozen in ["crates/vault-peer/fixtures/members.json", "crates/vault-peer/fixtures/pairing-replies.json"]:
     for name, value in json.load(open(frozen)).items():
         if isinstance(value, dict) and "body" in value:
@@ -211,7 +218,10 @@ seed("vault_registry", "color-valid", b"\x03emerald")
 seed("ssh_agent", "req-identities", b"\x00\x0b")
 seed("ssh_agent", "req-sign-empty", b"\x00\x0d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
 seed("ssh_agent", "sshsig-git", b"\x01SSHSIG\x00\x00\x00\x03git\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x04abcd")
+seed("ssh_agent", "sshsig-git-sha256", b"\x01SSHSIG\x00\x00\x00\x03git\x00\x00\x00\x00\x00\x00\x00\x06sha256\x00\x00\x00\x04abcd")
 seed("ssh_agent", "pem-header", b"\x02-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n")
+seed("ssh_agent", "allowed-signers-ok", b"\x03alice@example.test\x00ssh-ed25519\x00AAAAC3NzaC1lZDI1NTE5AAAAIA==")
+seed("ssh_agent", "ssh-key-json", b"\x04" + json.dumps({"algorithm": "ed25519", "public_key": "ssh-ed25519 AAAA", "fingerprint": "SHA256:test", "private_key": "AAAA", "comment": "git", "created_at": 1700000000}).encode())
 EOF
 
 # Generate a streaming OSM-BACKUP5 binary seed (with an encrypted attachment)
