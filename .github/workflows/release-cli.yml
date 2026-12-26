@@ -68,12 +68,19 @@ jobs:
         run: |
           cargo build --release --locked -p osm-cli --target "$RUST_TARGET"
           version=$(awk '
-            /^\[workspace\.package\]$/ { in_ws = 1; next }
-            /^\[/ { in_ws = 0 }
-            in_ws && /^version = / { gsub(/"/, "", $3); print $3; exit }
-          ' Cargo.toml)
+            /^\[package\]$/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^version = / { gsub(/"/, "", $3); print $3; exit }
+          ' crates/osm-cli/Cargo.toml)
           if [ -z "$version" ]; then
-            echo "Could not read workspace version from Cargo.toml" >&2
+            version=$(awk '
+              /^\[workspace\.package\]$/ { in_ws = 1; next }
+              /^\[/ { in_ws = 0 }
+              in_ws && /^version = / { gsub(/"/, "", $3); print $3; exit }
+            ' Cargo.toml)
+          fi
+          if [ -z "$version" ]; then
+            echo "Could not read osm-cli version from Cargo.toml" >&2
             exit 1
           fi
           bin="target/${RUST_TARGET}/release/osm-cli"
@@ -150,11 +157,16 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: |
           cargo build --release --locked -p osm-cli --target x86_64-pc-windows-msvc
-          $cargoToml = Get-Content Cargo.toml -Raw
-          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
-            throw "Could not read workspace version from Cargo.toml"
+          $cliToml = Get-Content crates/osm-cli/Cargo.toml -Raw
+          if ($cliToml -match '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            $cargoToml = Get-Content Cargo.toml -Raw
+            if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+              throw "Could not read osm-cli version from Cargo.toml"
+            }
+            $version = $Matches[1]
           }
-          $version = $Matches[1]
           $bin = "target/x86_64-pc-windows-msvc/release/osm-cli.exe"
           if (-not (Test-Path $bin)) { throw "Expected binary missing: $bin" }
           $dirName = "osm-cli-$version-windows-x64"

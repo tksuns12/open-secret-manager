@@ -1,0 +1,1 @@
+Adds optional per-device local keyfile 2FA (Password + Keyfile via HKDF-SHA256, ADR-0007) with Policy A biometric blocking and bounded private keyfile staging; adds multiple URLs/origins per login with exact HTTPS origin matching; adds shared 1-day/30-day backup reminder banners and in-app conflict review and resolution.
