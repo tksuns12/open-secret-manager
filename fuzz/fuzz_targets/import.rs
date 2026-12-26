@@ -7,8 +7,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use osm_vault_core::{
-    export_fido_cxf_bytes, preview_import, preview_kdbx_import_with_limits, totp_code,
-    CxfExportOptions, ImportFormat, KdbxLimits,
+    export_fido_cxf_bytes, export_kdbx, preview_import, preview_kdbx_import_with_limits, totp_code,
+    CxfExportOptions, ImportFormat, KdbxCipher, KdbxExportOptions, KdbxLimits,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -70,17 +70,47 @@ fuzz_target!(|data: &[u8]| {
                 max_argon2_parallelism: 2,
                 max_decompressed_bytes: 512 * 1024,
             };
-            let _ = preview_kdbx_import_with_limits(bytes, "kdbx4-chacha-pass", None, limits);
+            let export_opts = KdbxExportOptions {
+                cipher: KdbxCipher::ChaCha20,
+                database_name: "fuzz".into(),
+                argon2_memory_bytes: 64 * 1024,
+                argon2_iterations: 1,
+                argon2_parallelism: 1,
+                exported_at: 1_700_000_000,
+            };
+            if let Ok(preview) =
+                preview_kdbx_import_with_limits(bytes, "kdbx4-chacha-pass", None, limits)
+            {
+                if preview.items().len() <= 8 {
+                    let _ = export_kdbx(
+                        preview.items(),
+                        &[],
+                        "kdbx4-chacha-pass",
+                        None,
+                        &export_opts,
+                    );
+                }
+            }
             let _ = preview_kdbx_import_with_limits(bytes, "kdbx3-master-pass", None, limits);
             if let Some(split) = bytes.iter().position(|&b| b == 0) {
                 let (db, kf) = bytes.split_at(split);
                 if kf.len() > 1 {
-                    let _ = preview_kdbx_import_with_limits(
+                    if let Ok(preview) = preview_kdbx_import_with_limits(
                         db,
                         "kdbx4-argon2d-pass",
                         Some(&kf[1..]),
                         limits,
-                    );
+                    ) {
+                        if preview.items().len() <= 8 {
+                            let _ = export_kdbx(
+                                preview.items(),
+                                &[],
+                                "kdbx4-argon2d-pass",
+                                Some(&kf[1..]),
+                                &export_opts,
+                            );
+                        }
+                    }
                 }
             }
         }

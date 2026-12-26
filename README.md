@@ -52,28 +52,48 @@ and send: [PRIVACY.md](PRIVACY.md).
 ## Highlights
 
 - **Encrypted local vaults, multi-vault workspaces &amp; portable formats:**
-  logins, passkeys (WebAuthn), RFC 6238 TOTP codes (SHA-1/256/512 + QR scan),
-  payment cards, structured identities, secure notes, write-only custom fields,
-  tags, **bounded encrypted file attachments** (`<= 10 MiB`/file, `<= 512 MiB`/vault,
+  logins (with **multiple URLs / exact HTTPS origins** per item), passkeys
+  (WebAuthn), RFC 6238 TOTP codes (SHA-1/256/512 + QR scan), payment cards,
+  structured identities, secure notes, write-only custom fields, tags,
+  **bounded encrypted file attachments** (`<= 10 MiB`/file, `<= 512 MiB`/vault,
   streaming Backup v5, pull-only peer sync; [ADR 0004](docs/adr/0004-encrypted-file-attachments.md)),
   **cryptographically isolated multi-vault workspaces** (up to 8 vaults with
   simultaneous unlock, unified cross-vault autofill badges, and zero-plaintext
-  Move/Copy; [ADR 0005](docs/adr/0005-multi-vault-workspaces.md)), on-device
-  password health + **opt-in HIBP k-Anonymity breach check** (default OFF,
-  manual confirmation, padded 5-char SHA-1 prefixes), password/passphrase
-  generation, and **existing `.osmbackup` (v4/v5) integrity verification**
-  (active vault or offline paper recovery key). Imports from **Bitwarden JSON,
-  Proton Pass JSON/CSV, FIDO CXF 1.0 JSON, 1Password CSV, KeePassXC CSV, Chrome
-  CSV, and Firefox CSV**, with portable **FIDO CXF 1.0 JSON export** across
-  Desktop, Android, and iOS.
-- **Opt-in Native SSH Agent ([ADR 0006](docs/adr/0006-native-ssh-agent.md)):**
-  store or generate `ssh-ed25519` and `ecdsa-sha2-nistp256` keys inside your
-  encrypted vault (zero new dependencies, zero plaintext private keys on disk
-  or in WebView/mobile UI). Turn on the local SSH Agent in Desktop Settings
-  (`0600` Unix socket with peer-UID check or Windows owner-only SID DACL named
-  pipe) to sign SSH logins and Git commits (`SSHSIG`) across all unlocked
-  vaults with an explicit per-request approval modal (Approve once by default,
-  or optional 10-minute per-key RAM grace cleared immediately on lock/sleep).
+  Move/Copy; [ADR 0005](docs/adr/0005-multi-vault-workspaces.md)),
+  **opt-in local keyfile 2FA** (Password + local keyfile via HKDF-SHA256 across
+  Desktop, CLI, Android, and iOS with strict Policy A biometric blocking;
+  [ADR 0007](docs/adr/0007-two-factor-vault-unlock.md)), on-device password
+  health + **opt-in HIBP k-Anonymity breach check** (default OFF, manual
+  confirmation, padded 5-char SHA-1 prefixes), password/passphrase generation,
+  **printable offline Emergency Recovery Kit** (memory-only QR SVG),
+  **opt-in automatic local encrypted `.osmbackup` v5 snapshots with verified
+  rotation**, and **existing `.osmbackup` (v4/v5) integrity verification**
+  (active vault or offline paper recovery key). Imports from **KeePass `.kdbx`
+  (v3.1/v4), Bitwarden JSON, Proton Pass JSON/CSV, 1Password `.1pux`/CSV, Apple
+  Passwords CSV, LastPass CSV, FIDO CXF 1.0 JSON, KeePassXC CSV, Chrome CSV,
+  and Firefox CSV**, with portable **encrypted KeePass `.kdbx` v4.0 export**
+  (Desktop) and **FIDO CXF 1.0 JSON export** (Desktop, Android, iOS).
+- **Opt-in Native SSH Agent &amp; Git commit signing ([ADR 0006](docs/adr/0006-native-ssh-agent.md)):**
+  store, generate, or import (including passphrase-protected OpenSSH)
+  `ssh-ed25519` and `ecdsa-sha2-nistp256` keys inside your encrypted vault
+  (zero new dependencies, zero plaintext private keys on disk or in WebView/mobile
+  UI). Turn on the local SSH Agent in Desktop Settings (`0600` Unix socket with
+  peer-UID check or Windows owner-only SID DACL named pipe) to sign SSH logins
+  and Git commits (`SSHSIG` validation, `allowed_signers` export, and OS
+  `git config` snippets) across all unlocked vaults with an explicit
+  per-request approval modal (Approve once by default, or optional 10-minute
+  per-key RAM grace cleared immediately on lock/sleep).
+- **Read-only local CLI (`osm-cli`, [docs/cli.md](docs/cli.md)):**
+  verify `.osmbackup` archives offline, list items, generate live TOTP codes,
+  print SSH public keys, inject `osm://` secret references into subprocess
+  environments (`osm-cli run -- <cmd>` with fail-closed resolution and
+  `LockedOnDrop`), unlock keyfile-protected vaults (`--keyfile`), and generate
+  `bash`/`zsh`/`fish` shell completions.
+- **Sync diagnostics, conflict resolution &amp; Desktop tray mode:**
+  explicit user-triggered P2P / `osm-relay` connection diagnostics, side-by-side
+  non-secret conflict diff UI on Desktop, shared backup reminder banners and
+  in-app conflict resolution on Android and iOS, and opt-in Desktop system tray /
+  menu bar mode (`keepInTray`, default OFF).
 - **Hybrid post-quantum cryptography:** pure-Rust formally verified Cryspen
   `libcrux-ml-kem` (`X25519MLKEM768` TLS 1.3 + `OSK2` `X25519 + ML-KEM-768`
   epoch-key envelopes with anti-downgrade) and `libcrux-ml-dsa` (**Ed25519 +
@@ -141,7 +161,8 @@ computer, a browser, and a phone sharing one vault.
 | --- | --- |
 | macOS 14 or later, Apple Silicon | `brew install --cask tksuns12/tap/open-secret-manager` (update with `brew upgrade --cask open-secret-manager`), or the disk image from [Releases](https://github.com/tksuns12/open-secret-manager/releases). It is not notarized, so macOS refuses to open it the first time; choose **Open Anyway** in System Settings › Privacy & Security. [Verify checksums, Sigstore provenance, and 2-of-2 manifest](docs/release.md#how-to-verify-a-download) first. |
 | Windows 10 or later, x86_64 | The `-windows-x64-setup.exe` NSIS user installer from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (WinGet manifests in `packaging/winget/`): needs no administrator and is not signed, so Windows SmartScreen warns the first time; choose **More info**, then **Run anyway**. [Verify the download](docs/release.md#how-to-verify-a-download) first. Tried by the project's owner on one Windows computer, [as far as docs/release.md says](docs/release.md#supported-configurations). |
-| Linux, x86_64 | The `.deb` or portable `.AppImage` from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (each with its own Sigstore SLSA v1 bundle and 2-of-2 signed manifest; run `chmod +x` on the `.AppImage` after [verifying](docs/release.md#how-to-verify-a-download)). Built on Ubuntu 22.04, not yet tried on a Linux desktop. |
+| Linux, x86_64 | The `.deb` or portable `.AppImage` from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (each with its own Sigstore SLSA v1 bundle and 2-of-2 signed manifest; run `chmod +x` on the `.AppImage` after [verifying](docs/release.md#how-to-verify-a-download)), or build the minimal-permission Flatpak manifest (`packaging/flatpak/`). Built on Ubuntu 22.04, not yet tried on a Linux desktop. |
+| CLI (`osm-cli`, macOS / Linux / Windows) | `brew install tksuns12/tap/osm-cli` on macOS/Linux, or verified release archives (`cli-v*`) from [Releases](https://github.com/tksuns12/open-secret-manager/releases). See [docs/cli.md](docs/cli.md). |
 | Android 9 or later, 64-bit ARM | The signed APK from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (verified byte-for-byte reproducible against CI's `apk-contents.sha256.sigstore.json`), or [F-Droid](https://f-droid.org/packages/org.opensecretmanager.app/) once `fdroiddata!57672` reopens after `2026-12-30`. Both ship the exact same APK signed with [the project's certificate](docs/release.md#supported-configurations). Passkeys &amp; Credential Manager passwords require Android 14+. |
 | iOS 17 or later | No binary release: build it with Xcode and sign it with an Apple developer team of your own ([how](docs/phone-trial.md#getting-the-app-onto-the-phone)). |
 | Browsers: Chromium-based, Firefox 128 or later | [Chrome Web Store](https://chromewebstore.google.com/detail/pnjdoenkfffomcidikbkcegcpgipdjog) or [Firefox Add-ons](https://addons.mozilla.org/addon/open-secret-manager/), or build from source ([its README](apps/browser-extension/README.md#building-and-loading)). Works with the desktop app (default), paired remotely with your phone, or in opt-in standalone WASM mode. |
@@ -155,11 +176,19 @@ Authenticode certificate, no App Store, no Google Play.
 The repository is deliberately split at the security boundary:
 
 - `crates/vault-core` owns the encrypted local vault (`vault.sqlite3` and
-  zero-SQLite `StandaloneVault`), unlock state, signed revisions, passkeys,
-  structured cards &amp; identities, custom fields, tags, on-device password
-  health, imports (Bitwarden JSON, Proton Pass JSON/CSV, FIDO CXF 1.0 JSON,
-  1Password/KeePassXC/Chrome/Firefox CSV), portable FIDO CXF 1.0 export,
-  backups, recovery, password/passphrase generation, and RFC 6238 TOTP.
+  zero-SQLite `StandaloneVault`), unlock state, optional local keyfile 2FA
+  ([ADR 0007](docs/adr/0007-two-factor-vault-unlock.md)), signed revisions,
+  multiple URLs (`extra_urls`), passkeys, SSH keys &amp; `SSHSIG` parsing,
+  encrypted attachments (`.osmblob` / streaming Backup v5), structured cards
+  &amp; identities, custom fields, tags, on-device password health, imports
+  (KeePass `.kdbx` v3.1/v4, Bitwarden JSON, Proton Pass JSON/CSV, 1Password
+  `.1pux`/CSV, Apple Passwords CSV, LastPass CSV, FIDO CXF 1.0 JSON,
+  KeePassXC/Chrome/Firefox CSV), encrypted `.kdbx` v4.0 export, portable FIDO
+  CXF 1.0 export, backups, recovery, password/passphrase generation, and RFC
+  6238 TOTP.
+- `crates/osm-cli` provides the read-only local vault CLI (`verify-backup`,
+  `list`, `totp`, `ssh-pubkey`, `run -- <cmd>` secret injection, `completions`,
+  and `--keyfile` support; [docs/cli.md](docs/cli.md)).
 - `crates/vault-sync` owns authenticated ciphertext transport primitives,
   one-use invitation tokens, locked receipt, and epoch key envelopes (`OSK1`
   classical HPKE and `OSK2` hybrid `X25519 + ML-KEM-768` HPKE PSK mode). It
@@ -192,22 +221,27 @@ The repository is deliberately split at the security boundary:
   ([ADR 0001](docs/adr/0001-windows-browser-link.md))—and remotely from a
   phone (`serve_remote`).
 - `apps/desktop` is a Tauri 2 / React desktop app (macOS, Windows, Linux). Its
-  native commands own the vault, devices/sync, imports/exports, backups, opt-in
-  biometric unlock (Touch ID / Windows Hello), browser approval prompts, and
-  2-of-2 verified update checks with lock-before-handoff. Its `session` crate
-  isolates OS-specific sleep/screen-lock locking, concealed clipboard handling,
-  and biometric prompts across macOS, Linux (logind/Wayland), and Windows.
+  native commands own multi-vault workspaces, local keyfile 2FA, devices/sync
+  diagnostics &amp; conflict diffs, opt-in SSH Agent &amp; Git signing, imports &amp;
+  `.kdbx`/CXF exports, manual/automatic encrypted backups &amp; printable recovery
+  kits, opt-in system tray mode, opt-in biometric unlock (Touch ID / Windows
+  Hello), browser approval prompts, and 2-of-2 verified update checks with
+  lock-before-handoff. Its `session` crate isolates OS-specific
+  sleep/screen-lock locking, concealed clipboard handling, and biometric
+  prompts across macOS, Linux (logind/Wayland), and Windows.
 - `apps/browser-extension` is a single TypeScript + WebAssembly WebExtension
   source tree for Chromium and Firefox supporting Desktop mode (default),
   Phone-backed remote mode, and opt-in Tier 2 standalone WASM mode, tested in
   headless Chromium and Firefox.
 - `crates/mobile` and `apps/mobile` provide the UniFFI Rust interface and
   native Android (Kotlin/Compose) and iOS (SwiftUI) apps: non-voting vault
-  membership, hardware-keystore fast biometric unlock, AutoFill &amp;
-  Credential Manager / Passkeys, standalone generator, FIDO CXF import/export,
-  Remote browser approval, and (on Android) opt-in 2-of-2 verified update
-  checks. `scripts/test-mobile.sh` runs their tests on an Android emulator and
-  in iOS simulators; see [apps/mobile/README.md](apps/mobile/README.md).
+  membership, multi-vault workspaces, local keyfile 2FA, hardware-keystore fast
+  biometric unlock, AutoFill &amp; Credential Manager / Passkeys, standalone
+  generator, encrypted `.osmbackup` export/verification &amp; shared backup
+  reminders, in-app conflict resolution, FIDO CXF import/export, Remote browser
+  approval, and (on Android) opt-in 2-of-2 verified update checks.
+  `scripts/test-mobile.sh` runs their tests on an Android emulator and in iOS
+  simulators; see [apps/mobile/README.md](apps/mobile/README.md).
 
 The prototype is intentionally offline-first. Local vault use does not depend
 on a peer or a network. Devices pair by invitation and a six-digit code the

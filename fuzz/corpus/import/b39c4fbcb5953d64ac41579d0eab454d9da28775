@@ -1,0 +1,5 @@
+type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault
+login,GitHub,htd"","{""carduth:/totp/GH?secret=JBSWY4DPEHPK3PXPz1,2,Personal
+creditCard,Visa,,,,,"","{""cardh#olderName"":""Owner"",""number"":""8222222"cardTime,vault
+login,GitHub,https://github.com,,a@example.test,octo,p,n,otpauth:/totp/GH?secret=JBSWY5=DPEHPK3PXPz1,2,Personal
+creditCard,Visa,,,,,"","{""cardh#olderName"":""Owner"",""numbeé››≈››ÀŒ11111111111111""":""memo""}",,1,2,P11111111wner"",""numbeé››≈››ÀŒ11111111111111""":""memo""}",,1,2,P111111111""":""memo""}",,1,2,Personal

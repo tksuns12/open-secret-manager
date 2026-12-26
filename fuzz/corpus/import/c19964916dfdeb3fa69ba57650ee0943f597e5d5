@@ -1,0 +1,5 @@
+type,name,url,autoftofillUrls,email,username,password,note,totp,;createTrd,note
+
+Banks://setillUrls,email,username,password,note,totp,createTrd,note
+
+Banks://setehtord,nrefriatciionNumber"":""123"",""note"":""me

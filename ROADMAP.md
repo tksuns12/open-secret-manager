@@ -112,9 +112,9 @@ surface. The project explicitly does **not** intend to:
    (`bus_factor >= 2`, `two_person_review >= 50%`); per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
    are enforced in CI (`scripts/check-spdx.mjs`), and automated LLVM coverage
-   (`scripts/coverage.sh`, **94.34% total line coverage / 93.84% pure
-   production lines, 91.27% regions, 93.00% functions** across the 7 core
-   security crates) meets the OpenSSF Gold >90% statement coverage threshold.
+   (`scripts/coverage.sh`, **92.29% lines (`31,638 / 34,280`), 90.37% regions,
+   91.18% functions** across the 7 core security crates as of 2026-12-26) meets
+   the OpenSSF Gold >90% statement coverage threshold.
 4. **Additional vault capabilities within the strict security boundary:**
    Bounded encrypted file attachments ([ADR-0004](docs/adr/0004-encrypted-file-attachments.md)),
    cryptographically isolated multi-vault workspaces with simultaneous unlock

@@ -1,0 +1,1 @@
+{"version": {"mm": "sha256", "digits": 6, "period": 30}, {"type": "passkey", "credentialId": "oKGio6SlpqeoqaqrrK2urw", "rpId", 3GxnNM8JL_qp_AEvEPcAjTlSoI1Xl-hf6rpdl3"}, {"type": "custom-fields", "fields": [{"label": "PIN", "value": "1234"}]}]}]}]}

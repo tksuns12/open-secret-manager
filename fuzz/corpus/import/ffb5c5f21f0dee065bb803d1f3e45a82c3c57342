@@ -1,0 +1,5 @@
+
+url,username,password,totp,extra,name,grouping,fav
+https://bank.example,alice,pw,JBSWY3DPEHPK,3PXP,note,Bank,Work\Finance,1
+http://sn,,,,"NoteType:Generic
+Secret",Memo,Docs,0

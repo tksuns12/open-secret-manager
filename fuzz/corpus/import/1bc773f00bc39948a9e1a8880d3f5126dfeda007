@@ -1,0 +1,1 @@
+{"version": {"major" 1, "minor": 0}, "accounts": [{"id": "acc1", "collections": [{"id": "col1", "title": "Work", "items": [{"item": "it1"}]}], "items": [{"id": "it1", "title": "Site", "favorite": true, "tags": ["dev"], "scope": {"urls": ["https://example.test"]}, "creda
