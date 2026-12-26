@@ -147,6 +147,15 @@ pub enum MobileError {
     /// another phone: the device has to be removed and joined again.
     #[error("this phone no longer holds this device's network key")]
     KeystoreLost,
+    /// This vault requires a local keyfile in addition to its password (ADR-0007).
+    /// Also returned under Policy A when biometric unlock is attempted on a
+    /// keyfile-protected vault.
+    #[error("a local key file is required to unlock this vault")]
+    KeyfileRequired,
+    /// A chosen or generated keyfile could not be read or failed validation
+    /// (missing, symlink, directory, empty, or larger than 1 MiB).
+    #[error("{reason}")]
+    InvalidKeyfile { reason: String },
 }
 
 /// Why a request for a passkey is not answered here.
@@ -188,6 +197,8 @@ impl From<osm_vault_core::Error> for MobileError {
             Error::UserVerificationRequired => Self::NotVerified,
             Error::InvalidItem(reason) => Self::InvalidItem { reason },
             Error::InvalidImport(reason) => Self::InvalidImport { reason },
+            Error::KeyfileRequired => Self::KeyfileRequired,
+            Error::InvalidKeyfile(reason) => Self::InvalidKeyfile { reason },
             Error::Conflict { .. } => Self::ChangedElsewhere,
             Error::Unresolved => Self::InConflict,
             error => Self::Storage {
@@ -1810,15 +1821,93 @@ impl Device {
         self.tokio.block_on(self.inner.state())
     }
 
+    /// Whether this device's local vault requires a keyfile second factor in
+    /// addition to its password (ADR-0007 Track A). Safe to call while locked.
+    pub fn requires_keyfile(&self) -> bool {
+        self.tokio.block_on(self.inner.requires_keyfile())
+    }
+
+    /// Generates a fresh 64-byte CSPRNG keyfile at `dest_path` (`0600`,
+    /// refusing to overwrite an existing file) while the vault is unlocked.
+    pub fn generate_keyfile(&self, dest_path: String) -> Result<(), MobileError> {
+        self.tokio.block_on(
+            self.inner
+                .generate_keyfile(std::path::Path::new(&dest_path)),
+        )
+    }
+
     pub fn unlock(&self, password: String) -> Result<(), MobileError> {
         let password = Zeroizing::new(password);
         self.tokio.block_on(self.inner.unlock(&password))
+    }
+
+    /// Unlocks this device's vault with `password` and the local keyfile at
+    /// `keyfile_path` (ADR-0007). If already unlocked, re-verifies both
+    /// credentials without locking.
+    pub fn unlock_with_keyfile(
+        &self,
+        password: String,
+        keyfile_path: String,
+    ) -> Result<(), MobileError> {
+        let password = Zeroizing::new(password);
+        self.tokio.block_on(
+            self.inner
+                .unlock_with_keyfile(&password, std::path::Path::new(&keyfile_path)),
+        )
+    }
+
+    /// Enables local keyfile 2FA on this device's unlocked vault (ADR-0007
+    /// Track A). Callers must immediately disable/purge stored biometric
+    /// unlock keys (Policy A).
+    pub fn enable_keyfile(
+        &self,
+        current_password: String,
+        keyfile_path: String,
+    ) -> Result<(), MobileError> {
+        let current_password = Zeroizing::new(current_password);
+        self.tokio.block_on(
+            self.inner
+                .enable_keyfile(&current_password, std::path::Path::new(&keyfile_path)),
+        )
+    }
+
+    /// Rotates local keyfile 2FA from `current_keyfile_path` to
+    /// `new_keyfile_path` on this device's unlocked vault.
+    pub fn rotate_keyfile(
+        &self,
+        current_password: String,
+        current_keyfile_path: String,
+        new_keyfile_path: String,
+    ) -> Result<(), MobileError> {
+        let current_password = Zeroizing::new(current_password);
+        self.tokio.block_on(self.inner.rotate_keyfile(
+            &current_password,
+            std::path::Path::new(&current_keyfile_path),
+            std::path::Path::new(&new_keyfile_path),
+        ))
+    }
+
+    /// Removes local keyfile 2FA from this device's unlocked vault, returning
+    /// it to password-only unlock on this phone.
+    pub fn remove_keyfile(
+        &self,
+        current_password: String,
+        current_keyfile_path: String,
+    ) -> Result<(), MobileError> {
+        let current_password = Zeroizing::new(current_password);
+        self.tokio.block_on(self.inner.remove_keyfile(
+            &current_password,
+            std::path::Path::new(&current_keyfile_path),
+        ))
     }
 
     /// Unlocks with `password` (running Argon2id once) and returns the 32-byte
     /// derived password-wrapping key for hardware biometric storage (Android
     /// Keystore / iOS Keychain), avoiding both plaintext password persistence
     /// and repeated Argon2id work on subsequent biometric unlocks.
+    ///
+    /// Policy A (ADR-0007): refused with [`MobileError::KeyfileRequired`] when
+    /// local keyfile 2FA is active.
     pub fn unlock_for_biometric(&self, password: String) -> Result<Vec<u8>, MobileError> {
         let password = Zeroizing::new(password);
         self.tokio
@@ -1829,6 +1918,9 @@ impl Device {
     /// [`Device::unlock_for_biometric`] and unwrapped by hardware biometric
     /// authentication, skipping Argon2id while preserving full offline
     /// Argon2id protection of the vault file.
+    ///
+    /// Policy A (ADR-0007): refused with [`MobileError::KeyfileRequired`] when
+    /// local keyfile 2FA is active.
     pub fn unlock_with_key(&self, wrapping_key: Vec<u8>) -> Result<(), MobileError> {
         let wrapping_key = Zeroizing::new(wrapping_key);
         self.tokio
@@ -1852,6 +1944,24 @@ impl Device {
         let new_password = Zeroizing::new(new_password);
         self.tokio
             .block_on(self.inner.change_password(&current_password, &new_password))
+    }
+
+    /// Changes this device's password while preserving local keyfile 2FA when
+    /// enabled (`keyfile_path` is required if and only if [`Device::requires_keyfile`]
+    /// is true).
+    pub fn change_password_with_keyfile(
+        &self,
+        current_password: String,
+        keyfile_path: Option<String>,
+        new_password: String,
+    ) -> Result<(), MobileError> {
+        let current_password = Zeroizing::new(current_password);
+        let new_password = Zeroizing::new(new_password);
+        self.tokio.block_on(self.inner.change_password_with_keyfile(
+            &current_password,
+            keyfile_path.as_deref().map(std::path::Path::new),
+            &new_password,
+        ))
     }
 
     /// Whether an unlock found records taken out of the vault's file or
@@ -2303,12 +2413,27 @@ impl Device {
         path: String,
         include_passkeys: bool,
     ) -> Result<CxfExportSummary, MobileError> {
+        self.export_fido_cxf_with_keyfile_to_file(current_password, None, path, include_passkeys)
+    }
+
+    /// Verifies `current_password` (and `keyfile_path` when local keyfile 2FA
+    /// is active) and exports all live vault items as unencrypted FIDO CXF 1.0
+    /// JSON directly to `path` (`0600`, `create_new`).
+    pub fn export_fido_cxf_with_keyfile_to_file(
+        &self,
+        current_password: String,
+        keyfile_path: Option<String>,
+        path: String,
+        include_passkeys: bool,
+    ) -> Result<CxfExportSummary, MobileError> {
         let current_password = Zeroizing::new(current_password);
-        self.tokio.block_on(self.inner.export_fido_cxf_to_file(
-            &current_password,
-            std::path::Path::new(&path),
-            include_passkeys,
-        ))
+        self.tokio
+            .block_on(self.inner.export_fido_cxf_with_keyfile_to_file(
+                &current_password,
+                keyfile_path.as_deref().map(std::path::Path::new),
+                std::path::Path::new(&path),
+                include_passkeys,
+            ))
     }
 
     /// Whether this phone's vault holds the recovery wrapper needed to write

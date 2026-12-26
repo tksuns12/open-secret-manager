@@ -163,6 +163,10 @@ data class UiState(
     val breachChecking: Boolean = false,
     /** The screen that changes this phone's password is open. */
     val passwordChange: Boolean = false,
+    /** Whether the active vault on this phone requires a local key file in addition to its password (ADR-0007). */
+    val requiresKeyfile: Boolean = false,
+    /** The local keyfile 2FA management screen is open. */
+    val keyfileScreen: Boolean = false,
     /** The FIDO CXF import screen is open. */
     val cxfImport: Boolean = false,
     /** Non-secret preview of a chosen FIDO CXF file awaiting confirmation. */
@@ -304,6 +308,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     private var pendingBackupSummary: BackupExportSummary? = null
     private var pendingAttachmentExportFile: File? = null
     private var pendingAttachmentExportName: String? = null
+    private var pendingKeyfileExportFile: File? = null
     private val pendingEditorFiles = mutableMapOf<String, File>()
     /** True while this app is waiting for Android's SAF file picker to return. */
     @Volatile private var awaitingFilePicker = false
@@ -731,6 +736,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         } else {
             null
         }
+        val requiresKeyfile = activeDevice?.let { runCatching { it.requiresKeyfile() }.getOrDefault(false) } ?: false
         val remotePair = findPendingRemoteRequest()
         _state.update { current ->
             current.copy(
@@ -752,6 +758,8 @@ class VaultSession(private val context: Context, private val folder: File) {
                 },
                 deleted = current.deleted.takeIf { activeScreen == Screen.UNLOCKED },
                 passwordChange = current.passwordChange && activeScreen == Screen.UNLOCKED,
+                requiresKeyfile = requiresKeyfile,
+                keyfileScreen = current.keyfileScreen && activeScreen == Screen.UNLOCKED,
                 cxfImport = current.cxfImport && activeScreen == Screen.UNLOCKED,
                 importPreview = current.importPreview.takeIf { activeScreen == Screen.UNLOCKED },
                 cxfExport = current.cxfExport && activeScreen == Screen.UNLOCKED,
@@ -892,6 +900,29 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
+     * Unlocks with [password] and the local keyfile at SAF [keyfileUri] (ADR-0007).
+     * Copies at most 1 MiB into a private cache file, streams its digest in Rust,
+     * and securely wipes the temporary file unconditionally.
+     */
+    fun unlockWithKeyfile(
+        password: String,
+        keyfileUri: Uri,
+        onUnlocked: (() -> Unit)? = null,
+    ) = run(trText("Unlocking…"), invalidatesHealth = true) {
+        awaitingFilePicker = false
+        val temp = stageKeyfileFromUri(keyfileUri)
+        try {
+            device?.let { opened ->
+                opened.unlockWithKeyfile(password, temp.path)
+                runCatching { EarlierAppLogins.moveInto(context, opened) }
+            }
+        } finally {
+            wipeAndDelete(temp)
+        }
+        finishUnlock(onUnlocked?.let { cb -> { cb() } })
+    }
+
+    /**
      * Unlocks with [password] (running Argon2id once) and hands the derived
      * 32-byte wrapping key to [onUnlocked] on the main thread so it can be
      * sealed in Android Keystore for instant subsequent biometric unlocks.
@@ -912,11 +943,19 @@ class VaultSession(private val context: Context, private val folder: File) {
      * Unlocks with a 32-byte wrapping key decrypted from Android Keystore
      * after strong biometric verification, skipping Argon2id while wiping
      * [wrappingKey] immediately after use.
+     *
+     * Policy A (ADR-0007): if local keyfile 2FA is active, purges the stored
+     * Android Keystore unlock key immediately and refuses biometric unlock.
      */
     fun unlockWithKey(wrappingKey: ByteArray, onUnlocked: (() -> Unit)? = null) = run("Unlocking…", invalidatesHealth = true) {
         try {
             device?.let { opened ->
-                opened.unlockWithKey(wrappingKey)
+                try {
+                    opened.unlockWithKey(wrappingKey)
+                } catch (error: MobileException.KeyfileRequired) {
+                    biometricForActive().disable()
+                    throw error
+                }
                 runCatching { EarlierAppLogins.moveInto(context, opened) }
             }
         } finally {
@@ -926,15 +965,16 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
-     * Re-verifies this phone's vault password for [slotId] (or the active slot
+     * Re-verifies this phone's vault credentials for [slotId] (or the active slot
      * when `null`) while already unlocked (for passkey user verification when
      * strong biometrics are unavailable or declined). Locks and immediately
-     * re-unlocks that exact slot inside [calls] so an incorrect password fails
-     * closed and leaves that vault locked.
+     * re-unlocks that exact slot inside [calls] so wrong credentials fail
+     * closed and leave that vault locked.
      */
     fun verifyVaultPassword(
         password: String,
         slotId: String? = null,
+        keyfileUri: Uri? = null,
         done: (Boolean) -> Unit,
     ): Job = enqueueCall {
         val dev = deviceFor(slotId)
@@ -942,10 +982,27 @@ class VaultSession(private val context: Context, private val folder: File) {
             withContext(Dispatchers.Main) { done(false) }
             return@enqueueCall
         }
+        if (dev.requiresKeyfile() && keyfileUri == null) {
+            _state.update { it.copy(notice = trText("Choose this phone's local key file to verify")) }
+            withContext(Dispatchers.Main) { done(false) }
+            return@enqueueCall
+        }
         _state.update { it.copy(busy = trText("Verifying…"), notice = null) }
+        val temp = keyfileUri?.let {
+            runCatching { stageKeyfileFromUri(it) }.getOrElse { error ->
+                val msg = if (error is MobileException) describe(error) else trText("Invalid key file")
+                _state.update { state -> state.copy(busy = null, notice = msg) }
+                withContext(Dispatchers.Main) { done(false) }
+                return@enqueueCall
+            }
+        }
         val verified = try {
             if (dev.state() == DeviceState.UNLOCKED) dev.lock()
-            dev.unlock(password)
+            if (temp != null) {
+                dev.unlockWithKeyfile(password, temp.path)
+            } else {
+                dev.unlock(password)
+            }
             refresh(checkHealth = false)
             true
         } catch (error: MobileException.InvalidCredentials) {
@@ -971,6 +1028,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             runCatching { refresh() }
             false
         } finally {
+            temp?.let(::wipeAndDelete)
             _state.update { it.copy(busy = null) }
         }
         withContext(Dispatchers.Main) { done(verified) }
@@ -1674,29 +1732,204 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     fun closePasswordChange() {
+        awaitingFilePicker = false
         _state.update { it.copy(passwordChange = false) }
     }
 
-    /**
-     * Makes [new] this phone's password from now on, given [current]. The
-     * password kept for unlocking with a fingerprint is the old one, so that
-     * is turned off, to be turned on again at an unlock. A wrong current
-     * password changes nothing, and the screen stays open.
-     */
-    fun changePassword(current: String, new: String) = run(trText("Changing the password…")) {
+    fun openKeyfileScreen() {
+        clearPendingExport()
+        _state.update { it.copy(keyfileScreen = true) }
+    }
+
+    fun closeKeyfileScreen() {
+        awaitingFilePicker = false
+        clearPendingExport()
+        _state.update { it.copy(keyfileScreen = false) }
+    }
+
+    /** Returns only the sanitized display basename of a chosen SAF keyfile URI. */
+    fun displayNameForKeyfile(uri: Uri): String = displayNameOf(uri) ?: "keyfile"
+
+    /** Whether [slotId] (or the active slot when null) requires a local keyfile to unlock. */
+    fun slotRequiresKeyfile(slotId: String? = null): Boolean =
+        deviceFor(slotId)?.let { runCatching { it.requiresKeyfile() }.getOrDefault(false) } ?: false
+
+    /** Generates a 64-byte CSPRNG keyfile in Rust into a private temp file and launches SAF CreateDocument. */
+    fun prepareGeneratedKeyfile(onReady: (String) -> Unit) = run(trText("Generating key file…")) {
+        val dev = device ?: throw MobileException.NoVault()
+        clearPendingExport()
+        val temp = File(context.cacheDir, "kf-gen-${UUID.randomUUID()}.key")
+        var staged = false
         try {
-            device!!.changePassword(current, new)
+            dev.generateKeyfile(temp.path)
+            synchronized(pendingExportLock) { pendingKeyfileExportFile = temp }
+            staged = true
+            awaitingFilePicker = true
+            withContext(Dispatchers.Main) { onReady("Open Secret Manager.key") }
+        } catch (error: Throwable) {
+            if (staged) {
+                val detached = synchronized(pendingExportLock) {
+                    if (pendingKeyfileExportFile == temp) {
+                        pendingKeyfileExportFile = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                awaitingFilePicker = false
+                if (detached) staged = false
+            }
+            throw error
+        } finally {
+            if (!staged) wipeAndDelete(temp)
+        }
+    }
+
+    /** Writes the staged CSPRNG keyfile to the SAF [uri] chosen by the owner and wipes the temp file immediately. */
+    fun finishGeneratedKeyfileExport(uri: Uri?, onSaved: (Uri, String) -> Unit) {
+        awaitingFilePicker = false
+        val temp = synchronized(pendingExportLock) {
+            val file = pendingKeyfileExportFile
+            pendingKeyfileExportFile = null
+            file
+        } ?: return
+        if (uri == null) {
+            scope.launch(Dispatchers.IO) { wipeAndDelete(temp) }
+            return
+        }
+        run(trText("Saving key file…")) {
+            val buffer = ByteArray(4096)
+            try {
+                val out = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("could not open destination file")
+                out.use { output ->
+                    temp.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                val name = displayNameForKeyfile(uri)
+                _state.update { it.copy(notice = trText("Saved new key file · keep a separate backup copy")) }
+                withContext(Dispatchers.Main) { onSaved(uri, name) }
+            } finally {
+                buffer.fill(0)
+                wipeAndDelete(temp)
+            }
+        }
+    }
+
+    /** Enables local keyfile 2FA on this phone's unlocked vault and immediately disables biometrics (Policy A). */
+    fun enableKeyfile(currentPassword: String, keyfileUri: Uri, onDone: () -> Unit) =
+        run(trText("Enabling local keyfile 2FA…")) {
+            val dev = device ?: throw MobileException.NoVault()
+            val temp = stageKeyfileFromUri(keyfileUri)
+            try {
+                dev.enableKeyfile(currentPassword, temp.path)
+            } catch (error: MobileException.InvalidCredentials) {
+                _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was changed")) }
+                return@run
+            } finally {
+                wipeAndDelete(temp)
+            }
+            val biometric = BiometricUnlock(context, currentSlotId)
+            val hadFingerprint = biometric.enabled
+            biometric.disable()
+            refresh(checkHealth = false)
+            _state.update {
+                it.copy(
+                    notice = if (hadFingerprint) {
+                        trText("Local keyfile 2FA enabled · fingerprint unlock turned off")
+                    } else {
+                        trText("Local keyfile 2FA enabled")
+                    },
+                )
+            }
+            withContext(Dispatchers.Main) { onDone() }
+        }
+
+    /** Rotates local keyfile 2FA from [currentUri] to [newUri] on this phone's unlocked vault (Policy A purge). */
+    fun rotateKeyfile(currentPassword: String, currentUri: Uri, newUri: Uri, onDone: () -> Unit) =
+        run(trText("Rotating local key file…")) {
+            val dev = device ?: throw MobileException.NoVault()
+            val curTemp = stageKeyfileFromUri(currentUri, prefix = "kf-cur")
+            val newTemp = try {
+                stageKeyfileFromUri(newUri, prefix = "kf-new")
+            } catch (error: Throwable) {
+                wipeAndDelete(curTemp)
+                throw error
+            }
+            try {
+                dev.rotateKeyfile(currentPassword, curTemp.path, newTemp.path)
+            } catch (error: MobileException.InvalidCredentials) {
+                _state.update { it.copy(notice = trText("Current password or key file was rejected · nothing was changed")) }
+                return@run
+            } finally {
+                wipeAndDelete(curTemp)
+                wipeAndDelete(newTemp)
+            }
+            BiometricUnlock(context, currentSlotId).disable()
+            refresh(checkHealth = false)
+            _state.update { it.copy(notice = trText("Local key file rotated")) }
+            withContext(Dispatchers.Main) { onDone() }
+        }
+
+    /** Removes local keyfile 2FA on this phone's unlocked vault, returning it to password-only unlock. */
+    fun removeKeyfile(currentPassword: String, currentUri: Uri, onDone: () -> Unit) =
+        run(trText("Removing local keyfile 2FA…")) {
+            val dev = device ?: throw MobileException.NoVault()
+            val curTemp = stageKeyfileFromUri(currentUri, prefix = "kf-cur")
+            try {
+                dev.removeKeyfile(currentPassword, curTemp.path)
+            } catch (error: MobileException.InvalidCredentials) {
+                _state.update { it.copy(notice = trText("Current password or key file was rejected · nothing was changed")) }
+                return@run
+            } finally {
+                wipeAndDelete(curTemp)
+            }
+            refresh(checkHealth = false)
+            _state.update { it.copy(notice = trText("Local keyfile 2FA removed")) }
+            withContext(Dispatchers.Main) { onDone() }
+        }
+
+    /**
+     * Makes [new] this phone's password from now on, given [current] (and
+     * [keyfileUri] when local keyfile 2FA is active). The key kept for
+     * unlocking with a fingerprint is the old one, so that is turned off, to be
+     * turned on again at an unlock (when keyfile 2FA is off). Wrong credentials
+     * change nothing, and the screen stays open.
+     */
+    fun changePassword(current: String, new: String, keyfileUri: Uri? = null) = run(trText("Changing the password…")) {
+        val dev = device ?: throw MobileException.NoVault()
+        val temp = keyfileUri?.let { stageKeyfileFromUri(it) }
+        try {
+            dev.changePasswordWithKeyfile(current, temp?.path, new)
         } catch (error: MobileException.InvalidCredentials) {
-            _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was changed")) }
+            val msg = if (keyfileUri != null) {
+                trText("Current password or key file was rejected · nothing was changed")
+            } else {
+                trText("That is not this phone's current password · nothing was changed")
+            }
+            _state.update { it.copy(notice = msg) }
             return@run
+        } finally {
+            temp?.let(::wipeAndDelete)
         }
         val biometric = BiometricUnlock(context, currentSlotId)
         val hadFingerprint = biometric.enabled
         biometric.disable()
+        val keyfileActive = runCatching { dev.requiresKeyfile() }.getOrDefault(false)
         _state.update {
             it.copy(
                 passwordChange = false,
-                notice = if (hadFingerprint) trText("Password changed · turn on the fingerprint again at the next unlock") else trText("Password changed"),
+                notice = when {
+                    keyfileActive -> trText("Password changed · local keyfile 2FA remains active")
+                    hadFingerprint -> trText("Password changed · turn on the fingerprint again at the next unlock")
+                    else -> trText("Password changed")
+                },
             )
         }
     }
@@ -1801,19 +2034,21 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(cxfExport = false, lastExport = null) }
     }
 
-    /** Verifies [currentPassword] and writes FIDO CXF JSON directly from Rust to a private
-     * temp file before launching Android's SAF CreateDocument picker. */
+    /** Verifies [currentPassword] (and [keyfileUri] when keyfile 2FA is active) and writes FIDO CXF JSON
+     * directly from Rust to a private temp file before launching Android's SAF CreateDocument picker. */
     fun prepareCxfExport(
         currentPassword: String,
         includePasskeys: Boolean,
+        keyfileUri: Uri? = null,
         onReady: (String) -> Unit,
     ) = run(trText("Preparing export…")) {
         val dev = device ?: throw MobileException.NoVault()
         clearPendingExport()
         val temp = File(context.cacheDir, "cxf-export-${UUID.randomUUID()}.json")
+        val keyfileTemp = keyfileUri?.let { stageKeyfileFromUri(it) }
         var staged = false
         try {
-            val summary = dev.exportFidoCxfToFile(currentPassword, temp.path, includePasskeys)
+            val summary = dev.exportFidoCxfWithKeyfileToFile(currentPassword, keyfileTemp?.path, temp.path, includePasskeys)
             synchronized(pendingExportLock) {
                 pendingExportFile = temp
                 pendingExportSummary = summary
@@ -1823,7 +2058,12 @@ class VaultSession(private val context: Context, private val folder: File) {
             val suggestedName = "Open Secret Manager ${todayUtc()}.cxf.json"
             withContext(Dispatchers.Main) { onReady(suggestedName) }
         } catch (error: MobileException.InvalidCredentials) {
-            _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was exported")) }
+            val msg = if (keyfileUri != null) {
+                trText("Current password or key file was rejected · nothing was exported")
+            } else {
+                trText("That is not this phone's current password · nothing was exported")
+            }
+            _state.update { it.copy(notice = msg) }
         } catch (error: Throwable) {
             if (staged) {
                 val detached = synchronized(pendingExportLock) {
@@ -1840,6 +2080,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             }
             throw error
         } finally {
+            keyfileTemp?.let(::wipeAndDelete)
             if (!staged) wipeAndDelete(temp)
         }
     }
@@ -2093,11 +2334,34 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
+    /** Copies a SAF keyfile URI into a private cache file (`1 B..=1 MiB`) for Rust streaming.
+     * Callers MUST wipe and delete the returned file unconditionally in a `finally` block. */
+    private fun stageKeyfileFromUri(uri: Uri, prefix: String = "kf-stage"): File {
+        val temp = File(context.cacheDir, "$prefix-${UUID.randomUUID()}.bin")
+        var keep = false
+        try {
+            val copied = copyBoundedFromUri(uri, temp, MAX_KEYFILE_BYTES)
+            if (!copied) {
+                throw MobileException.InvalidKeyfile("keyfile exceeds the 1 MiB size limit")
+            }
+            if (temp.length() == 0L) {
+                throw MobileException.InvalidKeyfile("keyfile cannot be empty")
+            }
+            keep = true
+            return temp
+        } catch (error: MobileException.InvalidImport) {
+            throw MobileException.InvalidKeyfile(error.reason)
+        } finally {
+            if (!keep) wipeAndDelete(temp)
+        }
+    }
+
     private fun clearPendingExport() {
         val files = synchronized(pendingExportLock) {
             val cxf = pendingExportFile
             val backup = pendingBackupFile
             val att = pendingAttachmentExportFile
+            val keyfile = pendingKeyfileExportFile
             val editorFiles = pendingEditorFiles.values.toList()
             pendingExportFile = null
             pendingExportSummary = null
@@ -2105,8 +2369,9 @@ class VaultSession(private val context: Context, private val folder: File) {
             pendingBackupSummary = null
             pendingAttachmentExportFile = null
             pendingAttachmentExportName = null
+            pendingKeyfileExportFile = null
             pendingEditorFiles.clear()
-            listOfNotNull(cxf, backup, att) + editorFiles
+            listOfNotNull(cxf, backup, att, keyfile) + editorFiles
         }
         _state.update {
             if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
@@ -2842,6 +3107,9 @@ class VaultSession(private val context: Context, private val folder: File) {
         /** Maximum size of a verified `.osmbackup` archive (512 MiB), matching vault-core. */
         private const val MAX_BACKUP_BYTES = 512L * 1024L * 1024L
 
+        /** Maximum size of a local vault unlock keyfile (1 MiB, ADR-0007). */
+        private const val MAX_KEYFILE_BYTES = 1024L * 1024L
+
         /** Private cache-file prefixes swept on startup after a crash or process kill. */
         internal val STALE_TEMP_PREFIXES = listOf(
             "cxf-export-",
@@ -2851,6 +3119,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             "att-export-",
             "osm-backup-",
             "osm-verify-",
+            "kf-",
         )
 
         internal fun isStaleTempFile(file: File): Boolean =
@@ -2924,6 +3193,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.UpdateVerificationFailed -> error.reason
         is MobileException.RecoveryNotEnabled -> trText("Enable backups with your vault recovery key first")
         is MobileException.InvalidBackup -> error.reason
+        is MobileException.KeyfileRequired -> trText("Choose this phone's local key file to unlock")
+        is MobileException.InvalidKeyfile -> trText("Invalid key file · {reason}", "reason" to error.reason)
     }
 }
 

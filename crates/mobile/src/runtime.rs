@@ -10,7 +10,7 @@
 //! at a time, and nothing is locked while the owner compares the codes.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex as StdMutex,
@@ -366,6 +366,30 @@ impl Runtime {
         }
     }
 
+    pub(crate) async fn requires_keyfile(&self) -> bool {
+        self.vault
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(Vault::keyfile_required)
+    }
+
+    pub(crate) async fn generate_keyfile(&self, dest_path: &Path) -> Result<(), MobileError> {
+        {
+            let vault = self.vault.lock().await;
+            let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+            if !vault.is_unlocked() {
+                return Err(MobileError::Locked);
+            }
+        }
+        Vault::generate_keyfile(dest_path).map_err(|error| match error {
+            osm_vault_core::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                MobileError::FileExists
+            }
+            other => other.into(),
+        })
+    }
+
     pub(crate) async fn unlock(self: &Arc<Self>, password: &str) -> Result<(), MobileError> {
         {
             let mut vault = self.vault.lock().await;
@@ -383,6 +407,69 @@ impl Runtime {
         Ok(())
     }
 
+    pub(crate) async fn unlock_with_keyfile(
+        self: &Arc<Self>,
+        password: &str,
+        keyfile_path: &Path,
+    ) -> Result<(), MobileError> {
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if vault.is_unlocked() {
+                vault.verify_credentials(password, Some(keyfile_path))?;
+            } else {
+                vault.unlock_with_keyfile(password, keyfile_path)?;
+            }
+        }
+        if let Some(control) = self.control.lock().await.clone() {
+            self.maintain(&control).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn enable_keyfile(
+        &self,
+        current_password: &str,
+        keyfile_path: &Path,
+    ) -> Result<(), MobileError> {
+        let mut vault = self.vault.lock().await;
+        let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        vault.enable_keyfile(current_password, keyfile_path)?;
+        Ok(())
+    }
+
+    pub(crate) async fn rotate_keyfile(
+        &self,
+        current_password: &str,
+        current_keyfile_path: &Path,
+        new_keyfile_path: &Path,
+    ) -> Result<(), MobileError> {
+        let mut vault = self.vault.lock().await;
+        let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        vault.rotate_keyfile(current_password, current_keyfile_path, new_keyfile_path)?;
+        Ok(())
+    }
+
+    pub(crate) async fn remove_keyfile(
+        &self,
+        current_password: &str,
+        current_keyfile_path: &Path,
+    ) -> Result<(), MobileError> {
+        let mut vault = self.vault.lock().await;
+        let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        vault.remove_keyfile(current_password, current_keyfile_path)?;
+        Ok(())
+    }
+
     pub(crate) async fn unlock_for_biometric(
         self: &Arc<Self>,
         password: &str,
@@ -390,6 +477,9 @@ impl Runtime {
         let wrapping_key = {
             let mut vault = self.vault.lock().await;
             let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if vault.keyfile_required() {
+                return Err(MobileError::KeyfileRequired);
+            }
             if vault.is_unlocked() {
                 vault.derive_wrapping_key(password)?
             } else {
@@ -413,6 +503,9 @@ impl Runtime {
         {
             let mut vault = self.vault.lock().await;
             let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if vault.keyfile_required() {
+                return Err(MobileError::KeyfileRequired);
+            }
             if vault.is_unlocked() {
                 vault.check_wrapping_key(&key)?;
             } else {
@@ -439,6 +532,15 @@ impl Runtime {
         current: &str,
         new: &str,
     ) -> Result<(), MobileError> {
+        self.change_password_with_keyfile(current, None, new).await
+    }
+
+    pub(crate) async fn change_password_with_keyfile(
+        &self,
+        current: &str,
+        keyfile_path: Option<&Path>,
+        new: &str,
+    ) -> Result<(), MobileError> {
         if new.chars().count() < MIN_PASSWORD_CHARS {
             return Err(MobileError::PasswordTooShort {
                 minimum: MIN_PASSWORD_CHARS as u32,
@@ -446,7 +548,7 @@ impl Runtime {
         }
         let mut vault = self.vault.lock().await;
         let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
-        vault.change_password(current, new)?;
+        vault.change_password_with_keyfile(current, keyfile_path, new)?;
         Ok(())
     }
 
@@ -979,17 +1081,19 @@ impl Runtime {
         Ok(u32::try_from(dismissed).unwrap_or(u32::MAX))
     }
 
-    pub(crate) async fn export_fido_cxf_to_file(
+    pub(crate) async fn export_fido_cxf_with_keyfile_to_file(
         &self,
         current_password: &str,
+        keyfile_path: Option<&std::path::Path>,
         path: &std::path::Path,
         include_passkeys: bool,
     ) -> Result<CxfExportSummary, MobileError> {
         let vault = self.vault.lock().await;
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         let summary = vault
-            .export_fido_cxf(
+            .export_fido_cxf_with_keyfile(
                 current_password,
+                keyfile_path,
                 path,
                 osm_vault_core::CxfExportOptions { include_passkeys },
             )

@@ -15,7 +15,7 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, generator, detail, history, conflictReview, deleted, password, backup, cxfImport, cxfExport, remoteBrowsers, editor }
+    private enum Route { case items, settings, generator, detail, history, conflictReview, deleted, password, keyfile, backup, cxfImport, cxfExport, remoteBrowsers, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
@@ -23,6 +23,7 @@ struct RootView: View {
         if model.conflictReview != nil { return .conflictReview }
         if model.deleted != nil { return .deleted }
         if model.passwordChange { return .password }
+        if model.keyfileScreen { return .keyfile }
         if model.backupScreen { return .backup }
         if model.cxfImport { return .cxfImport }
         if model.cxfExport { return .cxfExport }
@@ -42,6 +43,7 @@ struct RootView: View {
         case .conflictReview: return L("Review versions")
         case .deleted: return L("Recently deleted")
         case .password: return L("Change password")
+        case .keyfile: return L("Local keyfile 2FA")
         case .backup: return L("Back up & verify")
         case .cxfImport: return L("Import FIDO CXF")
         case .cxfExport: return L("Export as FIDO CXF")
@@ -60,6 +62,7 @@ struct RootView: View {
         case .conflictReview: (model.conflictReview?.detail.title ?? L("Item"), model.closeConflictReview)
         case .deleted: (L("Settings"), model.closeDeleted)
         case .password: (L("Settings"), model.closePasswordChange)
+        case .keyfile: (L("Settings"), model.closeKeyfileScreen)
         case .backup: (model.backupOpenedFromItems ? L("Items") : L("Settings"), model.closeBackup)
         case .cxfImport: (L("Settings"), model.closeCxfImport)
         case .cxfExport: (L("Settings"), model.closeCxfExport)
@@ -209,7 +212,10 @@ struct RootView: View {
                     UnlockFields(
                         biometric: model.biometric,
                         busy: model.busy != nil,
+                        requiresKeyfile: model.requiresKeyfile,
                         onUnlock: model.unlock,
+                        onUnlockWithKeyfile: model.unlockWithKeyfile,
+                        onKeyfileError: { model.notice = $0 },
                         onBiometrics: model.unlockWithBiometrics
                     )
                     .id(model.activeSlotId)
@@ -232,6 +238,8 @@ struct RootView: View {
                 if let deleted = model.deleted { DeletedList(model: model, deleted: deleted) }
             case .password:
                 PasswordChange(model: model)
+            case .keyfile:
+                KeyfileScreen(model: model)
             case .backup:
                 BackupScreen(model: model)
             case .cxfImport:
@@ -714,6 +722,14 @@ private struct SettingsList: View {
                     .accessibilityIdentifier("export-cxf")
                 row(L("Change this phone's password"), L("Only this phone's: other devices keep their own"), model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
+                row(
+                    L("Local keyfile 2FA"),
+                    model.requiresKeyfile
+                        ? L("Enabled · password + local key file required")
+                        : L("Optional second factor for unlocking this phone"),
+                    model.openKeyfileScreen
+                )
+                .accessibilityIdentifier("settings-keyfile")
                 row(L("Breached password check"), breachSubtitle) {
                     confirmBreachCheck = true
                 }
@@ -1539,12 +1555,14 @@ private struct ConflictReviewScreen: View {
 }
 
 /// The items deleted on any device, which can be brought back as they were.
-/// This phone's password changed, given the current one.
+/// This phone's password changed, given the current one (and current keyfile when keyfile 2FA is active).
 private struct PasswordChange: View {
     @ObservedObject var model: VaultModel
     @State private var current = ""
     @State private var newPassword = ""
     @State private var again = ""
+    @State private var keyfileURL: URL? = nil
+    @State private var pickingKeyfile = false
 
     /// In characters, as the shared code counts them.
     private var long: Bool { newPassword.unicodeScalars.count >= 12 }
@@ -1561,6 +1579,26 @@ private struct PasswordChange: View {
                 SecureField("Current password", text: $current)
                     .osmField()
                     .accessibilityIdentifier("current-password")
+                if model.requiresKeyfile {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L("Current local key file"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button(keyfileURL?.lastPathComponent ?? L("Choose key file")) {
+                                pickingKeyfile = true
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy != nil)
+                            .accessibilityIdentifier("password-change-keyfile-choose")
+                            if keyfileURL != nil {
+                                Button(L("Clear")) { keyfileURL = nil }
+                                    .buttonStyle(.borderless)
+                                    .disabled(model.busy != nil)
+                            }
+                        }
+                    }
+                }
                 SecureField("New password, at least 12 characters", text: $newPassword)
                     .osmField()
                     .accessibilityIdentifier("new-password")
@@ -1570,17 +1608,231 @@ private struct PasswordChange: View {
                 if let problem {
                     Text(problem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("password-problem")
                 }
-                Text(L("Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. Unlocking with %@ is turned off, to be turned on again at the next unlock.", model.biometric.name))
+                Text(
+                    model.requiresKeyfile
+                        ? L("Only this phone's password changes: your other devices keep their own, the recovery key opens the vault as before, and local keyfile 2FA stays active.")
+                        : L("Only this phone's password changes: your other devices keep their own, and the recovery key opens the vault as before. Unlocking with %@ is turned off, to be turned on again at the next unlock.", model.biometric.name)
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button("Change password") { model.changePassword(current: current, newPassword: newPassword) }
+                Button("Change password") {
+                    model.changePassword(current: current, newPassword: newPassword, keyfileURL: keyfileURL)
+                }
                     .buttonStyle(.wide)
-                    .disabled(current.isEmpty || !long || again != newPassword || model.busy != nil)
+                    .disabled(current.isEmpty || (model.requiresKeyfile && keyfileURL == nil) || !long || again != newPassword || model.busy != nil)
                     .accessibilityIdentifier("save-password")
             }
             .padding(24)
         }
         .osmScreen()
+        .fileImporter(isPresented: $pickingKeyfile, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                keyfileURL = url
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Local keyfile second-factor management screen (ADR-0007 Track A, Policy A).
+private struct KeyfileScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var password = ""
+    @State private var currentURL: URL? = nil
+    @State private var newURL: URL? = nil
+    @State private var pickingCurrent = false
+    @State private var pickingNew = false
+    @State private var confirmRemove = false
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        model.requiresKeyfile ? L("Local keyfile 2FA is enabled") : L("Local keyfile 2FA is off"),
+                        systemImage: model.requiresKeyfile ? "key.fill" : "key"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("keyfile-status")
+                    Text(L("Requires both this phone's password and a local key file (1 B to 1 MiB) to unlock this device's vault. Other synced devices keep their own unlock method. Biometric unlock is disabled while keyfile 2FA is active."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(L("Keep a separate offline backup of your key file. If it is lost, unlock on another device or reset this phone by re-joining the vault."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+            .listRowBackground(OSM.card)
+
+            if !model.requiresKeyfile {
+                Section(L("Enable local keyfile 2FA")) {
+                    Button(L("Generate & save new key file")) {
+                        model.startGenerateKeyfile()
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("generate-keyfile")
+
+                    HStack {
+                        Button(newURL?.lastPathComponent ?? L("Choose key file")) {
+                            pickingNew = true
+                        }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("enable-keyfile-choose")
+                        Spacer()
+                        if newURL != nil {
+                            Button(L("Clear")) { newURL = nil }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy != nil)
+                        }
+                    }
+
+                    SecureField(L("Current password"), text: $password)
+                        .textContentType(.password)
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("keyfile-enable-password")
+
+                    Button(L("Enable keyfile 2FA")) {
+                        guard let chosen = newURL else { return }
+                        let entered = password
+                        Task {
+                            if await model.enableKeyfile(currentPassword: entered, url: chosen) {
+                                password = ""
+                                newURL = nil
+                            }
+                        }
+                    }
+                    .disabled(password.isEmpty || newURL == nil || model.busy != nil)
+                    .accessibilityIdentifier("enable-keyfile-submit")
+                }
+                .listRowBackground(OSM.card)
+            } else {
+                Section(L("Verify current credentials")) {
+                    HStack {
+                        Button(currentURL?.lastPathComponent ?? L("Choose current key file")) {
+                            pickingCurrent = true
+                        }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("current-keyfile-choose")
+                        Spacer()
+                        if currentURL != nil {
+                            Button(L("Clear")) { currentURL = nil }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy != nil)
+                        }
+                    }
+
+                    SecureField(L("Current password"), text: $password)
+                        .textContentType(.password)
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("keyfile-manage-password")
+                }
+                .listRowBackground(OSM.card)
+
+                Section(L("Rotate to a new key file")) {
+                    Button(L("Generate & save replacement key file")) {
+                        model.startGenerateKeyfile()
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("generate-replacement-keyfile")
+
+                    HStack {
+                        Button(newURL?.lastPathComponent ?? L("Choose replacement key file")) {
+                            pickingNew = true
+                        }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("replacement-keyfile-choose")
+                        Spacer()
+                        if newURL != nil {
+                            Button(L("Clear")) { newURL = nil }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy != nil)
+                        }
+                    }
+
+                    Button(L("Rotate key file")) {
+                        guard let cur = currentURL, let replacement = newURL else { return }
+                        let entered = password
+                        Task {
+                            if await model.rotateKeyfile(currentPassword: entered, currentURL: cur, newURL: replacement) {
+                                password = ""
+                                currentURL = nil
+                                newURL = nil
+                            }
+                        }
+                    }
+                    .disabled(password.isEmpty || currentURL == nil || newURL == nil || model.busy != nil)
+                    .accessibilityIdentifier("rotate-keyfile-submit")
+                }
+                .listRowBackground(OSM.card)
+
+                Section {
+                    Button(L("Remove keyfile 2FA"), role: .destructive) {
+                        confirmRemove = true
+                    }
+                    .disabled(password.isEmpty || currentURL == nil || model.busy != nil)
+                    .accessibilityIdentifier("remove-keyfile-submit")
+                } header: {
+                    Text(L("Remove local keyfile 2FA"))
+                } footer: {
+                    Text(L("Requires this phone's current password and current key file selected above."))
+                }
+                .listRowBackground(OSM.card)
+            }
+        }
+        .osmList()
+        .onDisappear {
+            password = ""
+            currentURL = nil
+            newURL = nil
+        }
+        .alert(L("Remove local keyfile 2FA?"), isPresented: $confirmRemove) {
+            Button(L("Remove"), role: .destructive) {
+                guard let cur = currentURL else { return }
+                let entered = password
+                Task {
+                    if await model.removeKeyfile(currentPassword: entered, currentURL: cur) {
+                        password = ""
+                        currentURL = nil
+                        newURL = nil
+                    }
+                }
+            }
+            .accessibilityIdentifier("confirm-remove-keyfile")
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("This phone will return to password-only unlock. Your other devices are not affected."))
+        }
+        .fileImporter(isPresented: $pickingCurrent, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                currentURL = url
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $pickingNew, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                newURL = url
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.keyfileExportURL != nil },
+                set: { if !$0 { model.finishGenerateKeyfile(completed: false) } }
+            )
+        ) {
+            if let url = model.keyfileExportURL {
+                DocumentExportSheet(url: url) { completed in
+                    model.finishGenerateKeyfile(completed: completed)
+                }
+            }
+        }
     }
 }
 
@@ -1763,6 +2015,8 @@ private struct CxfExportScreen: View {
     @ObservedObject var model: VaultModel
     @State private var password = ""
     @State private var includePasskeys = true
+    @State private var keyfileURL: URL? = nil
+    @State private var pickingKeyfile = false
 
     var body: some View {
         List {
@@ -1789,6 +2043,21 @@ private struct CxfExportScreen: View {
                     .textContentType(.password)
                     .disabled(model.busy != nil)
                     .accessibilityIdentifier("export-password")
+                if model.requiresKeyfile {
+                    HStack {
+                        Button(keyfileURL?.lastPathComponent ?? L("Choose current key file")) {
+                            pickingKeyfile = true
+                        }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("export-keyfile-choose")
+                        Spacer()
+                        if keyfileURL != nil {
+                            Button(L("Clear")) { keyfileURL = nil }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy != nil)
+                        }
+                    }
+                }
             }
             .listRowBackground(OSM.card)
 
@@ -1824,18 +2093,27 @@ private struct CxfExportScreen: View {
             Section {
                 Button(model.lastExport != nil ? L("Export another copy") : L("Choose where to export")) {
                     let entered = password
+                    let chosenKeyfile = keyfileURL
                     Task {
-                        if await model.startCxfExport(currentPassword: entered, includePasskeys: includePasskeys) {
+                        if await model.startCxfExport(currentPassword: entered, includePasskeys: includePasskeys, keyfileURL: chosenKeyfile) {
                             password = ""
                         }
                     }
                 }
-                .disabled(password.isEmpty || model.busy != nil)
+                .disabled(password.isEmpty || (model.requiresKeyfile && keyfileURL == nil) || model.busy != nil)
                 .accessibilityIdentifier("start-cxf-export")
             }
             .listRowBackground(OSM.card)
         }
         .osmList()
+        .fileImporter(isPresented: $pickingKeyfile, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                keyfileURL = url
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
         .sheet(
             isPresented: Binding(
                 get: { model.exportFileURL != nil },
@@ -2957,6 +3235,8 @@ private struct RemoteBrowserRequestSheet: View {
     @State private var signupUsername = ""
     @State private var generatedPassword = ""
     @State private var verifyPassword = ""
+    @State private var verifyKeyfileURL: URL? = nil
+    @State private var pickingVerifyKeyfile = false
     @State private var userVerified = false
 
     private var heading: String {
@@ -3085,20 +3365,35 @@ private struct RemoteBrowserRequestSheet: View {
                             Text(L("Site: %@", rpId)).font(.caption).foregroundStyle(.secondary)
                         }
                         if !userVerified {
+                            let needsKeyfile = model.slotRequiresKeyfile(model.remoteRequestSlotId)
                             Text(L("This site requires verifying it is you. Enter this phone's vault password to verify."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             SecureField(L("Vault password"), text: $verifyPassword)
+                            if needsKeyfile {
+                                HStack {
+                                    Button(verifyKeyfileURL?.lastPathComponent ?? L("Choose key file")) {
+                                        pickingVerifyKeyfile = true
+                                    }
+                                    Spacer()
+                                    if verifyKeyfileURL != nil {
+                                        Button(L("Clear")) { verifyKeyfileURL = nil }
+                                            .buttonStyle(.borderless)
+                                    }
+                                }
+                            }
                             Button(L("Verify")) {
                                 let candidate = verifyPassword
+                                let chosenKeyfile = verifyKeyfileURL
                                 verifyPassword = ""
                                 Task {
-                                    if await model.verifyVaultPassword(candidate, slotId: model.remoteRequestSlotId) {
+                                    if await model.verifyVaultPassword(candidate, slotId: model.remoteRequestSlotId, keyfileURL: chosenKeyfile) {
+                                        verifyKeyfileURL = nil
                                         userVerified = true
                                     }
                                 }
                             }
-                            .disabled(verifyPassword.isEmpty)
+                            .disabled(verifyPassword.isEmpty || (needsKeyfile && verifyKeyfileURL == nil))
                         } else if request.kind == .passkeyCreate {
                             Button(L("Save new passkey")) {
                                 model.approveRemotePasskeyCreate(
@@ -3162,6 +3457,7 @@ private struct RemoteBrowserRequestSheet: View {
             signupTitle = request.origin.replacingOccurrences(of: "https://", with: "")
             generatedPassword = request.kind == .signup ? model.generatePassword() : ""
             verifyPassword = ""
+            verifyKeyfileURL = nil
             userVerified = !request.userVerificationRequired
         }
         .onChange(of: request.requestId) { _ in
@@ -3169,11 +3465,21 @@ private struct RemoteBrowserRequestSheet: View {
             signupUsername = ""
             generatedPassword = request.kind == .signup ? model.generatePassword() : ""
             verifyPassword = ""
+            verifyKeyfileURL = nil
             userVerified = !request.userVerificationRequired
         }
         .onChange(of: model.remoteRequestSlotId) { _ in
             verifyPassword = ""
+            verifyKeyfileURL = nil
             userVerified = !request.userVerificationRequired
+        }
+        .fileImporter(isPresented: $pickingVerifyKeyfile, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                verifyKeyfileURL = url
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
         }
     }
 }

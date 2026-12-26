@@ -90,6 +90,8 @@ final class FillModel: ObservableObject {
     @Published var targetSlotId: String = BiometricUnlock.defaultSlotId
     /// Number of configured locked vaults not searched during unified autofill.
     @Published private(set) var lockedVaultCount: Int = 0
+    /// Whether the active vault slot requires a local key file in addition to its password (ADR-0007).
+    @Published private(set) var requiresKeyfile: Bool = false
     /// For text to insert: the item chosen, its vault slot, and what of it can be inserted.
     @Published private(set) var insertingFrom: (entry: AttributedFillItem, fields: [InsertField])?
     @Published private(set) var stage: Stage = .opening
@@ -218,6 +220,10 @@ final class FillModel: ObservableObject {
         }
         slots = built
         lockedVaultCount = built.filter(\.locked).count
+        let activeDev = slotDevices[activeSlotId]
+        requiresKeyfile = await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: activeDev?.requiresKeyfile() ?? false) }
+        }
         if !built.contains(where: { $0.slotId == targetSlotId && $0.unlocked }) {
             targetSlotId = built.first(where: { $0.slotId == activeSlotId && $0.unlocked })?.slotId
                 ?? built.first(where: \.unlocked)?.slotId
@@ -335,15 +341,48 @@ final class FillModel: ObservableObject {
         }
     }
 
+    func unlockWithKeyfile(password: String, url: URL) {
+        let unlockingSlotId = activeSlotId
+        Task {
+            guard let target = slotDevices[unlockingSlotId] else { return }
+            busy = L("Unlocking…")
+            notice = nil
+            defer { busy = nil }
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    queue.async {
+                        continuation.resume(with: Result {
+                            let temp = try Self.stageKeyfile(from: url)
+                            defer { Self.wipeAndRemove(temp) }
+                            try target.unlockWithKeyfile(password: password, keyfilePath: temp.path)
+                            EarlierAppLogins.move(into: target)
+                        })
+                    }
+                }
+                unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                unlockedInRequestSlotId = unlockingSlotId
+                await listOffered()
+            } catch {
+                notice = describe(error)
+            }
+        }
+    }
+
     /// Asks for a face or a finger as the screen first shows the vault
-    /// locked, once per request, if a wrapping key or legacy password is kept.
+    /// locked, once per request, if a wrapping key or legacy password is kept
+    /// and local keyfile 2FA is not active (Policy A).
     func askAtOnce() {
         guard !askedAtOnce else { return }
         askedAtOnce = true
-        if biometric.available && biometric.enabled { unlockWithBiometrics() }
+        if !requiresKeyfile && biometric.available && biometric.enabled { unlockWithBiometrics() }
     }
 
     func unlockWithBiometrics() {
+        if requiresKeyfile {
+            biometric.disable()
+            notice = L("Biometric unlock is disabled while local keyfile 2FA is active.")
+            return
+        }
         guard !asking else { return }
         asking = true
         let unlockingSlotId = activeSlotId
@@ -393,6 +432,10 @@ final class FillModel: ObservableObject {
                         EarlierAppLogins.move(into: device)
                     }
                     unlocked = true
+                } catch MobileError.KeyfileRequired {
+                    keyBox.wipe()
+                    biometric.disable()
+                    notice = describe(MobileError.KeyfileRequired)
                 } catch MobileError.InvalidCredentials {
                     keyBox.wipe()
                     biometric.disable()
@@ -613,17 +656,31 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Re-verifies the target slot's vault password for passkey UV by locking
-    /// and immediately re-unlocking that exact slot; a wrong password fails
-    /// closed, leaves that slot locked, and returns the screen to `.locked`.
-    func submitPasswordVerification(_ password: String) {
+    func slotRequiresKeyfile(_ slotId: String) -> Bool {
+        slotDevices[slotId]?.requiresKeyfile() ?? false
+    }
+
+    /// Re-verifies the target slot's vault credentials for passkey UV by locking
+    /// and immediately re-unlocking that exact slot; wrong credentials fail
+    /// closed, leave that slot locked, and return the screen to `.locked`.
+    func submitPasswordVerification(_ password: String, keyfileURL: URL? = nil) {
         guard let pending = verifyPasswordPrompt else { return }
+        if slotRequiresKeyfile(pending.slotId) && keyfileURL == nil {
+            notice = L("Choose this phone's local key file to verify")
+            return
+        }
         Task {
             busy = L("Verifying…")
             do {
                 try await runRaw(slotId: pending.slotId) { device -> Void in
+                    let temp: URL? = try keyfileURL.map { try Self.stageKeyfile(from: $0) }
+                    defer { if let temp { Self.wipeAndRemove(temp) } }
                     if device.state() == .unlocked { device.lock() }
-                    try device.unlock(password: password)
+                    if let temp {
+                        try device.unlockWithKeyfile(password: password, keyfilePath: temp.path)
+                    } else {
+                        try device.unlock(password: password)
+                    }
                 }
                 busy = nil
                 verifyPasswordPrompt = nil
@@ -642,6 +699,57 @@ final class FillModel: ObservableObject {
                 notice = describe(error)
             }
         }
+    }
+
+    private static let maxKeyfileBytes: Int64 = 1024 * 1024
+
+    nonisolated private static func stageKeyfile(from source: URL) throws -> URL {
+        let accessed = source.startAccessingSecurityScopedResource()
+        defer { if accessed { source.stopAccessingSecurityScopedResource() } }
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osm-kf-fill-\(UUID().uuidString).bin")
+        var keep = false
+        defer { if !keep { Self.wipeAndRemove(temp) } }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        FileManager.default.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let output = try FileHandle(forWritingTo: temp)
+        defer { try? output.close() }
+        var total: Int64 = 0
+        while true {
+            guard var chunk = try input.read(upToCount: 8192), !chunk.isEmpty else { break }
+            defer { chunk.resetBytes(in: 0..<chunk.count) }
+            total += Int64(chunk.count)
+            if total > maxKeyfileBytes {
+                throw MobileError.InvalidKeyfile(reason: "keyfile exceeds the 1 MiB size limit")
+            }
+            try output.write(contentsOf: chunk)
+        }
+        guard total > 0 else {
+            throw MobileError.InvalidKeyfile(reason: "keyfile cannot be empty")
+        }
+        try output.synchronize()
+        keep = true
+        return temp
+    }
+
+    nonisolated private static func wipeAndRemove(_ url: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return }
+        if let handle = try? FileHandle(forUpdating: url) {
+            let length = (try? handle.seekToEnd()) ?? 0
+            try? handle.seek(toOffset: 0)
+            let zeros = Data(count: 8192)
+            var remaining = length
+            while remaining > 0 {
+                let count = Int(min(remaining, UInt64(zeros.count)))
+                try? handle.write(contentsOf: zeros.prefix(count))
+                remaining -= UInt64(count)
+            }
+            try? handle.synchronize()
+            try? handle.close()
+        }
+        try? fm.removeItem(at: url)
     }
 
     func dismissPasswordVerification() {
